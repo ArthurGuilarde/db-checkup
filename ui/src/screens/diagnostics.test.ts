@@ -1,0 +1,178 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ConnectionRecord } from "../bridge/commands";
+import { createLayout } from "../components/layout";
+import { setLanguage } from "../i18n";
+import { diagnosticsResult, exactRules, finding, tablesIndexesResult } from "../test/fixtures";
+import { fakeClient, type Handler } from "../test/helpers";
+import { createDiagnosticsScreen, renderResult } from "./diagnostics";
+
+afterEach(() => setLanguage("pt"));
+
+const record = diagnosticsResult().connection;
+
+function setup(handlers: Record<string, Handler>, records: ConnectionRecord[] = [record], askPassword = vi.fn()) {
+  const layout = createLayout();
+  const { client, calls } = fakeClient(handlers);
+  const screen = createDiagnosticsScreen(layout, client, () => records, { askPassword });
+  return { layout, screen, calls, askPassword };
+}
+
+describe("tela de diagnóstico", () => {
+  it("sem conexões pede para cadastrar", () => {
+    const { layout, screen } = setup({}, []);
+    screen.show();
+    expect(layout.main.textContent).toContain("Cadastre uma conexão");
+  });
+
+  it("roda o diagnóstico da conexão e área escolhidas e mostra os achados", async () => {
+    const { layout, screen, calls } = setup({
+      "diagnostics.run": () => ({ ok: true, result: diagnosticsResult() }),
+    });
+    screen.show();
+    const area = layout.main.querySelector<HTMLSelectElement>('select[name="area"]');
+    if (area) area.value = "tables";
+    layout.main.querySelector<HTMLButtonElement>('[data-action="run-diagnostics"]')?.click();
+    await vi.waitFor(() => expect(layout.main.querySelector(".finding")).not.toBeNull());
+    expect(calls.filter(([c]) => c === "diagnostics.run")).toEqual([["diagnostics.run", { id: 1, area: "tables" }]]);
+    expect(layout.main.textContent).toContain("Achados: 1 · regras rodadas: 1");
+    expect(layout.main.textContent).toContain("postgresql-17 · pacote de regras 0.1.0");
+  });
+
+  it("pede a senha quando não está no cofre", async () => {
+    const askPassword = vi.fn().mockResolvedValue("digitada");
+    const { screen, calls } = setup(
+      {
+        "diagnostics.run": (p) =>
+          (p as { password?: string }).password
+            ? { ok: true, result: diagnosticsResult() }
+            : { ok: false, error: { code: "password_required", message: "x" } },
+      },
+      [record],
+      askPassword,
+    );
+    const result = await screen.run(1, null);
+    expect(result?.findings).toHaveLength(1);
+    expect(calls.at(-1)).toEqual(["diagnostics.run", { id: 1, area: null, password: "digitada" }]);
+  });
+
+  it("erro de conexão aparece explicado", async () => {
+    const { layout, screen } = setup({
+      "diagnostics.run": () => ({ ok: false, error: { code: "auth_failed", message: "x", details: { detail: "FATAL" } } }),
+    });
+    screen.show();
+    layout.main.querySelector<HTMLButtonElement>('[data-action="run-diagnostics"]')?.click();
+    await vi.waitFor(() => expect(layout.main.querySelector(".conn-status-error")).not.toBeNull());
+    expect(layout.main.textContent).toContain("Usuário ou senha incorretos");
+  });
+});
+
+describe("abas", () => {
+  it("abre na visão geral; a aba de índices e tabelas lê sozinha na primeira vez", async () => {
+    const { layout, screen, calls } = setup({
+      "inventory.tables_indexes": () => ({ ok: true, result: tablesIndexesResult() }),
+    });
+    screen.show();
+    expect(layout.main.querySelector('[data-tab="overview"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(calls.filter(([c]) => c === "inventory.tables_indexes")).toHaveLength(0);
+    layout.main.querySelector<HTMLElement>('[data-tab="tables-indexes"]')?.click();
+    await vi.waitFor(() => expect(layout.main.querySelector(".ti-table")).not.toBeNull());
+    expect(layout.main.querySelector<HTMLElement>('[data-action="run-diagnostics"]')?.closest<HTMLElement>(".diag-panel")?.hidden).toBe(true);
+    // voltar à aba não lê de novo
+    layout.main.querySelector<HTMLElement>('[data-tab="overview"]')?.click();
+    layout.main.querySelector<HTMLElement>('[data-tab="tables-indexes"]')?.click();
+    expect(calls.filter(([c]) => c === "inventory.tables_indexes")).toHaveLength(1);
+  });
+
+  it("show(id, aba) abre direto na aba; trocar de conexão lê a nova", async () => {
+    const second = { ...record, id: 2, name: "Conn 2" };
+    const { layout, screen, calls } = setup(
+      { "inventory.tables_indexes": () => ({ ok: true, result: tablesIndexesResult() }) },
+      [record, second],
+    );
+    screen.show(2, "tables-indexes");
+    await vi.waitFor(() => expect(calls).toContainEqual(["inventory.tables_indexes", { id: 2 }]));
+    const select = layout.main.querySelector<HTMLSelectElement>('select[name="connection"]');
+    if (!select) throw new Error("sem conexão");
+    select.value = "1";
+    select.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(calls).toContainEqual(["inventory.tables_indexes", { id: 1 }]));
+  });
+});
+
+describe("aba de bloqueios", () => {
+  it("abre lendo os bloqueios; sair da aba desliga a atualização automática", async () => {
+    const { layout, screen, calls } = setup({
+      "diagnostics.run": () => ({ ok: true, result: diagnosticsResult({ area: "locks", findings: [] }) }),
+    });
+    screen.show(1, "locks");
+    await vi.waitFor(() => expect(layout.main.querySelector(".lock-none")).not.toBeNull());
+    expect(calls).toContainEqual(["diagnostics.run", { id: 1, area: "locks" }]);
+    screen.locks()?.setAuto(5);
+    expect(layout.main.querySelector<HTMLInputElement>('input[name="auto-refresh"]')?.checked).toBe(true);
+    layout.main.querySelector<HTMLElement>('[data-tab="overview"]')?.click();
+    expect(layout.main.querySelector<HTMLInputElement>('input[name="auto-refresh"]')?.checked).toBe(false);
+  });
+});
+
+describe("aba de logs de acesso", () => {
+  it("abre lendo o log de acesso da conexão", async () => {
+    const { layout, screen, calls } = setup({
+      "logs.access": () => ({
+        ok: false,
+        error: { code: "permission_denied", message: "x", details: { detail: "42501" } },
+      }),
+    });
+    screen.show(1, "access-log");
+    await vi.waitFor(() => expect(calls).toContainEqual(["logs.access", { id: 1 }]));
+    expect(screen.accessLog()).not.toBeNull();
+    expect(layout.main.querySelector('[data-tab="access-log"]')?.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("relê o log ao voltar para a aba", async () => {
+    const { layout, screen, calls } = setup({
+      "logs.access": () => ({ ok: false, error: { code: "timeout", message: "x" } }),
+      "diagnostics.run": () => ({ ok: true, result: diagnosticsResult() }),
+    });
+    screen.show(1, "access-log");
+    const reads = () => calls.filter(([c]) => c === "logs.access").length;
+    await vi.waitFor(() => expect(reads()).toBe(1));
+    layout.main.querySelector<HTMLElement>('[data-tab="overview"]')?.click();
+    layout.main.querySelector<HTMLElement>('[data-tab="access-log"]')?.click();
+    await vi.waitFor(() => expect(reads()).toBe(2));
+  });
+});
+
+describe("resultado", () => {
+  it("regra que falhou aparece com explicação e detalhe técnico, ao lado dos achados", () => {
+    const node = renderResult(
+      diagnosticsResult({
+        errors: [
+          {
+            rule_id: "postgresql.locks.x",
+            title: "Bloqueios",
+            code: "permission_denied",
+            message: "x",
+            detail: "permission denied for pg_locks",
+          },
+        ],
+      }),
+    );
+    expect(node.querySelector(".diag-errors")?.textContent).toContain("não tem permissão");
+    expect(node.querySelector(".diag-errors")?.textContent).toContain("permission denied for pg_locks");
+    expect(node.querySelectorAll(".finding")).toHaveLength(1);
+  });
+
+  it("sem achados diz que está tudo certo; sem regras, que nenhuma vale", () => {
+    expect(renderResult(diagnosticsResult({ findings: [] })).textContent).toContain("Nenhum problema");
+    expect(renderResult(diagnosticsResult({ findings: [], rules_run: 0 })).textContent).toContain(
+      "Nenhuma regra",
+    );
+  });
+
+  it("avisa quando as regras são de outra versão", () => {
+    const node = renderResult(
+      diagnosticsResult({ rules: { ...exactRules, status: "nearest", detected: "16" }, findings: [finding()] }),
+    );
+    expect(node.querySelector(".rules-warning")).not.toBeNull();
+  });
+});

@@ -1,0 +1,73 @@
+{
+  "id": "postgresql.clients.idle_in_transaction",
+  "engine": "postgresql",
+  "versions": {
+    "min": "17",
+    "max": "17"
+  },
+  "area": "clients",
+  "title": {
+    "pt": "Sessão parada no meio de uma transação",
+    "en": "Session idle in the middle of a transaction"
+  },
+  "technical_term": "idle in transaction",
+  "query": {
+    "sql": "SELECT a.pid AS pid, coalesce(a.usename, '—') AS user_name, coalesce(nullif(a.application_name, ''), '—') AS app, coalesce(host(a.client_addr), 'local') AS client_addr, coalesce(a.datname, '—') AS database_name, coalesce(a.state, '—') AS state, left(coalesce(a.query, ''), 2000) AS query, greatest(0, extract(epoch FROM now() - a.state_change))::bigint AS idle_seconds, greatest(0, extract(epoch FROM now() - coalesce(a.xact_start, a.state_change)))::bigint AS xact_seconds FROM pg_catalog.pg_stat_activity a WHERE a.backend_type = 'client backend' AND a.pid <> pg_catalog.pg_backend_pid() AND a.state LIKE 'idle in transaction%' ORDER BY idle_seconds DESC, a.pid",
+    "columns": [
+      "pid",
+      "user_name",
+      "app",
+      "client_addr",
+      "database_name",
+      "state",
+      "query",
+      "idle_seconds",
+      "xact_seconds"
+    ]
+  },
+  "finding": {
+    "object": "{pid} · {user_name}@{client_addr} · {app}",
+    "conditions": [
+      {
+        "column": "idle_seconds",
+        "op": "gte",
+        "value": 30
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "idle_seconds",
+          "op": "gte",
+          "value": 300
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {pid} ({user_name}, {app}, de {client_addr}, banco {database_name}) abriu uma transação e está parada há {idle_seconds} s, sem COMMIT nem ROLLBACK (transação aberta há {xact_seconds} s). Enquanto isso, ela segura os bloqueios que pegou e impede o VACUUM de limpar linhas antigas. Última consulta: {query}",
+    "en": "Session {pid} ({user_name}, {app}, from {client_addr}, database {database_name}) opened a transaction and has been idle for {idle_seconds} s, with no COMMIT or ROLLBACK (transaction open for {xact_seconds} s). Meanwhile it keeps the locks it took and stops VACUUM from cleaning old rows. Last query: {query}"
+  },
+  "suggestion": {
+    "pt": "Descubra qual programa abriu a sessão ({app}) e por que ele não termina a transação: normalmente falta um COMMIT ou o programa espera algo do usuário com a transação aberta. Para evitar que se repita, configure idle_in_transaction_session_timeout (por exemplo, 5 minutos) para o usuário ou o banco.",
+    "en": "Find out which program opened the session ({app}) and why it does not finish the transaction: usually a COMMIT is missing or the program waits for the user with the transaction open. To stop it from happening again, set idle_in_transaction_session_timeout (for example, 5 minutes) for the user or database."
+  },
+  "suggested_sql": {
+    "sql": "SELECT pid, usename, application_name, client_addr, state, xact_start, state_change, query FROM pg_stat_activity WHERE pid = {pid};",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW",
+      "title": "PostgreSQL 17: pg_stat_activity"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-IDLE-IN-TRANSACTION-SESSION-TIMEOUT",
+      "title": "PostgreSQL 17: idle_in_transaction_session_timeout"
+    }
+  ]
+}

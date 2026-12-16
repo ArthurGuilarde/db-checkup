@@ -1,0 +1,49 @@
+{
+  "id": "ADR-011",
+  "titulo": "A interface é feita em TypeScript com Vite, sem framework pesado, e o editor SQL usa CodeMirror 6",
+  "status": "aceita",
+  "data": "2026-12-14",
+  "resumo": "A interface web é TypeScript compilado com Vite para arquivos estáticos embutidos no executável. Sem React/Vue/Svelte; CodeMirror 6 no editor SQL. Nada vem de CDN.",
+  "contexto": "A ADR-005 decidiu interface web dentro de uma janela pywebview, sem internet. A referência de UI (docs/ux/referencias/diagrama-er-interativo.html) é HTML, CSS e JS puros. O editor SQL precisa de destaque de sintaxe e o diagrama ER de canvas com zoom e minimapa.",
+  "decisao": [
+    "O código da interface é TypeScript, compilado com Vite para HTML, CSS e JS estáticos.",
+    "Sem framework de componentes pesado (React, Vue, Svelte); componentes simples em TypeScript.",
+    "O editor SQL usa CodeMirror 6.",
+    "O build da interface entra no executável; nenhuma biblioteca é carregada de CDN.",
+    "A interface só fala com o Python pela ponte do pywebview."
+  ],
+  "alternativas_consideradas": [
+    {
+      "opcao": "Svelte",
+      "motivo_da_recusa": "Bom, mas acrescenta um framework; a referência mostra que dá para fazer sem."
+    },
+    {
+      "opcao": "React",
+      "motivo_da_recusa": "Mais peso e mais dependências para uma interface de poucas telas."
+    },
+    {
+      "opcao": "JavaScript puro sem build",
+      "motivo_da_recusa": "Sem tipos e sem empacotar CodeMirror com facilidade."
+    }
+  ],
+  "consequencias": {
+    "positivas": [
+      "Interface leve e próxima da referência.",
+      "Tipos ajudam a manter a ponte JS-Python consistente."
+    ],
+    "negativas": [
+      "Componentes e estado são feitos à mão.",
+      "Node é necessário para desenvolver (não para usar)."
+    ]
+  },
+  "adrs_relacionadas": [
+    {
+      "id": "ADR-005",
+      "relacao": "depende_de"
+    }
+  ],
+  "referencias": [
+    "docs/ux/referencias/diagrama-er-interativo.html",
+    "https://codemirror.net/"
+  ]
+}

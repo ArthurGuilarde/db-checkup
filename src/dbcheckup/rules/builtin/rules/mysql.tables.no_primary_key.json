@@ -1,0 +1,61 @@
+{
+  "id": "mysql.tables.no_primary_key",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "tables",
+  "title": {
+    "pt": "Tabela sem chave primária",
+    "en": "Table without a primary key"
+  },
+  "technical_term": "GEN_CLUST_INDEX",
+  "query": {
+    "sql": "SELECT t.table_schema AS table_schema, t.table_name AS table_name, t.engine AS storage_engine, COALESCE(t.table_rows, 0) AS estimated_rows FROM information_schema.tables t WHERE t.table_type = 'BASE TABLE' AND t.table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') AND NOT EXISTS (SELECT 1 FROM information_schema.table_constraints k WHERE k.table_schema = t.table_schema AND k.table_name = t.table_name AND k.constraint_type = 'PRIMARY KEY') ORDER BY t.table_schema, t.table_name",
+    "columns": [
+      "table_schema",
+      "table_name",
+      "storage_engine",
+      "estimated_rows"
+    ]
+  },
+  "finding": {
+    "object": "{table_schema}.{table_name}"
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "estimated_rows",
+          "op": "gte",
+          "value": 1000000
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "explanation": {
+    "pt": "A tabela {table_name} ({storage_engine}) não tem chave primária. O InnoDB cria então um índice escondido (GEN_CLUST_INDEX) com um contador interno compartilhado por todas as tabelas assim, o que pode virar gargalo, e a replicação por linhas fica lenta para achar cada linha.",
+    "en": "Table {table_name} ({storage_engine}) has no primary key. InnoDB then creates a hidden index (GEN_CLUST_INDEX) using an internal counter shared by every such table, which can become a bottleneck, and row-based replication is slow to find each row."
+  },
+  "suggestion": {
+    "pt": "Escolha uma coluna (ou um conjunto de colunas) que identifique cada linha sem repetir e crie a chave primária. Se não houver, crie uma coluna AUTO_INCREMENT. Em tabela grande, faça fora do horário de pico.",
+    "en": "Pick a column (or a set of columns) that identifies each row without repeats and add the primary key. If there is none, add an AUTO_INCREMENT column. On a large table, do it off-peak."
+  },
+  "suggested_sql": {
+    "sql": "ALTER TABLE {table_schema:ident}.{table_name:ident} ADD PRIMARY KEY (<column>);",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html",
+      "title": "MySQL 8.4: Clustered and Secondary Indexes"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/create-table-gipks.html",
+      "title": "MySQL 8.4: Generated Invisible Primary Keys"
+    }
+  ]
+}

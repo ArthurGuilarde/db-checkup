@@ -1,0 +1,64 @@
+{
+  "id": "postgresql.indexes.unused",
+  "engine": "postgresql",
+  "versions": {
+    "min": "17",
+    "max": "17"
+  },
+  "area": "indexes",
+  "title": {
+    "pt": "Índice sem uso",
+    "en": "Unused index"
+  },
+  "technical_term": "pg_stat_user_indexes.idx_scan",
+  "query": {
+    "sql": "SELECT s.schemaname AS index_schema, s.relname AS table_name, s.indexrelname AS index_name, s.idx_scan AS idx_scan, pg_relation_size(s.indexrelid) AS index_bytes, pg_size_pretty(pg_relation_size(s.indexrelid)) AS index_size, (SELECT coalesce(d.stats_reset, pg_postmaster_start_time())::date::text FROM pg_catalog.pg_stat_database d WHERE d.datname = current_database()) AS stats_since FROM pg_catalog.pg_stat_user_indexes s JOIN pg_catalog.pg_index i ON i.indexrelid = s.indexrelid WHERE s.idx_scan = 0 AND NOT i.indisunique AND NOT i.indisprimary AND NOT i.indisexclusion AND i.indisvalid AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conindid = s.indexrelid) ORDER BY pg_relation_size(s.indexrelid) DESC, s.schemaname, s.indexrelname",
+    "columns": [
+      "index_schema",
+      "table_name",
+      "index_name",
+      "idx_scan",
+      "index_bytes",
+      "index_size",
+      "stats_since"
+    ]
+  },
+  "finding": {
+    "object": "{index_schema}.{index_name}"
+  },
+  "severity": "info",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "index_bytes",
+          "op": "gte",
+          "value": 104857600
+        }
+      ],
+      "severity": "warning"
+    }
+  ],
+  "explanation": {
+    "pt": "O índice {index_name} da tabela {table_name} ({index_size}) não foi usado por nenhuma consulta desde {stats_since}, quando as estatísticas começaram a contar. Mesmo sem uso, ele ocupa disco e memória e deixa cada INSERT, UPDATE e DELETE mais lento.",
+    "en": "Index {index_name} on table {table_name} ({index_size}) has not been used by any query since {stats_since}, when statistics started counting. Even unused, it takes disk and memory and slows down every INSERT, UPDATE and DELETE."
+  },
+  "suggestion": {
+    "pt": "Confira se o período cobre o uso normal do sistema (fechamento de mês, relatórios raros) e se o índice não é usado numa réplica, que conta separado. Se continuar sem uso, apague com DROP INDEX CONCURRENTLY, que não trava a tabela.",
+    "en": "Check that the period covers normal usage (month-end close, rare reports) and that the index is not used on a replica, which counts separately. If it stays unused, drop it with DROP INDEX CONCURRENTLY, which does not lock the table."
+  },
+  "suggested_sql": {
+    "sql": "DROP INDEX CONCURRENTLY {index_schema:ident}.{index_name:ident};",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-ALL-INDEXES-VIEW",
+      "title": "PostgreSQL 17: pg_stat_all_indexes"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/sql-dropindex.html",
+      "title": "PostgreSQL 17: DROP INDEX"
+    }
+  ]
+}

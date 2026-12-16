@@ -1,0 +1,57 @@
+name: CI
+
+# Só roda quando disparado à mão na aba Actions. Para rodar a cada push e pull request,
+# adicione os gatilhos push e pull_request abaixo.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Instalar dependências
+        run: uv sync --locked
+      - name: Lint (ruff)
+        run: uv run ruff check .
+      - name: Formatação (ruff format)
+        run: uv run ruff format --check .
+      - name: Tipos (mypy)
+        run: uv run mypy
+      - name: Testes (pytest)
+        run: uv run pytest --cov --cov-report=term-missing
+
+  ui:
+    name: Interface
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Instalar dependências
+        run: npm ci
+      - name: Lint (eslint)
+        run: npm run lint
+      - name: Tipos (tsc)
+        run: npm run typecheck
+      - name: Testes (vitest)
+        run: npm test
+      - name: Build (vite)
+        run: npm run build

@@ -1,0 +1,30 @@
+{
+  "id": "ADR-008",
+  "titulo": "Modo seguro somente leitura ligado por padrão em cada conexão",
+  "status": "aceita",
+  "data": "2026-12-14",
+  "resumo": "Toda conexão nasce em modo seguro: o app usa sessão somente leitura e bloqueia intervenções. Desligar é por conexão, e cada intervenção mostra o comando e pede confirmação.",
+  "contexto": "O produto quer que o usuário possa intervir no banco pelo app, mas o público principal é iniciante. O responsável aceitou o modo seguro ligado para todos, desligável por conexão.",
+  "decisao": [
+    "Toda conexão nova começa com o modo seguro ligado.",
+    "Com o modo seguro ligado, a sessão é aberta como somente leitura (PostgreSQL: default_transaction_read_only; MySQL: START TRANSACTION READ ONLY) e o app bloqueia comandos de intervenção e de escrita no editor SQL.",
+    "O modo seguro é desligado por conexão, de forma explícita, e o estado fica sempre visível na tela.",
+    "Com o modo seguro desligado, toda intervenção mostra o comando exato e pede confirmação antes de rodar.",
+    "Ligar logs de acesso no servidor é uma intervenção e segue a mesma regra."
+  ],
+  "consequencias": {
+    "positivas": [
+      "Iniciantes não alteram o banco por engano."
+    ],
+    "negativas": [
+      "Um passo a mais para quem precisa agir.",
+      "A sessão somente leitura não impede tudo (por exemplo, alguns comandos administrativos); o app também filtra comandos."
+    ]
+  },
+  "adrs_relacionadas": [
+    {
+      "id": "ADR-007",
+      "relacao": "complementa"
+    }
+  ]
+}

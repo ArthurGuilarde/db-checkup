@@ -1,0 +1,63 @@
+/* Tela comparativa: duas colunas com a mesma ação em dois bancos ou versões. */
+.cmp-controls {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr;
+  gap: 12px;
+  margin: 12px 0 4px;
+}
+
+.cmp-package {
+  margin: 4px 0 12px;
+}
+
+.cmp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.cmp-side-title {
+  margin: 0 0 8px;
+}
+
+.cmp-title {
+  font-weight: 600;
+  margin: 0 0 2px;
+}
+
+.cmp-heading {
+  margin: 14px 0 4px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.cmp-code {
+  position: relative;
+}
+
+.cmp-sql {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+}
+
+.cmp-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+
+.cmp-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+}

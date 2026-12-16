@@ -1,0 +1,643 @@
+import { CircleCheck, Database, Pencil, Plug, Plus, ShieldCheck, ShieldOff, Trash2, Unplug } from "lucide";
+import type { BridgeClient, BridgeError } from "../bridge/client";
+import type {
+  ConnectionForm,
+  ConnectionRecord,
+  Engine,
+  RulesSelection,
+  ServerVersion,
+} from "../bridge/commands";
+import { ConnectionErrorCode } from "../bridge/commands";
+import { openDialog } from "../components/dialog";
+import { el } from "../components/dom";
+import { icon } from "../components/icons";
+import type { Layout } from "../components/layout";
+import { fillTemplate, techName } from "../components/tech";
+import { onConnectionLost } from "../components/live";
+import { showToast } from "../components/toast";
+import { bind, bindAttr, bindText, t, type MessageKey } from "../i18n";
+
+/** Nomes dos bancos: nomes de produto, iguais em todos os idiomas. */
+export const ENGINE_LABELS: Record<Engine, string> = { postgresql: "PostgreSQL", mysql: "MySQL" };
+export const DEFAULT_PORTS: Record<Engine, number> = { postgresql: 5432, mysql: 3306 };
+
+export interface ConnectionsDeps {
+  confirmDelete: (record: ConnectionRecord) => Promise<boolean>;
+  confirmSafeModeOff: (record: ConnectionRecord) => Promise<boolean>;
+  askPassword: (record: ConnectionRecord) => Promise<string | null>;
+  /** Chamado quando Conectar dá certo pelo botão dos detalhes: o app leva ao diagnóstico. */
+  onOpened?: (id: number) => void;
+}
+
+/** Pede a senha de uma conexão que não tem senha no cofre (ela não é gravada). */
+export async function askPasswordDialog(record: ConnectionRecord): Promise<string | null> {
+  const value = await openDialog({
+    title: t("connections.password.title", { name: record.name }),
+    body: t("connections.password.body"),
+    confirm: "connections.password.confirm",
+    cancel: "connections.password.cancel",
+    input: "password",
+  });
+  return typeof value === "string" ? value : null;
+}
+
+const defaultDeps: ConnectionsDeps = {
+  confirmDelete: async (record) =>
+    (await openDialog({
+      title: t("connections.delete.title", { name: record.name }),
+      body: t("connections.delete.body"),
+      confirm: "connections.delete.confirm",
+      cancel: "connections.delete.cancel",
+      danger: true,
+    })) === true,
+  confirmSafeModeOff: async (record) =>
+    (await openDialog({
+      title: t("connections.safeMode.confirmTitle", { name: record.name }),
+      body: t("connections.safeMode.confirmBody"),
+      confirm: "connections.safeMode.confirm",
+      cancel: "connections.safeMode.cancel",
+      danger: true,
+    })) === true,
+  askPassword: (record) => askPasswordDialog(record),
+};
+
+export interface OpenedConnection {
+  version: ServerVersion;
+  rules: RulesSelection;
+}
+
+export interface ConnectionsScreen {
+  /** Lista na barra lateral. */
+  list: HTMLElement;
+  refresh(): Promise<void>;
+  showWelcome(): void;
+  showForm(record?: ConnectionRecord): void;
+  showDetail(id: number): void;
+  open(id: number): Promise<OpenedConnection | null>;
+  /** Desliga a conexão no app (para a amostragem de clientes). */
+  close(id: number): Promise<boolean>;
+  remove(id: number): Promise<boolean>;
+  setSafeMode(id: number, enabled: boolean): Promise<boolean>;
+  records(): ConnectionRecord[];
+  /** Conexões ligadas nesta sessão do app (Conectar deu certo). */
+  isOpen(id: number): boolean;
+  /** O banco derrubou a conexão: desliga na interface e avisa. */
+  markLost(id: number): void;
+}
+
+type ErrorCodeKey = (typeof ConnectionErrorCode)[number];
+
+function isKnownCode(code: string): code is ErrorCodeKey {
+  return (ConnectionErrorCode as readonly string[]).includes(code);
+}
+
+/** Pacote de regras da versão detectada, com aviso quando não é a versão exata. */
+export function renderRules(rules: RulesSelection): HTMLElement {
+  const node = el("span", rules.status === "exact" ? "rules-ok" : "rules-warning");
+  node.dataset.rulesStatus = rules.status;
+  bind(node, (target) => {
+    const values: Record<string, Node> = {
+      package: techName(rules.package),
+      version: techName(rules.package_version ?? "—"),
+      date: document.createTextNode(rules.released_at ?? "—"),
+      detected: techName(rules.detected),
+      target: techName(rules.target ?? "—"),
+    };
+    const key: MessageKey =
+      rules.status === "exact"
+        ? "connections.detail.rulesExact"
+        : rules.status === "nearest"
+          ? rules.product === "mariadb"
+            ? "connections.detail.rulesMariadb"
+            : "connections.detail.rulesNearest"
+          : rules.status === "unsupported"
+            ? "connections.detail.rulesUnsupported"
+            : "connections.detail.rulesUnavailable";
+    target.replaceChildren(fillTemplate(t(key), values));
+  });
+  return node;
+}
+
+/** Mensagem do erro no idioma da tela, com o detalhe técnico do driver quando houver. */
+export function renderError(target: HTMLElement, error: BridgeError): void {
+  target.className = "conn-status conn-status-error";
+  target.hidden = false;
+  const detail = typeof error.details?.detail === "string" ? error.details.detail : "";
+  bind(target, (node) => {
+    const message = isKnownCode(error.code)
+      ? t(`connections.error.${error.code}` as MessageKey)
+      : error.message;
+    const children: (Node | string)[] = [el("p", undefined, message)];
+    if (detail) {
+      children.push(
+        el("p", "conn-tech", el("span", undefined, `${t("connections.error.technical")}: `), techName(detail)),
+      );
+    }
+    node.replaceChildren(...children);
+  });
+}
+
+function field(label: MessageKey, control: HTMLElement, name: string): HTMLLabelElement {
+  const wrapper = el("label", "field", bindText(el("span", "field-label"), label), control);
+  wrapper.dataset.field = name;
+  return wrapper;
+}
+
+function input(name: string, type = "text"): HTMLInputElement {
+  const node = el("input", "field-input");
+  node.name = name;
+  node.type = type;
+  node.autocomplete = "off";
+  node.spellcheck = false;
+  return node;
+}
+
+function button(label: MessageKey, className: string, iconNode?: Parameters<typeof icon>[0]): HTMLButtonElement {
+  const node = el("button", className, ...(iconNode ? [icon(iconNode)] : []), bindText(el("span"), label));
+  node.type = "button";
+  return node;
+}
+
+/** Tela de conexões: lista na barra lateral, formulário e detalhes na área central. */
+export function createConnectionsScreen(
+  layout: Layout,
+  client: BridgeClient,
+  deps: Partial<ConnectionsDeps> = {},
+): ConnectionsScreen {
+  const { confirmDelete, confirmSafeModeOff, askPassword, onOpened } = { ...defaultDeps, ...deps };
+  let records: ConnectionRecord[] = [];
+  let vaultAvailable = true;
+  let selected: number | null = null;
+  const opened = new Map<number, OpenedConnection>();
+  const welcome = layout.main.firstElementChild;
+
+  const items = el("ul", "conn-list");
+  const emptyHint = bindText(el("p", "conn-empty"), "connections.empty");
+  const newButton = button("connections.new", "btn btn-ghost conn-new", Plus);
+  newButton.dataset.action = "new-connection";
+  newButton.addEventListener("click", () => screen.showForm());
+  const list = el(
+    "section",
+    "sidebar-section conn-section",
+    bindText(el("h2", "sidebar-title"), "connections.title"),
+    items,
+    emptyHint,
+    newButton,
+  );
+  layout.sidebar.append(list);
+  // qualquer aba que receba connection_lost desliga a conexão aqui
+  onConnectionLost((id) => screen.markLost(id));
+
+  function versionLabel(record: ConnectionRecord): HTMLElement {
+    const span = el("span", "conn-version");
+    if (record.server_version) span.textContent = record.server_version;
+    else bindText(span, "connections.notChecked");
+    return span;
+  }
+
+  function renderList(): void {
+    emptyHint.hidden = records.length > 0;
+    items.replaceChildren(
+      ...records.map((record) => {
+        const item = el(
+          "button",
+          "conn-item",
+          el("span", `engine-badge engine-${record.engine}`, ENGINE_LABELS[record.engine]),
+          el("span", "conn-name", record.name),
+          versionLabel(record),
+        );
+        if (opened.has(record.id)) {
+          const live = el("span", "conn-live");
+          live.dataset.live = "true";
+          bindAttr(live, "title", "connections.connectedBadge");
+          bindAttr(live, "aria-label", "connections.connectedBadge");
+          item.append(live);
+        }
+        if (!record.safe_mode) {
+          const badge = el("span", "safe-off-badge", icon(ShieldOff));
+          bindAttr(badge, "title", "connections.safeMode.offBadge");
+          bindAttr(badge, "aria-label", "connections.safeMode.offBadge");
+          item.append(badge);
+        }
+        item.type = "button";
+        item.dataset.id = String(record.id);
+        if (record.id === selected) item.setAttribute("aria-current", "true");
+        item.addEventListener("click", () => screen.showDetail(record.id));
+        return el("li", undefined, item);
+      }),
+    );
+  }
+
+  let shown: Node | null = null;
+  function show(view: Node): void {
+    shown = view;
+    layout.main.replaceChildren(view);
+  }
+
+  function find(id: number): ConnectionRecord | undefined {
+    return records.find((r) => r.id === id);
+  }
+
+  function upsert(record: ConnectionRecord): void {
+    const index = records.findIndex((r) => r.id === record.id);
+    if (index >= 0) records[index] = record;
+    else records.push(record);
+    records.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    renderList();
+  }
+
+  function buildForm(record?: ConnectionRecord): HTMLElement {
+    const name = input("name");
+    bindAttr(name, "placeholder", "connections.form.namePlaceholder");
+    const engine = el("select", "field-input");
+    engine.name = "engine";
+    for (const value of Object.keys(ENGINE_LABELS) as Engine[]) {
+      const option = el("option", undefined, ENGINE_LABELS[value]);
+      option.value = value;
+      engine.append(option);
+    }
+    const host = input("host");
+    const port = input("port", "number");
+    port.min = "1";
+    port.max = "65535";
+    const username = input("username");
+    const database = input("database");
+    const databaseHint = el("p", "field-hint");
+    databaseHint.dataset.hint = "database";
+    const password = input("password", "password");
+    if (record?.password_saved) bindAttr(password, "placeholder", "connections.form.passwordKeep");
+    const savePassword = el("input");
+    savePassword.type = "checkbox";
+    savePassword.name = "save_password";
+    const vaultHint = bindText(el("p", "field-hint"), "connections.form.vaultUnavailable");
+    vaultHint.hidden = vaultAvailable;
+    savePassword.checked = vaultAvailable && (record ? record.password_saved : true);
+    savePassword.disabled = !vaultAvailable;
+
+    const portPlaceholder = (): void => {
+      port.placeholder = t("connections.form.portPlaceholder", {
+        port: String(DEFAULT_PORTS[engine.value as Engine]),
+      });
+    };
+    bind(port, portPlaceholder);
+    engine.addEventListener("change", portPlaceholder);
+    // no PostgreSQL o banco é obrigatório: a sessão só enxerga o banco em que conecta
+    const databaseRules = (): void => {
+      const required = engine.value === "postgresql";
+      database.setAttribute("aria-required", String(required));
+      database.placeholder = t(
+        required ? "connections.form.databaseRequiredPlaceholder" : "connections.form.databasePlaceholder",
+      );
+      databaseHint.textContent = t("connections.form.databaseRequiredHint");
+      databaseHint.hidden = !required;
+    };
+    bind(database, databaseRules);
+    engine.addEventListener("change", databaseRules);
+
+    name.value = record?.name ?? "";
+    engine.value = record?.engine ?? "postgresql";
+    host.value = record?.host ?? "localhost";
+    port.value = record ? String(record.port) : "";
+    username.value = record?.username ?? "";
+    database.value = record?.database ?? "";
+    portPlaceholder();
+    databaseRules();
+
+    const status = el("div", "conn-status");
+    status.setAttribute("role", "status");
+    status.hidden = true;
+    const testButton = button("connections.form.test", "btn", Plug);
+    testButton.dataset.action = "test";
+    const saveButton = el("button", "btn btn-primary", bindText(el("span"), "connections.form.save"));
+    saveButton.type = "submit";
+    saveButton.dataset.action = "save";
+    const cancelButton = button("connections.form.cancel", "btn");
+    cancelButton.dataset.action = "cancel";
+
+    const values = (): ConnectionForm => ({
+      name: name.value,
+      engine: engine.value as Engine,
+      host: host.value,
+      port: port.value === "" ? null : port.value,
+      username: username.value,
+      database: database.value,
+    });
+    const typedPassword = (): string | null => (password.value === "" ? null : password.value);
+
+    const fields = [name, engine, host, port, username, database, password];
+    const clearInvalid = (): void => {
+      for (const f of fields) f.removeAttribute("aria-invalid");
+    };
+    const fail = (error: BridgeError): void => {
+      const invalid = error.details?.field;
+      if (typeof invalid === "string") {
+        const target = fields.find((f) => f.name === invalid);
+        target?.setAttribute("aria-invalid", "true");
+        target?.focus();
+      }
+      renderError(status, error);
+    };
+
+    testButton.addEventListener("click", () => {
+      void (async () => {
+        clearInvalid();
+        testButton.disabled = true;
+        status.hidden = false;
+        status.className = "conn-status";
+        bindText(status, "connections.form.testing");
+        const res = await client.call("connections.test", {
+          connection: values(),
+          password: typedPassword(),
+          id: record?.id ?? null,
+        });
+        testButton.disabled = false;
+        if (!res.ok) {
+          fail(res.error);
+          return;
+        }
+        status.className = "conn-status conn-status-ok";
+        const { version } = res.result;
+        bind(status, (node) => {
+          node.replaceChildren(
+            el("p", undefined, t("connections.test.ok", { version: version.display })),
+          );
+        });
+      })();
+    });
+
+    const form = el(
+      "form",
+      "card conn-form",
+      bindText(el("h2"), record ? "connections.form.editTitle" : "connections.form.newTitle"),
+      el(
+        "div",
+        "conn-grid",
+        field("connections.form.name", name, "name"),
+        field("connections.form.engine", engine, "engine"),
+        field("connections.form.host", host, "host"),
+        field("connections.form.port", port, "port"),
+        field("connections.form.username", username, "username"),
+        field("connections.form.database", database, "database"),
+        databaseHint,
+        field("connections.form.password", password, "password"),
+      ),
+      el("label", "check", savePassword, bindText(el("span"), "connections.form.savePassword")),
+      vaultHint,
+      status,
+      el("div", "conn-actions", testButton, el("span", "spacer"), cancelButton, saveButton),
+    );
+    form.noValidate = true;
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void (async () => {
+        clearInvalid();
+        saveButton.disabled = true;
+        const params = {
+          connection: values(),
+          password: typedPassword(),
+          save_password: savePassword.checked,
+        };
+        const res = record
+          ? await client.call("connections.update", { id: record.id, ...params })
+          : await client.call("connections.create", params);
+        saveButton.disabled = false;
+        if (!res.ok) {
+          fail(res.error);
+          return;
+        }
+        opened.delete(res.result.id);
+        upsert(res.result);
+        showToast(t("connections.form.saved", { name: res.result.name }), { kind: "success" });
+        screen.showDetail(res.result.id);
+      })();
+    });
+    cancelButton.addEventListener("click", () => {
+      if (record) screen.showDetail(record.id);
+      else screen.showWelcome();
+    });
+    return form;
+  }
+
+  function row(label: MessageKey, value: Node | string): HTMLElement[] {
+    return [bindText(el("dt"), label), el("dd", undefined, value)];
+  }
+
+  function buildDetail(record: ConnectionRecord): HTMLElement {
+    const info = opened.get(record.id);
+    const target = `${record.host}:${record.port}${record.database ? `/${record.database}` : ""}`;
+    const version = info
+      ? el("span", undefined, info.version.display)
+      : record.server_version
+        ? el("span", undefined, `${ENGINE_LABELS[record.engine]} ${record.server_version}`)
+        : bindText(el("span", "muted"), "connections.detail.notConnected");
+    const rows = [
+      ...row("connections.detail.state", connectionState(info)),
+      ...row("connections.detail.server", techName(target)),
+      ...row("connections.detail.user", techName(record.username)),
+      ...row("connections.detail.version", version),
+    ];
+    if (info) {
+      const rules = renderRules(info.rules);
+      rows.push(...row("connections.detail.rules", rules));
+    }
+    rows.push(
+      ...row("connections.detail.safeMode", safeModeControl(record)),
+      ...row(
+        "connections.detail.passwordSaved",
+        bindText(
+          el("span"),
+          record.password_saved ? "connections.detail.passwordInVault" : "connections.detail.passwordAsk",
+        ),
+      ),
+    );
+    const status = el("div", "conn-status");
+    status.setAttribute("role", "status");
+    status.hidden = true;
+    const openButton = button("connections.detail.open", "btn btn-primary", Plug);
+    openButton.dataset.action = "open";
+    openButton.addEventListener("click", () => {
+      void (async () => {
+        openButton.disabled = true;
+        status.hidden = true;
+        const result = await openWithStatus(record.id, status);
+        openButton.disabled = screen.isOpen(record.id);
+        if (!result || selected !== record.id) return;
+        if (onOpened) onOpened(record.id);
+        else screen.showDetail(record.id);
+      })();
+    });
+    const actions: HTMLElement[] = [openButton];
+    if (info) {
+      // já conectada: Conectar fica desligado até Desconectar
+      openButton.disabled = true;
+      bindAttr(openButton, "title", "connections.detail.alreadyOpen");
+      const closeButton = button("connections.detail.close", "btn", Unplug);
+      closeButton.dataset.action = "close";
+      closeButton.addEventListener("click", () => void screen.close(record.id));
+      actions.push(closeButton);
+    }
+    const editButton = button("connections.detail.edit", "btn", Pencil);
+    editButton.dataset.action = "edit";
+    editButton.addEventListener("click", () => screen.showForm(find(record.id)));
+    const deleteButton = button("connections.detail.delete", "btn btn-danger-ghost", Trash2);
+    deleteButton.dataset.action = "delete";
+    deleteButton.addEventListener("click", () => void screen.remove(record.id));
+    return el(
+      "section",
+      "card conn-detail",
+      el(
+        "header",
+        "conn-detail-header",
+        el("span", "conn-detail-icon", icon(Database)),
+        el("h2", undefined, record.name),
+        el("span", `engine-badge engine-${record.engine}`, ENGINE_LABELS[record.engine]),
+      ),
+      el("dl", "conn-facts", ...rows),
+      status,
+      el("div", "conn-actions", ...actions, editButton, el("span", "spacer"), deleteButton),
+    );
+  }
+
+  /** Conectada nesta sessão (com a versão detectada) ou ainda não. */
+  function connectionState(info: OpenedConnection | undefined): HTMLElement {
+    if (!info) return bindText(el("span", "conn-state muted"), "connections.detail.stateIdle");
+    const label = el("span");
+    bind(label, (node) => {
+      node.textContent = t("connections.detail.stateConnected", { version: info.version.display });
+    });
+    const state = el("span", "conn-state conn-state-live", icon(CircleCheck), label);
+    state.dataset.live = "true";
+    return state;
+  }
+
+  /** Estado do modo seguro, sempre visível, com o botão de ligar ou desligar. */
+  function safeModeControl(record: ConnectionRecord): HTMLElement {
+    const on = record.safe_mode;
+    const state = el(
+      "span",
+      on ? "safe-on" : "safe-off",
+      icon(on ? ShieldCheck : ShieldOff),
+      bindText(el("span"), on ? "connections.detail.safeModeOn" : "connections.detail.safeModeOff"),
+    );
+    const toggle = button(on ? "connections.safeMode.turnOff" : "connections.safeMode.turnOn", "btn btn-small");
+    toggle.dataset.action = "toggle-safe-mode";
+    toggle.addEventListener("click", () => void screen.setSafeMode(record.id, !on));
+    return el("span", "safe-mode", state, toggle);
+  }
+
+  async function openWithStatus(id: number, status?: HTMLElement): Promise<OpenedConnection | null> {
+    const record = find(id);
+    if (!record) return null;
+    let res = await client.call("connections.open", { id });
+    if (!res.ok && res.error.code === "password_required") {
+      const password = await askPassword(record);
+      if (password === null) return null;
+      res = await client.call("connections.open", { id, password });
+    }
+    if (!res.ok) {
+      if (status) renderError(status, res.error);
+      return null;
+    }
+    const info = { version: res.result.version, rules: res.result.rules };
+    opened.set(id, info);
+    upsert(res.result.connection);
+    return info;
+  }
+
+  const screen: ConnectionsScreen = {
+    list,
+    records: () => records,
+    isOpen: (id) => opened.has(id),
+    markLost(id) {
+      const record = find(id);
+      const wasOpen = opened.delete(id);
+      renderList();
+      // só redesenha os detalhes se eles estão na tela (o usuário pode estar no diagnóstico)
+      if (selected === id && shown?.parentNode === layout.main) screen.showDetail(id);
+      if (wasOpen && record) {
+        showToast(t("connections.lost", { name: record.name }), { kind: "warning", durationMs: 0 });
+      }
+    },
+    async close(id) {
+      const res = await client.call("connections.close", { id });
+      if (!res.ok) {
+        showToast(res.error.message, { kind: "error" });
+        return false;
+      }
+      opened.delete(id);
+      renderList();
+      if (selected === id) screen.showDetail(id);
+      return true;
+    },
+    async refresh() {
+      const [listRes, vaultRes] = await Promise.all([
+        client.call("connections.list"),
+        client.call("vault.status"),
+      ]);
+      if (vaultRes.ok) vaultAvailable = vaultRes.result.available;
+      if (!listRes.ok) {
+        showToast(t("connections.loadFailed", { message: listRes.error.message }), { kind: "error" });
+        return;
+      }
+      records = listRes.result;
+      renderList();
+    },
+    showWelcome() {
+      selected = null;
+      renderList();
+      const action = button("connections.new", "btn btn-primary", Plus);
+      action.dataset.action = "new-connection";
+      action.addEventListener("click", () => screen.showForm());
+      const container = el("div", "conn-welcome", ...(welcome ? [welcome] : []), action);
+      show(container);
+    },
+    showForm(record) {
+      selected = record?.id ?? null;
+      renderList();
+      show(buildForm(record));
+    },
+    showDetail(id) {
+      const record = find(id);
+      if (!record) {
+        screen.showWelcome();
+        return;
+      }
+      selected = id;
+      renderList();
+      show(buildDetail(record));
+    },
+    open: (id) => openWithStatus(id),
+    async setSafeMode(id, enabled) {
+      const record = find(id);
+      if (!record) return false;
+      if (!enabled && !(await confirmSafeModeOff(record))) return false;
+      const res = await client.call("connections.set_safe_mode", { id, enabled, confirmed: !enabled });
+      if (!res.ok) {
+        showToast(res.error.message, { kind: "error" });
+        return false;
+      }
+      upsert(res.result);
+      showToast(
+        t(enabled ? "connections.safeMode.turnedOn" : "connections.safeMode.turnedOff", { name: record.name }),
+        { kind: enabled ? "success" : "warning" },
+      );
+      if (selected === id) screen.showDetail(id);
+      return true;
+    },
+    async remove(id) {
+      const record = find(id);
+      if (!record || !(await confirmDelete(record))) return false;
+      const res = await client.call("connections.delete", { id });
+      if (!res.ok) {
+        showToast(res.error.message, { kind: "error" });
+        return false;
+      }
+      records = records.filter((r) => r.id !== id);
+      opened.delete(id);
+      showToast(t("connections.delete.done", { name: record.name }), { kind: "success" });
+      screen.showWelcome();
+      return true;
+    },
+  };
+  return screen;
+}

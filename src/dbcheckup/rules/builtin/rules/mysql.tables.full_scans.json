@@ -1,0 +1,80 @@
+{
+  "id": "mysql.tables.full_scans",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "tables",
+  "title": {
+    "pt": "Tabela grande lida inteira com frequência",
+    "en": "Large table often read in full"
+  },
+  "technical_term": "sys.schema_tables_with_full_table_scans",
+  "query": {
+    "sql": "SELECT u.object_schema AS table_schema, u.object_name AS table_name, u.count_read AS rows_full_scanned, COALESCE(t.table_rows, 0) AS estimated_rows, COALESCE(t.data_length, 0) AS table_bytes, FORMAT_BYTES(COALESCE(t.data_length, 0)) AS table_size, DATE_FORMAT(NOW() - INTERVAL (SELECT CAST(g.variable_value AS UNSIGNED) FROM performance_schema.global_status g WHERE g.variable_name = 'Uptime') SECOND, '%Y-%m-%d') AS stats_since FROM performance_schema.table_io_waits_summary_by_index_usage u JOIN information_schema.tables t ON t.table_schema = u.object_schema AND t.table_name = u.object_name WHERE u.index_name IS NULL AND u.count_read > 0 AND u.object_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') ORDER BY u.count_read DESC, u.object_schema, u.object_name",
+    "columns": [
+      "table_schema",
+      "table_name",
+      "rows_full_scanned",
+      "estimated_rows",
+      "table_bytes",
+      "table_size",
+      "stats_since"
+    ]
+  },
+  "finding": {
+    "object": "{table_schema}.{table_name}",
+    "conditions": [
+      {
+        "column": "table_bytes",
+        "op": "gte",
+        "value": 104857600
+      },
+      {
+        "column": "rows_full_scanned",
+        "op": "gte",
+        "value": 1000000
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "table_bytes",
+          "op": "gte",
+          "value": 10737418240
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "explanation": {
+    "pt": "A tabela {table_name} ({table_size}, cerca de {estimated_rows} linhas) teve {rows_full_scanned} linhas lidas por varredura completa, sem índice, desde {stats_since}. Em tabela grande, isso costuma indicar consultas sem um índice que sirva ao filtro.",
+    "en": "Table {table_name} ({table_size}, about {estimated_rows} rows) had {rows_full_scanned} rows read by full scans, without an index, since {stats_since}. On a large table this usually means queries lack an index that fits their filter."
+  },
+  "suggestion": {
+    "pt": "Veja em sys.statements_with_full_table_scans quais consultas leem a tabela inteira e rode EXPLAIN nelas. Se o filtro usa colunas sem índice, crie um índice para elas. Relatórios que precisam ler tudo podem ser normais.",
+    "en": "Check sys.statements_with_full_table_scans for the queries that read the whole table and run EXPLAIN on them. If the filter uses columns without an index, create one for them. Reports that must read everything can be normal."
+  },
+  "suggested_sql": {
+    "sql": "SELECT query, exec_count, no_index_used_pct, rows_examined_avg FROM sys.statements_with_full_table_scans WHERE db = '{table_schema}' ORDER BY no_index_used_count DESC LIMIT 20;",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/sys-schema-tables-with-full-table-scans.html",
+      "title": "MySQL 8.4: The schema_tables_with_full_table_scans View"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/sys-statements-with-full-table-scans.html",
+      "title": "MySQL 8.4: The statements_with_full_table_scans View"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html",
+      "title": "MySQL 8.4: The INFORMATION_SCHEMA TABLES Table"
+    }
+  ]
+}

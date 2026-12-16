@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ArthurGuilarde/db-checkup/rules-package.schema.json",
+  "title": "Pacote de regras do DB-Checkup",
+  "description": "Formato do pacote de regras de diagnóstico (ADR-007). Documentação: docs/rules/README.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifest", "rules"],
+  "properties": {
+    "manifest": { "$ref": "#/$defs/manifest" },
+    "rules": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/rule" }
+    }
+  },
+  "$defs": {
+    "engine": { "enum": ["postgresql", "mysql"] },
+    "target": {
+      "description": "Versão de banco coberta: PostgreSQL pela versão principal (\"17\"), MySQL por versão principal e menor (\"8.4\").",
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+)?$"
+    },
+    "texts": {
+      "description": "Texto em português e inglês. {coluna} é trocado pelo valor da coluna da consulta.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pt", "en"],
+      "properties": {
+        "pt": { "type": "string", "minLength": 1 },
+        "en": { "type": "string", "minLength": 1 }
+      }
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "version", "released_at", "targets"],
+      "properties": {
+        "format": {
+          "description": "Versão do formato (deste schema). Muda só quando o app precisa mudar para ler o pacote.",
+          "const": 1
+        },
+        "version": {
+          "description": "Versão do pacote (MAIOR.MENOR.CORREÇÃO), independente da versão do app. Um update só é aceito se for maior que a do pacote em uso.",
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "released_at": {
+          "description": "Data de publicação (AAAA-MM-DD).",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "description": { "$ref": "#/$defs/texts" },
+        "targets": {
+          "description": "Bancos e versões cobertos pelo pacote.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["engine", "version"],
+            "properties": {
+              "engine": { "$ref": "#/$defs/engine" },
+              "version": { "$ref": "#/$defs/target" }
+            }
+          }
+        }
+      }
+    },
+    "condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["column", "op"],
+      "properties": {
+        "column": { "type": "string", "pattern": "^[a-z_][a-z0-9_]*$" },
+        "op": { "enum": ["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "is_null", "not_null"] },
+        "value": {
+          "description": "Obrigatório, menos em is_null/not_null. Em in/not_in, uma lista.",
+          "type": ["string", "number", "boolean", "array"]
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "op": { "enum": ["is_null", "not_null"] } } },
+          "then": { "not": { "required": ["value"] } },
+          "else": { "required": ["value"] }
+        },
+        {
+          "if": { "properties": { "op": { "enum": ["in", "not_in"] } } },
+          "then": { "properties": { "value": { "type": "array", "minItems": 1 } } },
+          "else": { "properties": { "value": { "type": ["string", "number", "boolean"] } } }
+        }
+      ]
+    },
+    "severity": { "enum": ["info", "warning", "critical"] },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "engine",
+        "versions",
+        "area",
+        "title",
+        "technical_term",
+        "query",
+        "finding",
+        "severity",
+        "explanation",
+        "suggestion",
+        "docs"
+      ],
+      "properties": {
+        "id": {
+          "description": "Único no pacote: banco.área.nome (ex.: postgresql.tables.no_primary_key).",
+          "type": "string",
+          "pattern": "^(postgresql|mysql)\\.[a-z0-9_]+\\.[a-z0-9_]+$"
+        },
+        "engine": { "$ref": "#/$defs/engine" },
+        "versions": {
+          "description": "Faixa de versões em que a regra vale, inclusive. Sem max: vale da min em diante.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["min"],
+          "properties": {
+            "min": { "$ref": "#/$defs/target" },
+            "max": { "$ref": "#/$defs/target" }
+          }
+        },
+        "area": {
+          "description": "Área do diagnóstico (tela que mostra o achado).",
+          "enum": ["indexes", "tables", "locks", "clients", "logs", "queries", "config", "replication", "disk"]
+        },
+        "title": { "$ref": "#/$defs/texts" },
+        "technical_term": {
+          "description": "Nome técnico do banco (visão, variável, conceito). Nunca é traduzido.",
+          "type": "string",
+          "minLength": 1
+        },
+        "query": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sql", "columns"],
+          "properties": {
+            "sql": {
+              "description": "Consulta só de leitura: começa com SELECT, WITH ou SHOW. Roda em sessão somente leitura e com tempo limite.",
+              "type": "string",
+              "pattern": "^\\s*([Ss][Ee][Ll][Ee][Cc][Tt]|[Ww][Ii][Tt][Hh]|[Ss][Hh][Oo][Ww])\\b"
+            },
+            "columns": {
+              "description": "Colunas que a consulta devolve, na ordem. Critérios e textos só podem usar estas.",
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[a-z_][a-z0-9_]*$" }
+            }
+          }
+        },
+        "finding": {
+          "description": "Cada linha da consulta que passa em todas as condições vira um achado.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["object"],
+          "properties": {
+            "object": {
+              "description": "Objeto afetado, montado com as colunas (ex.: {table_schema}.{table_name}).",
+              "type": "string",
+              "minLength": 1
+            },
+            "conditions": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/condition" }
+            }
+          }
+        },
+        "severity": { "$ref": "#/$defs/severity" },
+        "severity_rules": {
+          "description": "Sobem ou descem a severidade: a primeira cujas condições todas batem vence.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["conditions", "severity"],
+            "properties": {
+              "conditions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/condition" } },
+              "severity": { "$ref": "#/$defs/severity" }
+            }
+          }
+        },
+        "explanation": { "$ref": "#/$defs/texts" },
+        "suggestion": { "$ref": "#/$defs/texts" },
+        "suggested_sql": {
+          "description": "Comando ou consulta sugerida, para copiar. {coluna:ident} entra como identificador entre aspas do banco.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sql", "kind"],
+          "properties": {
+            "sql": { "type": "string", "minLength": 1 },
+            "kind": {
+              "description": "read: só leitura. intervention: altera o banco e segue o modo seguro (ADR-008).",
+              "enum": ["read", "intervention"]
+            }
+          }
+        },
+        "docs": {
+          "description": "Documentação oficial de onde a regra saiu.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url"],
+            "properties": {
+              "url": { "type": "string", "pattern": "^https://" },
+              "title": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

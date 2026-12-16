@@ -1,0 +1,59 @@
+{
+  "id": "mysql.indexes.redundant",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "indexes",
+  "title": {
+    "pt": "Índice redundante",
+    "en": "Redundant index"
+  },
+  "technical_term": "sys.schema_redundant_indexes",
+  "query": {
+    "sql": "SELECT r.table_schema AS index_schema, r.table_name AS table_name, r.redundant_index_name AS index_name, r.redundant_index_columns AS index_columns, r.dominant_index_name AS covered_by, r.dominant_index_columns AS dominant_columns, r.redundant_index_columns = r.dominant_index_columns AS is_duplicate FROM sys.schema_redundant_indexes r WHERE r.table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') ORDER BY r.table_schema, r.table_name, r.redundant_index_name",
+    "columns": [
+      "index_schema",
+      "table_name",
+      "index_name",
+      "index_columns",
+      "covered_by",
+      "dominant_columns",
+      "is_duplicate"
+    ]
+  },
+  "finding": {
+    "object": "{index_schema}.{index_name}",
+    "conditions": [
+      {
+        "column": "is_duplicate",
+        "op": "eq",
+        "value": false
+      }
+    ]
+  },
+  "severity": "info",
+  "explanation": {
+    "pt": "O índice {index_name} ({index_columns}) da tabela {table_name} é coberto pelo {covered_by} ({dominant_columns}), que começa pelas mesmas colunas. O InnoDB usa {covered_by} também para as buscas que {index_name} atende.",
+    "en": "Index {index_name} ({index_columns}) on table {table_name} is covered by {covered_by} ({dominant_columns}), which starts with the same columns. InnoDB uses {covered_by} for the lookups {index_name} serves too."
+  },
+  "suggestion": {
+    "pt": "Normalmente dá para apagar {index_name}. Antes, confira se ele não é bem menor e usado em consultas muito frequentes; para testar sem risco, deixe-o invisível primeiro.",
+    "en": "Usually {index_name} can be dropped. First check that it is not much smaller and used by very frequent queries; to test safely, make it invisible first."
+  },
+  "suggested_sql": {
+    "sql": "ALTER TABLE {index_schema:ident}.{table_name:ident} ALTER INDEX {index_name:ident} INVISIBLE;",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/sys-schema-redundant-indexes.html",
+      "title": "MySQL 8.4: The schema_redundant_indexes View"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/multiple-column-indexes.html",
+      "title": "MySQL 8.4: Multiple-Column Indexes"
+    }
+  ]
+}

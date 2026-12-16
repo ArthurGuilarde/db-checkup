@@ -1,0 +1,76 @@
+{
+  "id": "postgresql.tables.dead_tuples",
+  "engine": "postgresql",
+  "versions": {
+    "min": "17",
+    "max": "17"
+  },
+  "area": "tables",
+  "title": {
+    "pt": "Muitas linhas mortas na tabela",
+    "en": "Many dead rows in the table"
+  },
+  "technical_term": "n_dead_tup",
+  "query": {
+    "sql": "SELECT s.schemaname AS table_schema, s.relname AS table_name, s.n_live_tup AS live_rows, s.n_dead_tup AS dead_rows, round(100.0 * s.n_dead_tup / greatest(s.n_live_tup + s.n_dead_tup, 1), 1) AS dead_pct, coalesce(to_char(greatest(s.last_vacuum, s.last_autovacuum), 'YYYY-MM-DD HH24:MI'), '—') AS last_vacuum, pg_size_pretty(pg_relation_size(s.relid)) AS table_size FROM pg_catalog.pg_stat_user_tables s ORDER BY s.n_dead_tup DESC, s.schemaname, s.relname",
+    "columns": [
+      "table_schema",
+      "table_name",
+      "live_rows",
+      "dead_rows",
+      "dead_pct",
+      "last_vacuum",
+      "table_size"
+    ]
+  },
+  "finding": {
+    "object": "{table_schema}.{table_name}",
+    "conditions": [
+      {
+        "column": "dead_rows",
+        "op": "gte",
+        "value": 10000
+      },
+      {
+        "column": "dead_pct",
+        "op": "gte",
+        "value": 20
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "dead_pct",
+          "op": "gte",
+          "value": 50
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "explanation": {
+    "pt": "A tabela {table_name} ({table_size}) tem {dead_rows} linhas mortas ({dead_pct}% do total), versões antigas deixadas por UPDATE e DELETE. Último VACUUM: {last_vacuum}. Linhas mortas ocupam espaço e deixam leituras mais lentas até o VACUUM limpá-las.",
+    "en": "Table {table_name} ({table_size}) has {dead_rows} dead rows ({dead_pct}% of the total), old versions left by UPDATE and DELETE. Last VACUUM: {last_vacuum}. Dead rows take space and slow down reads until VACUUM cleans them up."
+  },
+  "suggestion": {
+    "pt": "Confira se o autovacuum está ligado e se não há transação aberta há muito tempo segurando a limpeza. Rode VACUUM (ANALYZE) na tabela e, se isso se repetir, ajuste o autovacuum dela (autovacuum_vacuum_scale_factor menor).",
+    "en": "Check that autovacuum is on and that no long-open transaction is holding back cleanup. Run VACUUM (ANALYZE) on the table and, if it keeps happening, tune its autovacuum (a lower autovacuum_vacuum_scale_factor)."
+  },
+  "suggested_sql": {
+    "sql": "VACUUM (ANALYZE) {table_schema:ident}.{table_name:ident};",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/routine-vacuuming.html",
+      "title": "PostgreSQL 17: Routine Vacuuming"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-ALL-TABLES-VIEW",
+      "title": "PostgreSQL 17: pg_stat_all_tables"
+    }
+  ]
+}

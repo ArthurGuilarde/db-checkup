@@ -1,0 +1,36 @@
+{
+  "id": "ADR-007",
+  "titulo": "Regras de diagnóstico ficam num pacote versionado, separado do código, por banco e versão",
+  "status": "aceita",
+  "data": "2026-12-14",
+  "resumo": "Consultas, critérios, explicações (pt/en) e sugestões ficam num pacote de regras em arquivos de dados, por banco e versão, gerado a partir da documentação oficial e baixado como update.",
+  "contexto": "O produto define que as regras são geradas antes, a partir da documentação oficial com ajuda de LLM, e chegam como update por download. O app escolhe as regras pela versão detectada e usa a mais próxima quando falta.",
+  "decisao": [
+    "As regras não ficam no código Python: ficam em arquivos JSON validados por schema, organizados por banco e versão.",
+    "Cada regra traz a consulta, os critérios de interpretação, o nome técnico, a explicação simples em português e em inglês, as sugestões e a referência da documentação oficial de onde saiu.",
+    "O pacote tem versão própria, independente da versão do app, e um manifesto com as versões de banco cobertas.",
+    "Ao conectar, o app escolhe as regras da versão detectada; sem regra exata, usa a versão mais próxima e avisa.",
+    "O update é um arquivo baixado do site do projeto e importado no app, com hash publicado (ou assinatura) para conferir a origem.",
+    "As consultas de diagnóstico do pacote são só leitura; comandos de intervenção ficam marcados como tal e seguem o modo seguro (ADR-008)."
+  ],
+  "consequencias": {
+    "positivas": [
+      "Regras novas sem lançar versão nova do app.",
+      "As mesmas regras alimentam a tela comparativa."
+    ],
+    "negativas": [
+      "Precisa de um processo de geração e revisão das regras fora do app.",
+      "Mais um formato (schema do pacote) para manter."
+    ]
+  },
+  "adrs_relacionadas": [
+    {
+      "id": "ADR-005",
+      "relacao": "relacionada"
+    },
+    {
+      "id": "ADR-008",
+      "relacao": "complementa"
+    }
+  ]
+}

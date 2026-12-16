@@ -1,0 +1,402 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ConnectionRecord, EditorRunResult, StatementResult } from "../bridge/commands";
+import { createLayout } from "../components/layout";
+import { setLanguage } from "../i18n";
+import { expectOnlyLanguageTexts, fakeClient, type Handler } from "../test/helpers";
+import { createSqlEditorScreen, renderRun } from "./sql-editor";
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+function must<T>(value: T | null | undefined): T {
+  if (value === null || value === undefined) throw new Error("elemento esperado não encontrado");
+  return value;
+}
+
+function record(id: number, over: Partial<ConnectionRecord> = {}): ConnectionRecord {
+  return {
+    id,
+    name: `Conn ${id}`,
+    engine: "postgresql",
+    host: "localhost",
+    port: 55432,
+    username: "dbcheckup",
+    database: "shop",
+    safe_mode: true,
+    server_version: null,
+    version_checked_at: null,
+    password_saved: true,
+    created_at: "2026-12-14T00:00:00Z",
+    updated_at: "2026-12-14T00:00:00Z",
+    ...over,
+  };
+}
+
+function statement(over: Partial<StatementResult> = {}): StatementResult {
+  return { sql: "SELECT 1", columns: ["a"], rows: [[1]], row_count: 1, truncated: false, duration_ms: 3, error: null, ...over };
+}
+
+function run(results: StatementResult[]): EditorRunResult {
+  return { results, duration_ms: 7, stopped: false, read_only: true, max_rows: 500 };
+}
+
+function setup(opts: { open?: boolean; handlers?: Partial<Record<string, Handler>>; records?: ConnectionRecord[] } = {}) {
+  let maxRows = 500;
+  const texts = new Map<number, string>([[1, "SELECT 1;\nSELECT 2;"], [2, "SHOW TABLES"]]);
+  let open = opts.open ?? true;
+  const { client, calls } = fakeClient({
+    "editor.get_text": (p) => ({ ok: true, result: { id: (p as { id: number }).id, text: texts.get((p as { id: number }).id) ?? "" } }),
+    "editor.save_text": (p) => {
+      const { id, text } = p as { id: number; text: string };
+      texts.set(id, text);
+      return { ok: true, result: { id, saved: true } };
+    },
+    "editor.settings": () => ({ ok: true, result: { max_rows: maxRows, choices: [100, 500, 1000] } }),
+    "editor.set_settings": (p) => {
+      maxRows = (p as { max_rows: number }).max_rows;
+      return { ok: true, result: { max_rows: maxRows, choices: [100, 500, 1000] } };
+    },
+    "editor.run": (p) => {
+      const { statements } = p as { statements: string[] };
+      return { ok: true, result: run(statements.map((sql) => statement({ sql }))) };
+    },
+    ...opts.handlers,
+  });
+  const records = opts.records ?? [record(1), record(2, { engine: "mysql", name: "My" })];
+  const layout = createLayout();
+  document.body.replaceChildren(layout.root);
+  const connect = vi.fn(() => {
+    open = true;
+    return Promise.resolve(true);
+  });
+  const screen = createSqlEditorScreen(layout, client, {
+    connections: () => records,
+    isOpen: () => open,
+    connect,
+    saveDelayMs: 5,
+  });
+  return { screen, layout, calls, texts, connect };
+}
+
+afterEach(() => {
+  setLanguage("pt");
+  document.body.replaceChildren();
+});
+
+describe("tela do editor SQL", () => {
+  it("carrega o texto guardado da conexão e troca ao escolher outra", async () => {
+    const { screen, layout } = setup();
+    screen.show(1);
+    await tick();
+    expect(must(screen.code()).getText()).toBe("SELECT 1;\nSELECT 2;");
+    const select = must(layout.main.querySelector<HTMLSelectElement>("select[name=connection]"));
+    select.value = "2";
+    select.dispatchEvent(new Event("change"));
+    await tick();
+    await tick();
+    expect(must(screen.code()).getText()).toBe("SHOW TABLES");
+    expect(must(screen.code()).root.dataset.dialect).toBe("mysql");
+  });
+
+  it("roda só o comando sob o cursor", async () => {
+    const { screen, calls, layout } = setup();
+    screen.show(1);
+    await tick();
+    const code = must(screen.code());
+    code.view.dispatch({ selection: { anchor: 2 } });
+    const result = await screen.run();
+    expect(result?.results).toHaveLength(1);
+    const sent = calls.find(([c]) => c === "editor.run");
+    expect(sent?.[1]).toEqual({ id: 1, statements: ["SELECT 1"], max_rows: 500 });
+    expect(layout.main.querySelectorAll(".sql-result-line")).toHaveLength(1);
+    expect(layout.main.querySelector(".sql-grid")).not.toBeNull();
+  });
+
+  it("roda a seleção inteira separada em comandos", async () => {
+    const { screen, calls } = setup();
+    screen.show(1);
+    await tick();
+    const code = must(screen.code());
+    code.view.dispatch({ selection: { anchor: 0, head: code.getText().length } });
+    await screen.run();
+    const sent = calls.find(([c]) => c === "editor.run");
+    expect(sent?.[1]).toEqual({ id: 1, statements: ["SELECT 1", "SELECT 2"], max_rows: 500 });
+  });
+
+  it("botão Rodar faz o mesmo que o atalho", async () => {
+    const { screen, calls, layout } = setup();
+    screen.show(1);
+    await tick();
+    must(layout.main.querySelector<HTMLButtonElement>("[data-action=run-sql]")).click();
+    await tick();
+    expect(calls.some(([c]) => c === "editor.run")).toBe(true);
+  });
+
+  it("sem conexão ligada mostra o aviso com Conectar", async () => {
+    const { screen, layout, connect } = setup({ open: false });
+    screen.show(1);
+    await tick();
+    const notice = must(layout.main.querySelector<HTMLElement>(".sql-notice"));
+    expect(notice.hidden).toBe(false);
+    must(notice.querySelector<HTMLButtonElement>("[data-action=editor-connect]")).click();
+    await tick();
+    expect(connect).toHaveBeenCalledWith(1);
+    expect(notice.hidden).toBe(true);
+  });
+
+  it("erro not_connected da ponte volta a mostrar o aviso", async () => {
+    const { screen, layout } = setup({
+      handlers: { "editor.run": () => ({ ok: false, error: { code: "not_connected", message: "x" } }) },
+    });
+    screen.show(1);
+    await tick();
+    expect(await screen.run()).toBeNull();
+    expect(must(layout.main.querySelector<HTMLElement>(".conn-status")).hidden).toBe(false);
+  });
+
+  it("grava o texto depois de editar", async () => {
+    const { screen, texts } = setup();
+    screen.show(1);
+    await tick();
+    const code = must(screen.code());
+    code.view.dispatch({ changes: { from: 0, insert: "-- oi\n" } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(texts.get(1)).toBe("-- oi\nSELECT 1;\nSELECT 2;");
+  });
+
+  it("sem conexões cadastradas explica", () => {
+    const { screen, layout } = setup({ records: [] });
+    screen.show();
+    expect(layout.main.querySelector(".sql-code")).toBeNull();
+    expect(layout.main.textContent).toContain("conex");
+  });
+});
+
+describe("modo seguro e limite no editor", () => {
+  it("diz que só lê com o modo seguro ligado e que pede confirmação com ele desligado", async () => {
+    const { screen, layout } = setup({ records: [record(1), record(2, { safe_mode: false })] });
+    screen.show(1);
+    await tick();
+    const mode = must(layout.main.querySelector<HTMLElement>(".sql-mode"));
+    expect(mode.dataset.mode).toBe("read-only");
+    screen.show(2);
+    await tick();
+    expect(must(layout.main.querySelector<HTMLElement>(".sql-mode")).dataset.mode).toBe("writable");
+    expectOnlyLanguageTexts(layout.main);
+  });
+
+  it("limite de linhas vem das preferências e é gravado ao trocar", async () => {
+    const { screen, layout, calls } = setup();
+    screen.show(1);
+    await tick();
+    const limit = must(layout.main.querySelector<HTMLSelectElement>("select[name=max_rows]"));
+    expect(limit.value).toBe("500");
+    limit.value = "100";
+    limit.dispatchEvent(new Event("change"));
+    await screen.run();
+    expect(calls.find(([c]) => c === "editor.set_settings")?.[1]).toEqual({ max_rows: 100 });
+    expect(calls.find(([c]) => c === "editor.run")?.[1]).toMatchObject({ max_rows: 100 });
+  });
+
+  it("escrita sem modo seguro pede confirmação; confirmar roda com confirmed", async () => {
+    let asked = 0;
+    const { screen, calls } = setup({
+      records: [record(1, { safe_mode: false })],
+      handlers: {
+        "editor.run": (p) => {
+          const params = p as { statements: string[]; confirmed?: boolean };
+          if (!params.confirmed) {
+            asked += 1;
+            return { ok: false, error: { code: "confirmation_required", message: "x", details: { statements: ["UPDATE t SET a=1"], indexes: [0] } } };
+          }
+          return { ok: true, result: run(params.statements.map((sql) => statement({ sql, columns: [], rows: [], row_count: 2 }))) };
+        },
+      },
+    });
+    screen.show(1);
+    await tick();
+    must(screen.code()).setText("UPDATE t SET a=1");
+    const pending = screen.run();
+    await tick();
+    const dialog = must(document.querySelector<HTMLElement>(".dialog"));
+    expect(dialog.textContent).toContain("UPDATE t SET a=1");
+    must(dialog.querySelector<HTMLButtonElement>(".btn-danger")).click();
+    const result = await pending;
+    expect(asked).toBe(1);
+    expect(result?.results[0]?.row_count).toBe(2);
+    expect(calls.filter(([c]) => c === "editor.run").at(-1)?.[1]).toMatchObject({ confirmed: true });
+  });
+
+  it("cancelar a confirmação não roda nada", async () => {
+    const { screen, calls } = setup({
+      records: [record(1, { safe_mode: false })],
+      handlers: {
+        "editor.run": () => ({ ok: false, error: { code: "confirmation_required", message: "x", details: { statements: ["DELETE FROM t"], indexes: [0] } } }),
+      },
+    });
+    screen.show(1);
+    await tick();
+    must(screen.code()).setText("DELETE FROM t");
+    const pending = screen.run();
+    await tick();
+    const dialog = must(document.querySelector<HTMLElement>(".dialog"));
+    const cancel = must([...dialog.querySelectorAll<HTMLButtonElement>("button")].find((b) => !b.classList.contains("btn-danger")));
+    cancel.click();
+    expect(await pending).toBeNull();
+    expect(calls.filter(([c]) => c === "editor.run")).toHaveLength(1);
+  });
+});
+
+describe("resultado do editor", () => {
+  it("mostra tempo, linhas, afetadas e erro do banco", () => {
+    const node = renderRun(
+      run([
+        statement({ sql: "SELECT a FROM t", rows: [[1], [null]] }),
+        statement({ sql: "UPDATE t SET a=1", columns: [], rows: [], row_count: 4 }),
+        statement({ sql: "SELEC", columns: [], rows: [], row_count: 0, error: { code: "query_failed", message: "falhou", detail: "syntax error" } }),
+      ]),
+    );
+    const lines = node.querySelectorAll<HTMLElement>(".sql-result-line");
+    expect(lines).toHaveLength(3);
+    expect(lines[2]?.dataset.status).toBe("error");
+    expect(node.textContent).toContain("syntax error");
+    expect(node.querySelector(".sql-null")?.textContent).toBe("NULL");
+    expectOnlyLanguageTexts(node);
+  });
+
+  it("uma aba por resultado, aberta na última, e aviso de linhas cortadas", () => {
+    const node = renderRun(
+      run([statement({ sql: "SELECT a", rows: [[1]] }), statement({ sql: "SELECT b", columns: ["b"], rows: [[2], [3]], truncated: true })]),
+    );
+    const tabs = node.querySelectorAll<HTMLButtonElement>(".sql-result-tabs button");
+    expect(tabs).toHaveLength(2);
+    expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(node.querySelectorAll(".sql-grid tbody tr")).toHaveLength(2);
+    expect(node.querySelector(".sql-truncated")).not.toBeNull();
+    tabs[0]?.click();
+    expect(node.querySelectorAll(".sql-grid tbody tr")).toHaveLength(1);
+    expect(node.querySelector(".sql-truncated")).toBeNull();
+    expectOnlyLanguageTexts(node);
+  });
+
+  it("explica escrita barrada pelo modo seguro", () => {
+    const node = renderRun(
+      run([statement({ sql: "DELETE FROM t", columns: [], rows: [], row_count: 0, error: { code: "safe_mode_write", message: "x", detail: "" } })]),
+    );
+    expect(node.querySelector(".sql-result-message")?.textContent).toContain("modo seguro");
+  });
+
+  it("explica erro de sessão somente leitura", () => {
+    const node = renderRun(
+      run([statement({ sql: "DELETE FROM t", columns: [], rows: [], row_count: 0, error: { code: "read_only", message: "x", detail: "" } })]),
+    );
+    expect(node.querySelector(".sql-result-message")?.textContent).not.toBe("x");
+  });
+});
+
+describe("edição rápida na grade", () => {
+  const info = {
+    editable: true,
+    reason: "",
+    schema: "public",
+    table: "t",
+    key: ["id"],
+    columns: [
+      { name: "id", type: "integer", readonly: false, nullable: false },
+      { name: "name", type: "text", readonly: false, nullable: true },
+    ],
+  };
+  const DB_UPDATE = `UPDATE "public"."t" SET "name" = 'x' WHERE "id" = 1`;
+  const press = (action: string) => document.querySelector<HTMLButtonElement>(`.dialog [data-action="${action}"]`)?.click();
+
+  function withTable(handlers: Partial<Record<string, Handler>> = {}) {
+    return setup({
+      records: [record(1, { safe_mode: false })],
+      handlers: {
+        "editor.edit_info": () => ({ ok: true, result: info }),
+        "editor.edit_preview": () => ({ ok: true, result: { statements: [DB_UPDATE], schema: "public", table: "t" } }),
+        "editor.edit_apply": () => ({
+          ok: true,
+          result: { ok: true, statements: [DB_UPDATE], results: [statement({ sql: DB_UPDATE, columns: [], rows: [], row_count: 1 })], duration_ms: 2, rolled_back: false, error: null, entry: null },
+        }),
+        "editor.run": (p) => {
+          const { statements } = p as { statements: string[] };
+          return { ok: true, result: run(statements.map((sql) => statement({ sql, columns: ["id", "name"], rows: [[1, "a"]] }))) };
+        },
+        ...handlers,
+      },
+    });
+  }
+
+  async function open(screen: ReturnType<typeof setup>["screen"]) {
+    screen.show(1);
+    await tick();
+    must(screen.code()).setText("SELECT * FROM t");
+    await screen.run();
+    await tick();
+  }
+
+  it("editar, Ctrl+S mostra a prévia e só grava depois do sim; depois relê o resultado", async () => {
+    const { screen, layout, calls } = withTable();
+    await open(screen);
+    expect(layout.main.querySelector(".sql-edit-note")?.textContent).toContain("Editável: public.t (chave id)");
+    const grid = must(layout.main.querySelector<HTMLElement>(".sql-grid-block"));
+    must(grid.querySelector<HTMLElement>("td[data-row='0'][data-col='1']")).dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    const input = must(grid.querySelector<HTMLInputElement>("input"));
+    input.value = "x";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    must(grid.querySelector<HTMLElement>(".sql-grid-wrap")).dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+    await tick();
+    expect(document.querySelector(".dialog .intervention-sql")?.getAttribute("data-sql") ?? document.querySelector(".dialog .intervention-sql")?.textContent).toBeTruthy();
+    expect(document.querySelector(".dialog")?.textContent).toContain(DB_UPDATE);
+    expect(calls.some(([c]) => c === "editor.edit_apply")).toBe(false);
+    press("confirm");
+    await tick();
+    await tick();
+    const apply = calls.find(([c]) => c === "editor.edit_apply");
+    expect(apply?.[1]).toMatchObject({ id: 1, schema: "public", table: "t", key: ["id"], confirmed: true });
+    expect((apply?.[1] as { changes: unknown }).changes).toEqual({ updates: [{ key: { id: 1 }, set: { name: "x" } }], inserts: [], deletes: [] });
+    // relê o resultado do mesmo comando depois de gravar
+    expect(calls.filter(([c]) => c === "editor.run")).toHaveLength(2);
+  });
+
+  it("cancelar a prévia não grava nada", async () => {
+    const { screen, layout, calls } = withTable();
+    await open(screen);
+    const grid = must(layout.main.querySelector<HTMLElement>(".sql-grid-block"));
+    must(grid.querySelector<HTMLButtonElement>("[data-action=add-row]")).click();
+    must(grid.querySelector<HTMLButtonElement>("[data-action=save-edits]")).click();
+    await tick();
+    press("cancel");
+    await tick();
+    expect(calls.some(([c]) => c === "editor.edit_apply")).toBe(false);
+  });
+
+  it("falha do banco mostra a mensagem e mantém as mudanças na grade", async () => {
+    const { screen, layout } = withTable({
+      "editor.edit_apply": () => ({
+        ok: true,
+        result: { ok: false, statements: [DB_UPDATE], results: [], duration_ms: 2, rolled_back: true, error: { code: "query_failed", message: "x", detail: "violação de chave", index: 0 }, entry: null },
+      }),
+    });
+    await open(screen);
+    const grid = must(layout.main.querySelector<HTMLElement>(".sql-grid-block"));
+    must(grid.querySelector<HTMLButtonElement>("[data-action=add-row]")).click();
+    must(grid.querySelector<HTMLButtonElement>("[data-action=save-edits]")).click();
+    await tick();
+    press("confirm");
+    await tick();
+    await tick();
+    expect(document.querySelector(".dialog h2")?.textContent).toContain("Nada foi gravado em Conn 1");
+    expect(document.querySelector(".dialog .intervention-error")?.textContent).toBe("violação de chave");
+    expect(grid.querySelector("tbody")?.children).toHaveLength(2);
+  });
+
+  it("explica por que não dá para editar", async () => {
+    const { screen, layout } = withTable({
+      "editor.edit_info": () => ({ ok: true, result: { ...info, editable: false, reason: "no_single_table" } }),
+    });
+    await open(screen);
+    expect(layout.main.querySelector(".sql-edit-note")?.textContent).toContain("SELECT de uma única tabela");
+    expect(layout.main.querySelector("[data-action=save-edits]")).toBeNull();
+  });
+});

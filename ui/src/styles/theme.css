@@ -1,0 +1,70 @@
+/* Tema escuro do DB-Checkup, a partir da referência docs/ux/referencias/diagrama-er-interativo.html. */
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+:root {
+  color-scheme: dark;
+
+  /* Superfícies */
+  --bg-app: #0f172a;
+  --bg-canvas: #0b1120;
+  --grid-dot: rgba(148, 163, 184, 0.16);
+  --surface-panel: #111827;
+  --surface-card: #1e293b;
+  --surface-hover: rgba(148, 163, 184, 0.09);
+  --border-subtle: rgba(148, 163, 184, 0.18);
+  --border-strong: #1e293b;
+
+  /* Texto */
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+
+  /* Destaques: só para o que importa (estado, relação, alerta) */
+  --accent: #38bdf8;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --info: #c084fc;
+
+  /* Tipografia */
+  --font-sans: "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  /* Medidas */
+  --header-height: 56px;
+  --sidebar-width: 288px;
+  --panel-width: 384px;
+  --radius: 10px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  background: var(--bg-app);
+  color: var(--text-primary);
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+/* Nomes técnicos (variáveis, parâmetros, objetos do banco) sempre em fonte monoespaçada. */
+.tech {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  color: var(--accent);
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.18);
+  border-radius: 4px;
+  padding: 0 4px;
+}

@@ -1,0 +1,47 @@
+{
+  "id": "postgresql.tables.no_primary_key",
+  "engine": "postgresql",
+  "versions": { "min": "17", "max": "17" },
+  "area": "tables",
+  "title": {
+    "pt": "Tabela sem chave primária",
+    "en": "Table without a primary key"
+  },
+  "technical_term": "PRIMARY KEY",
+  "query": {
+    "sql": "SELECT n.nspname AS table_schema, c.relname AS table_name, greatest(c.reltuples, 0)::bigint AS estimated_rows FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'p') ORDER BY n.nspname, c.relname",
+    "columns": ["table_schema", "table_name", "estimated_rows"]
+  },
+  "finding": {
+    "object": "{table_schema}.{table_name}"
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [{ "column": "estimated_rows", "op": "gte", "value": 1000000 }],
+      "severity": "critical"
+    }
+  ],
+  "explanation": {
+    "pt": "A tabela {table_name} não tem chave primária. Sem ela, nada garante que cada linha seja única, fica difícil atualizar ou apagar uma linha específica e a replicação lógica não consegue replicar UPDATE e DELETE dela.",
+    "en": "Table {table_name} has no primary key. Without one, nothing guarantees each row is unique, it is hard to update or delete one specific row, and logical replication cannot replicate its UPDATE and DELETE."
+  },
+  "suggestion": {
+    "pt": "Escolha uma coluna (ou um conjunto de colunas) que identifique cada linha sem repetir e crie a chave primária. Se não houver, crie uma coluna de identidade. Em tabela grande, faça fora do horário de pico: a criação bloqueia escritas.",
+    "en": "Pick a column (or a set of columns) that identifies each row without repeats and add the primary key. If there is none, add an identity column. On a large table, do it off-peak: creating it blocks writes."
+  },
+  "suggested_sql": {
+    "sql": "ALTER TABLE {table_schema:ident}.{table_name:ident} ADD PRIMARY KEY (<column>);",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/ddl-constraints.html#DDL-CONSTRAINTS-PRIMARY-KEYS",
+      "title": "PostgreSQL 17: Primary Keys"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/logical-replication-publication.html",
+      "title": "PostgreSQL 17: Logical Replication, Publication (REPLICA IDENTITY)"
+    }
+  ]
+}

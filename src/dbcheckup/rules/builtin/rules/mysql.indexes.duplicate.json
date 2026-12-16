@@ -1,0 +1,59 @@
+{
+  "id": "mysql.indexes.duplicate",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "indexes",
+  "title": {
+    "pt": "Índice duplicado",
+    "en": "Duplicate index"
+  },
+  "technical_term": "sys.schema_redundant_indexes",
+  "query": {
+    "sql": "SELECT r.table_schema AS index_schema, r.table_name AS table_name, r.redundant_index_name AS index_name, r.redundant_index_columns AS index_columns, r.dominant_index_name AS duplicate_of, r.dominant_index_columns AS dominant_columns, r.redundant_index_columns = r.dominant_index_columns AS is_duplicate FROM sys.schema_redundant_indexes r WHERE r.table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') ORDER BY r.table_schema, r.table_name, r.redundant_index_name",
+    "columns": [
+      "index_schema",
+      "table_name",
+      "index_name",
+      "index_columns",
+      "duplicate_of",
+      "dominant_columns",
+      "is_duplicate"
+    ]
+  },
+  "finding": {
+    "object": "{index_schema}.{index_name}",
+    "conditions": [
+      {
+        "column": "is_duplicate",
+        "op": "eq",
+        "value": true
+      }
+    ]
+  },
+  "severity": "warning",
+  "explanation": {
+    "pt": "O índice {index_name} da tabela {table_name} tem exatamente as mesmas colunas ({index_columns}) que o {duplicate_of}. As consultas usam só um deles; o outro só gasta disco e memória e deixa as escritas mais lentas.",
+    "en": "Index {index_name} on table {table_name} has exactly the same columns ({index_columns}) as {duplicate_of}. Queries use only one of them; the other only wastes disk and memory and slows down writes."
+  },
+  "suggestion": {
+    "pt": "Mantenha {duplicate_of} e apague {index_name}. Em tabela grande, faça fora do horário de pico ou deixe o índice invisível antes, para conferir.",
+    "en": "Keep {duplicate_of} and drop {index_name}. On a large table, do it off-peak, or make the index invisible first to check."
+  },
+  "suggested_sql": {
+    "sql": "ALTER TABLE {index_schema:ident}.{table_name:ident} DROP INDEX {index_name:ident};",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/sys-schema-redundant-indexes.html",
+      "title": "MySQL 8.4: The schema_redundant_indexes View"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/drop-index.html",
+      "title": "MySQL 8.4: DROP INDEX"
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "id": "postgresql.indexes.fk_without_index",
+  "engine": "postgresql",
+  "versions": {
+    "min": "17",
+    "max": "17"
+  },
+  "area": "indexes",
+  "title": {
+    "pt": "Chave estrangeira sem índice",
+    "en": "Foreign key without an index"
+  },
+  "technical_term": "FOREIGN KEY",
+  "query": {
+    "sql": "SELECT n.nspname AS table_schema, c.relname AS table_name, k.conname AS constraint_name, string_agg(a.attname, ', ' ORDER BY x.n) AS fk_columns, string_agg(quote_ident(a.attname), ', ' ORDER BY x.n) AS fk_columns_sql, rn.nspname || '.' || r.relname AS referenced_table, greatest(c.reltuples, 0)::bigint AS estimated_rows, pg_size_pretty(pg_relation_size(c.oid)) AS table_size FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class c ON c.oid = k.conrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace JOIN pg_catalog.pg_class r ON r.oid = k.confrelid JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace CROSS JOIN LATERAL unnest(k.conkey) WITH ORDINALITY AS x(attnum, n) JOIN pg_catalog.pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = x.attnum WHERE k.contype = 'f' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = k.conrelid AND i.indpred IS NULL AND i.indisvalid AND (i.indkey::int2[])[0:cardinality(k.conkey) - 1] @> k.conkey AND (i.indkey::int2[])[0:cardinality(k.conkey) - 1] <@ k.conkey) GROUP BY n.nspname, c.relname, k.conname, rn.nspname, r.relname, c.reltuples, c.oid ORDER BY n.nspname, c.relname, k.conname",
+    "columns": [
+      "table_schema",
+      "table_name",
+      "constraint_name",
+      "fk_columns",
+      "fk_columns_sql",
+      "referenced_table",
+      "estimated_rows",
+      "table_size"
+    ]
+  },
+  "finding": {
+    "object": "{table_schema}.{table_name} ({fk_columns})"
+  },
+  "severity": "info",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "estimated_rows",
+          "op": "gte",
+          "value": 10000
+        }
+      ],
+      "severity": "warning"
+    }
+  ],
+  "explanation": {
+    "pt": "A chave estrangeira {constraint_name} liga {table_name} ({fk_columns}) a {referenced_table}, mas nenhum índice começa por essas colunas. O PostgreSQL não cria esse índice sozinho: cada DELETE ou UPDATE da chave em {referenced_table} varre {table_name} inteira ({estimated_rows} linhas estimadas) e os JOINs por essa coluna ficam lentos.",
+    "en": "Foreign key {constraint_name} links {table_name} ({fk_columns}) to {referenced_table}, but no index starts with these columns. PostgreSQL does not create this index by itself: every DELETE or key UPDATE on {referenced_table} scans the whole {table_name} ({estimated_rows} estimated rows) and JOINs on this column get slow."
+  },
+  "suggestion": {
+    "pt": "Crie um índice nas colunas da chave estrangeira. Use CREATE INDEX CONCURRENTLY para não travar as escritas na tabela enquanto ele é criado.",
+    "en": "Create an index on the foreign key columns. Use CREATE INDEX CONCURRENTLY so writes to the table are not blocked while it is built."
+  },
+  "suggested_sql": {
+    "sql": "CREATE INDEX CONCURRENTLY ON {table_schema:ident}.{table_name:ident} ({fk_columns_sql});",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/ddl-constraints.html#DDL-CONSTRAINTS-FK",
+      "title": "PostgreSQL 17: Foreign Keys"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/sql-createindex.html#SQL-CREATEINDEX-CONCURRENTLY",
+      "title": "PostgreSQL 17: CREATE INDEX CONCURRENTLY"
+    }
+  ]
+}

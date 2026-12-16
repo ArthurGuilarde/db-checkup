@@ -1,0 +1,51 @@
+{
+  "id": "mysql.indexes.unused",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "indexes",
+  "title": {
+    "pt": "Índice sem uso",
+    "en": "Unused index"
+  },
+  "technical_term": "sys.schema_unused_indexes",
+  "query": {
+    "sql": "SELECT x.index_schema, x.table_name, x.index_name, x.index_columns, x.read_count, DATE_FORMAT(NOW() - INTERVAL (SELECT CAST(g.variable_value AS UNSIGNED) FROM performance_schema.global_status g WHERE g.variable_name = 'Uptime') SECOND, '%Y-%m-%d') AS stats_since FROM ( SELECT s.table_schema AS index_schema, s.table_name AS table_name, s.index_name AS index_name, GROUP_CONCAT(s.column_name ORDER BY s.seq_in_index SEPARATOR ', ') AS index_columns, MAX(CASE WHEN s.seq_in_index = 1 THEN s.column_name END) AS first_column, COALESCE(MAX(u.count_read), 0) AS read_count FROM information_schema.statistics s LEFT JOIN performance_schema.table_io_waits_summary_by_index_usage u ON u.object_schema = s.table_schema AND u.object_name = s.table_name AND u.index_name = s.index_name WHERE s.table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') AND s.index_name <> 'PRIMARY' AND s.non_unique = 1 GROUP BY s.table_schema, s.table_name, s.index_name) x WHERE x.read_count = 0 AND NOT EXISTS (SELECT 1 FROM information_schema.key_column_usage k WHERE k.table_schema = x.index_schema AND k.table_name = x.table_name AND k.referenced_table_name IS NOT NULL AND k.ordinal_position = 1 AND k.column_name = x.first_column) ORDER BY x.index_schema, x.table_name, x.index_name",
+    "columns": [
+      "index_schema",
+      "table_name",
+      "index_name",
+      "index_columns",
+      "read_count",
+      "stats_since"
+    ]
+  },
+  "finding": {
+    "object": "{index_schema}.{index_name}"
+  },
+  "severity": "info",
+  "explanation": {
+    "pt": "O índice {index_name} da tabela {table_name} ({index_columns}) não foi lido por nenhuma consulta desde {stats_since}, quando o servidor foi ligado e o performance_schema começou a contar. Mesmo sem uso, ele ocupa disco e memória do buffer pool e deixa cada INSERT, UPDATE e DELETE mais lento.",
+    "en": "Index {index_name} on table {table_name} ({index_columns}) has not been read by any query since {stats_since}, when the server started and performance_schema began counting. Even unused, it takes disk and buffer pool memory and slows down every INSERT, UPDATE and DELETE."
+  },
+  "suggestion": {
+    "pt": "Confira se o servidor está ligado há tempo suficiente para cobrir o uso normal (fechamento de mês, relatórios raros) e se o índice não é usado numa réplica. Para testar sem risco, deixe o índice invisível (ALTER TABLE … ALTER INDEX … INVISIBLE): as consultas deixam de usá-lo e dá para voltar na hora. Se nada piorar, apague.",
+    "en": "Check that the server has been up long enough to cover normal usage (month-end close, rare reports) and that the index is not used on a replica. To test safely, make the index invisible (ALTER TABLE … ALTER INDEX … INVISIBLE): queries stop using it and you can switch back instantly. If nothing gets worse, drop it."
+  },
+  "suggested_sql": {
+    "sql": "ALTER TABLE {index_schema:ident}.{table_name:ident} ALTER INDEX {index_name:ident} INVISIBLE;",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/sys-schema-unused-indexes.html",
+      "title": "MySQL 8.4: The schema_unused_indexes View"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/invisible-indexes.html",
+      "title": "MySQL 8.4: Invisible Indexes"
+    }
+  ]
+}

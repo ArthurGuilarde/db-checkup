@@ -1,0 +1,194 @@
+/* Editor SQL */
+.sql-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sql-controls {
+  align-items: flex-end;
+}
+.sql-kbd {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  opacity: 0.85;
+}
+.sql-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.sql-notice[hidden] {
+  display: none;
+}
+.sql-code-host {
+  height: 40vh;
+  min-height: 180px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.sql-code {
+  height: 100%;
+}
+.sql-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sql-result-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--success);
+  background: var(--surface-hover);
+  border-radius: 6px;
+}
+.sql-result-error {
+  border-left-color: var(--danger);
+}
+.sql-result-label {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sql-result-sql {
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 60ch;
+}
+.sql-result-message {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+}
+.sql-result-detail {
+  flex-basis: 100%;
+  margin: 0;
+  white-space: pre-wrap;
+  color: var(--danger);
+  font-size: 12px;
+}
+.sql-grid-wrap {
+  max-height: 45vh;
+  overflow: auto;
+}
+.sql-grid td {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: pre;
+  max-width: 40ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sql-null {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+/* Grade de resultados */
+.sql-grid thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-panel);
+}
+.sql-grid .sql-rownum {
+  position: sticky;
+  left: 0;
+  background: var(--surface-panel);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-align: right;
+  cursor: pointer;
+  user-select: none;
+}
+.sql-grid thead .sql-rownum {
+  z-index: 2;
+}
+.sql-grid td {
+  cursor: cell;
+}
+.sql-grid .is-selected {
+  background: rgba(56, 189, 248, 0.18);
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.sql-grid-wrap:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.sql-grid-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.sql-grid-hint {
+  flex: 1;
+  font-size: 12px;
+}
+.sql-result-tabs {
+  margin-top: 8px;
+}
+.sql-limit select {
+  min-width: 8ch;
+}
+.sql-confirm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+/* Edição rápida na grade */
+.sql-edit-note {
+  margin: 0 0 6px;
+}
+.sql-tools-sep {
+  width: 1px;
+  align-self: stretch;
+  background: var(--border);
+}
+.sql-pending {
+  color: var(--warning, var(--accent));
+  font-size: 12px;
+}
+.sql-grid .sql-cell-edited {
+  background: rgba(250, 204, 21, 0.16);
+}
+.sql-grid .sql-default::after {
+  content: "DEFAULT";
+  color: var(--text-muted);
+  font-style: italic;
+  font-size: 11px;
+}
+.sql-grid .sql-row-new td {
+  background: rgba(34, 197, 94, 0.12);
+}
+.sql-grid .sql-row-deleted td {
+  background: rgba(239, 68, 68, 0.14);
+  text-decoration: line-through;
+}
+.sql-grid td.is-editing {
+  padding: 0;
+  overflow: visible;
+}
+.sql-cell-input {
+  width: 100%;
+  min-width: 12ch;
+  box-sizing: border-box;
+  font: inherit;
+  padding: 4px 6px;
+  background: var(--surface-panel);
+  color: inherit;
+  border: 1px solid var(--accent);
+}
