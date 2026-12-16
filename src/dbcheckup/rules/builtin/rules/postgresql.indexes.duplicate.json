@@ -1,0 +1,52 @@
+{
+  "id": "postgresql.indexes.duplicate",
+  "engine": "postgresql",
+  "versions": {
+    "min": "17",
+    "max": "17"
+  },
+  "area": "indexes",
+  "title": {
+    "pt": "Índice duplicado",
+    "en": "Duplicate index"
+  },
+  "technical_term": "pg_index",
+  "query": {
+    "sql": "WITH idx AS (SELECT i.indexrelid, i.indrelid, i.indisprimary, i.indisunique, n.nspname AS index_schema, t.relname AS table_name, c.relname AS index_name, c.relam::text || ':' || i.indkey::text || ':' || i.indclass::text || ':' || i.indcollation::text || ':' || coalesce(pg_get_expr(i.indexprs, i.indrelid), '') || ':' || coalesce(pg_get_expr(i.indpred, i.indrelid), '') AS signature FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid JOIN pg_catalog.pg_class t ON t.oid = i.indrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND i.indisvalid) SELECT DISTINCT ON (a.indexrelid) a.index_schema AS index_schema, a.table_name AS table_name, a.index_name AS index_name, b.index_name AS duplicate_of, pg_relation_size(a.indexrelid) AS index_bytes, pg_size_pretty(pg_relation_size(a.indexrelid)) AS index_size, EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conindid = a.indexrelid) AS backs_constraint FROM idx a JOIN idx b ON b.indrelid = a.indrelid AND b.signature = a.signature AND b.indexrelid <> a.indexrelid WHERE (b.indisprimary, b.indisunique, -b.indexrelid::bigint) > (a.indisprimary, a.indisunique, -a.indexrelid::bigint) ORDER BY a.indexrelid, b.indisprimary DESC, b.indisunique DESC, b.indexrelid",
+    "columns": [
+      "index_schema",
+      "table_name",
+      "index_name",
+      "duplicate_of",
+      "index_bytes",
+      "index_size",
+      "backs_constraint"
+    ]
+  },
+  "finding": {
+    "object": "{index_schema}.{index_name}"
+  },
+  "severity": "warning",
+  "explanation": {
+    "pt": "O índice {index_name} ({index_size}) é igual ao {duplicate_of} na tabela {table_name}: mesmas colunas, mesma ordem e mesmo tipo. As consultas usam só um deles; o outro só gasta disco e deixa as escritas mais lentas.",
+    "en": "Index {index_name} ({index_size}) is identical to {duplicate_of} on table {table_name}: same columns, same order and same type. Queries use only one of them; the other only wastes disk and slows down writes."
+  },
+  "suggestion": {
+    "pt": "Mantenha {duplicate_of} e apague {index_name} com DROP INDEX CONCURRENTLY. Se {index_name} sustenta uma restrição (UNIQUE ou chave), apague a restrição pelo ALTER TABLE em vez do índice.",
+    "en": "Keep {duplicate_of} and drop {index_name} with DROP INDEX CONCURRENTLY. If {index_name} backs a constraint (UNIQUE or key), drop the constraint with ALTER TABLE instead of the index."
+  },
+  "suggested_sql": {
+    "sql": "DROP INDEX CONCURRENTLY {index_schema:ident}.{index_name:ident};",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/catalog-pg-index.html",
+      "title": "PostgreSQL 17: pg_index"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/sql-dropindex.html",
+      "title": "PostgreSQL 17: DROP INDEX"
+    }
+  ]
+}

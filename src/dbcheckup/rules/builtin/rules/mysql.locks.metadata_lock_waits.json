@@ -1,0 +1,75 @@
+{
+  "id": "mysql.locks.metadata_lock_waits",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "locks",
+  "title": {
+    "pt": "Sessão esperando bloqueio de metadados (tabela)",
+    "en": "Session waiting for a metadata lock (table)"
+  },
+  "technical_term": "sys.schema_table_lock_waits",
+  "query": {
+    "sql": "SELECT w.waiting_pid AS blocked_pid, COALESCE(wt.processlist_user, w.waiting_account, '—') AS blocked_user, COALESCE(wa.attr_value, '—') AS blocked_app, LEFT(COALESCE(w.waiting_query, ''), 2000) AS blocked_query, COALESCE(w.waiting_query_secs, 0) AS wait_seconds, COALESCE(w.waiting_lock_type, '—') AS lock_mode, 'metadata (MDL)' AS lock_kind, CONCAT(w.object_schema, '.', w.object_name) AS locked_object, w.blocking_pid AS blocking_pid, COALESCE(bt.processlist_user, w.blocking_account, '—') AS blocking_user, COALESCE(ba.attr_value, '—') AS blocking_app, LEFT(COALESCE(bt.processlist_info, (SELECT es.sql_text FROM performance_schema.events_statements_current es WHERE es.thread_id = w.blocking_thread_id ORDER BY es.event_id DESC LIMIT 1), ''), 2000) AS blocking_query, COALESCE(bt.processlist_command, '—') AS blocking_state, COALESCE((SELECT TIMESTAMPDIFF(SECOND, x.trx_started, NOW()) FROM information_schema.innodb_trx x WHERE x.trx_mysql_thread_id = w.blocking_pid LIMIT 1), 0) AS blocking_seconds FROM sys.schema_table_lock_waits w LEFT JOIN performance_schema.threads wt ON wt.processlist_id = w.waiting_pid LEFT JOIN performance_schema.session_connect_attrs wa ON wa.processlist_id = w.waiting_pid AND wa.attr_name = 'program_name' LEFT JOIN performance_schema.threads bt ON bt.processlist_id = w.blocking_pid LEFT JOIN performance_schema.session_connect_attrs ba ON ba.processlist_id = w.blocking_pid AND ba.attr_name = 'program_name' WHERE w.waiting_pid <> w.blocking_pid ORDER BY wait_seconds DESC, blocked_pid, blocking_pid",
+    "columns": [
+      "blocked_pid",
+      "blocked_user",
+      "blocked_app",
+      "blocked_query",
+      "wait_seconds",
+      "lock_mode",
+      "lock_kind",
+      "locked_object",
+      "blocking_pid",
+      "blocking_user",
+      "blocking_app",
+      "blocking_query",
+      "blocking_state",
+      "blocking_seconds"
+    ]
+  },
+  "finding": {
+    "object": "{blocking_pid} → {blocked_pid} · {locked_object}"
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "wait_seconds",
+          "op": "gte",
+          "value": 60
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {blocked_pid} ({blocked_user}, {blocked_app}) espera há {wait_seconds} s pelo bloqueio de metadados {lock_mode} da tabela {locked_object}, porque a sessão {blocking_pid} ({blocking_user}, {blocking_app}, estado {blocking_state}) ainda usa a tabela numa transação aberta há {blocking_seconds} s. Comandos como ALTER TABLE, DROP, TRUNCATE e LOCK TABLES esperam todas as transações que tocaram a tabela terminarem, e as consultas que chegam depois ficam na fila atrás deles.",
+    "en": "Session {blocked_pid} ({blocked_user}, {blocked_app}) has been waiting {wait_seconds} s for the {lock_mode} metadata lock on table {locked_object}, because session {blocking_pid} ({blocking_user}, {blocking_app}, state {blocking_state}) still uses the table in a transaction open for {blocking_seconds} s. Statements like ALTER TABLE, DROP, TRUNCATE and LOCK TABLES wait for every transaction that touched the table to finish, and queries arriving later queue up behind them."
+  },
+  "suggestion": {
+    "pt": "Veja o que a sessão {blocking_pid} está fazendo. Se ela está parada (Sleep) com a transação aberta, o programa que a abriu esqueceu o COMMIT: corrija na aplicação. Última consulta da sessão que bloqueia: {blocking_query}",
+    "en": "Check what session {blocking_pid} is doing. If it sits idle (Sleep) with its transaction open, the program that opened it forgot the COMMIT: fix it in the application. Blocking session's last query: {blocking_query}"
+  },
+  "suggested_sql": {
+    "sql": "SELECT * FROM sys.schema_table_lock_waits WHERE blocking_pid = {blocking_pid};",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/sys-schema-table-lock-waits.html",
+      "title": "MySQL 8.4: The schema_table_lock_waits View"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/metadata-locking.html",
+      "title": "MySQL 8.4: Metadata Locking"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-metadata-locks-table.html",
+      "title": "MySQL 8.4: The metadata_locks Table"
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+{
+  "id": "postgresql.logs.connections_not_logged",
+  "engine": "postgresql",
+  "versions": {
+    "min": "17",
+    "max": "17"
+  },
+  "area": "logs",
+  "title": {
+    "pt": "O servidor não registra as conexões",
+    "en": "The server does not log connections"
+  },
+  "technical_term": "log_connections",
+  "query": {
+    "sql": "SELECT max(setting) FILTER (WHERE name = 'log_connections') AS log_connections, max(setting) FILTER (WHERE name = 'log_disconnections') AS log_disconnections, max(setting) FILTER (WHERE name = 'logging_collector') AS logging_collector, max(setting) FILTER (WHERE name = 'log_destination') AS log_destination FROM pg_catalog.pg_settings WHERE name IN ('log_connections', 'log_disconnections', 'logging_collector', 'log_destination')",
+    "columns": [
+      "log_connections",
+      "log_disconnections",
+      "logging_collector",
+      "log_destination"
+    ]
+  },
+  "finding": {
+    "object": "log_connections = {log_connections}",
+    "conditions": [
+      {
+        "column": "log_connections",
+        "op": "eq",
+        "value": "off"
+      }
+    ]
+  },
+  "severity": "warning",
+  "explanation": {
+    "pt": "O parâmetro log_connections está desligado ({log_connections}): o PostgreSQL não anota quem se conecta, de onde e em qual banco. Sem esse registro não dá para saber depois quem acessou o servidor, nem investigar um acesso estranho ou uma senha errada repetida (log_disconnections: {log_disconnections}).",
+    "en": "The log_connections parameter is off ({log_connections}): PostgreSQL does not record who connects, from where and to which database. Without that record you cannot tell later who accessed the server, nor investigate an odd access or a repeated wrong password (log_disconnections: {log_disconnections})."
+  },
+  "suggestion": {
+    "pt": "Ligue log_connections (e, se quiser o tempo de cada sessão, log_disconnections). O custo é baixo: uma linha por conexão. Para o DB-Checkup conseguir mostrar os acessos, o log precisa ir para arquivo (logging_collector = on, hoje {logging_collector}) com destino stderr (hoje {log_destination}).",
+    "en": "Turn on log_connections (and log_disconnections if you want each session's duration). The cost is low: one line per connection. For DB-Checkup to show the accesses, the log must go to a file (logging_collector = on, now {logging_collector}) with the stderr destination (now {log_destination})."
+  },
+  "suggested_sql": {
+    "sql": "ALTER SYSTEM SET log_connections = on;\nSELECT pg_reload_conf();",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/runtime-config-logging.html#GUC-LOG-CONNECTIONS",
+      "title": "PostgreSQL 17: log_connections"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/runtime-config-logging.html#GUC-LOGGING-COLLECTOR",
+      "title": "PostgreSQL 17: logging_collector"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/functions-admin.html#FUNCTIONS-ADMIN-GENFILE",
+      "title": "PostgreSQL 17: pg_read_file"
+    }
+  ]
+}

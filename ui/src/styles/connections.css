@@ -1,0 +1,471 @@
+/* Tela de conexões e componentes de formulário, botões e diálogo. */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: rgba(148, 163, 184, 0.35);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn:focus-visible,
+.conn-item:focus-visible,
+.field-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.btn .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.btn-primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: #0b1120;
+}
+
+.btn-danger {
+  border-color: transparent;
+  background: var(--danger);
+  color: #0b1120;
+}
+
+.btn-danger-ghost {
+  background: transparent;
+  color: var(--danger);
+}
+
+.btn-ghost {
+  width: 100%;
+  justify-content: center;
+  border-style: dashed;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+/* Barra lateral */
+.conn-section {
+  border-top: 1px solid var(--border-strong);
+}
+
+.conn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.conn-item {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  grid-template-rows: auto auto;
+  column-gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.conn-item:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.conn-item[aria-current="true"] {
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--text-primary);
+}
+
+.conn-item .engine-badge {
+  grid-row: span 2;
+  align-self: center;
+}
+
+.conn-name {
+  grid-column: 2;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conn-version {
+  grid-column: 2;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.conn-empty {
+  margin: 0 8px 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.conn-empty[hidden] {
+  display: none;
+}
+
+.engine-badge {
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.engine-postgresql {
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent);
+}
+
+.engine-mysql {
+  background: rgba(251, 191, 36, 0.14);
+  color: var(--warning);
+}
+
+/* Área central */
+.card {
+  max-width: 640px;
+  margin: 6vh auto 24px;
+  padding: 24px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--surface-panel);
+  box-shadow: 0 10px 30px rgba(2, 6, 23, 0.5);
+}
+
+.card h2 {
+  margin: 0 0 16px;
+  font-size: 18px;
+}
+
+.conn-welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.conn-welcome .empty-state {
+  margin-bottom: 0;
+}
+
+.conn-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px 16px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.field-input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.field-input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.field-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--warning);
+}
+
+.field-hint[hidden] {
+  display: none;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  color: var(--text-secondary);
+}
+
+.conn-status {
+  margin-top: 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  color: var(--text-secondary);
+}
+
+.conn-status[hidden] {
+  display: none;
+}
+
+.conn-status p {
+  margin: 0;
+}
+
+.conn-status-ok {
+  border-color: rgba(52, 211, 153, 0.4);
+  color: var(--success);
+}
+
+.conn-status-error {
+  border-color: rgba(248, 113, 113, 0.4);
+  color: var(--danger);
+}
+
+.conn-tech {
+  margin-top: 6px !important;
+  font-size: 12px;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.conn-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.conn-detail-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.conn-detail-header h2 {
+  margin: 0;
+}
+
+.conn-detail-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent);
+}
+
+.conn-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 10px 18px;
+  margin: 0;
+}
+
+.conn-facts dt {
+  color: var(--text-muted);
+}
+
+.conn-facts dd {
+  margin: 0;
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+.safe-on {
+  color: var(--success);
+}
+
+.rules-warning {
+  color: var(--warning);
+}
+
+/* Diálogo (confirmação, senha) */
+.dialog {
+  width: min(440px, 92vw);
+  padding: 24px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--surface-panel);
+  box-shadow: 0 16px 36px rgba(2, 6, 23, 0.65);
+}
+
+.dialog h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+
+.dialog p {
+  margin: 0 0 14px;
+  color: var(--text-secondary);
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+/* Intervenção: o diálogo mostra o comando exato */
+.dialog:has(.intervention-details) {
+  width: min(560px, 94vw);
+}
+
+.dialog .field-label {
+  margin: 0 0 4px;
+  color: var(--text-muted);
+}
+
+.dialog .intervention-effect {
+  color: var(--text-primary);
+}
+
+.intervention-sql {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+}
+
+.intervention-sql .tech {
+  padding: 0;
+  background: none;
+}
+
+.dialog .intervention-logged {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Modo seguro */
+.safe-mode {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.safe-on,
+.safe-off {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.safe-off {
+  color: var(--warning);
+}
+
+.btn-small {
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+.safe-off-badge {
+  display: inline-flex;
+  grid-column: 4;
+  grid-row: 1 / span 2;
+  align-self: center;
+  color: var(--warning);
+}
+
+/* Conexão ligada nesta sessão */
+.conn-live {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.18);
+}
+
+.conn-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.conn-state-live {
+  color: var(--success);
+}
+
+.conn-grid .field-hint {
+  grid-column: 1 / -1;
+  margin: -4px 0 0;
+  color: var(--text-secondary);
+}
+
+/* resultado de uma intervenção: o que aconteceu no banco */
+.intervention-steps {
+  margin: 0 0 12px;
+  padding-left: 20px;
+}
+.intervention-step .intervention-sql {
+  margin-bottom: 4px;
+}
+.intervention-step[data-status="ok"] .intervention-sql {
+  border-color: var(--success);
+}
+.intervention-step[data-status="error"] .intervention-sql {
+  border-color: var(--danger);
+}
+.intervention-answer {
+  margin: 0 0 10px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.intervention-summary {
+  color: var(--success);
+  font-weight: 600;
+}
+.intervention-error {
+  margin: 0 0 12px;
+  white-space: pre-wrap;
+  color: var(--danger);
+  font-size: 12px;
+}

@@ -1,0 +1,64 @@
+{
+  "id": "mysql.logs.access_not_logged",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "logs",
+  "title": {
+    "pt": "O servidor não registra os acessos",
+    "en": "The server does not log accesses"
+  },
+  "technical_term": "general_log",
+  "query": {
+    "sql": "SELECT IF(@@global.general_log, 'ON', 'OFF') AS general_log, @@global.log_output AS log_output, (SELECT COUNT(*) FROM information_schema.plugins WHERE plugin_status = 'ACTIVE' AND LOWER(plugin_name) LIKE '%audit%') AS audit_plugins",
+    "columns": [
+      "general_log",
+      "log_output",
+      "audit_plugins"
+    ]
+  },
+  "finding": {
+    "object": "general_log = {general_log}",
+    "conditions": [
+      {
+        "column": "general_log",
+        "op": "eq",
+        "value": "OFF"
+      },
+      {
+        "column": "audit_plugins",
+        "op": "eq",
+        "value": 0
+      }
+    ]
+  },
+  "severity": "warning",
+  "explanation": {
+    "pt": "O general log está desligado ({general_log}) e não há plugin de audit ativo: o MySQL não anota quem se conecta, de onde e em qual banco. Sem esse registro não dá para saber depois quem acessou o servidor, nem investigar um acesso estranho ou uma senha errada repetida.",
+    "en": "The general log is off ({general_log}) and no audit plugin is active: MySQL does not record who connects, from where and to which database. Without that record you cannot tell later who accessed the server, nor investigate an odd access or a repeated wrong password."
+  },
+  "suggestion": {
+    "pt": "Atenção: o general log registra todas as consultas, não só as conexões, e pode pesar num servidor movimentado; use por um tempo e desligue. Para o DB-Checkup conseguir mostrar os acessos, ele precisa gravar em tabela (log_output com TABLE, hoje {log_output}). Para registrar só os acessos de forma permanente, o caminho é um plugin de audit.",
+    "en": "Warning: the general log records every query, not only connections, and can weigh on a busy server; use it for a while and turn it off. For DB-Checkup to show the accesses, it must write to a table (log_output with TABLE, now {log_output}). To record only accesses permanently, use an audit plugin."
+  },
+  "suggested_sql": {
+    "sql": "SET GLOBAL log_output = 'TABLE';\nSET GLOBAL general_log = 'ON';",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/query-log.html",
+      "title": "MySQL 8.4: The General Query Log"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/log-destinations.html",
+      "title": "MySQL 8.4: Selecting General Query Log and Slow Query Log Output Destinations"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/audit-log.html",
+      "title": "MySQL 8.4: MySQL Enterprise Audit"
+    }
+  ]
+}

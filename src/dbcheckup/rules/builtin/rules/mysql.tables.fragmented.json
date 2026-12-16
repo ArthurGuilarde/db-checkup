@@ -1,0 +1,76 @@
+{
+  "id": "mysql.tables.fragmented",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "tables",
+  "title": {
+    "pt": "Muito espaço livre preso na tabela",
+    "en": "Lots of free space stuck in the table"
+  },
+  "technical_term": "DATA_FREE",
+  "query": {
+    "sql": "SELECT t.table_schema AS table_schema, t.table_name AS table_name, t.engine AS storage_engine, t.data_free AS free_bytes, FORMAT_BYTES(t.data_free) AS free_size, FORMAT_BYTES(t.data_length + t.index_length) AS used_size, ROUND(100 * t.data_free / GREATEST(t.data_length + t.index_length + t.data_free, 1), 1) AS free_pct FROM information_schema.tables t WHERE t.table_type = 'BASE TABLE' AND t.table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') ORDER BY t.data_free DESC, t.table_schema, t.table_name",
+    "columns": [
+      "table_schema",
+      "table_name",
+      "storage_engine",
+      "free_bytes",
+      "free_size",
+      "used_size",
+      "free_pct"
+    ]
+  },
+  "finding": {
+    "object": "{table_schema}.{table_name}",
+    "conditions": [
+      {
+        "column": "free_bytes",
+        "op": "gte",
+        "value": 104857600
+      },
+      {
+        "column": "free_pct",
+        "op": "gte",
+        "value": 20
+      }
+    ]
+  },
+  "severity": "info",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "free_pct",
+          "op": "gte",
+          "value": 50
+        }
+      ],
+      "severity": "warning"
+    }
+  ],
+  "explanation": {
+    "pt": "A tabela {table_name} ({storage_engine}) ocupa {used_size} com dados e índices, mas tem mais {free_size} livres ({free_pct}% do arquivo), sobra de muitos DELETE e UPDATE. Esse espaço fica preso na tabela e não volta para o disco.",
+    "en": "Table {table_name} ({storage_engine}) uses {used_size} for data and indexes but has another {free_size} free ({free_pct}% of the file), left over by many DELETE and UPDATE. That space stays stuck in the table and does not go back to the disk."
+  },
+  "suggestion": {
+    "pt": "Se o espaço faz falta, reconstrua a tabela com OPTIMIZE TABLE fora do horário de pico (no InnoDB ela é recriada, o que pode demorar em tabela grande). Os números de information_schema.TABLES podem ter até 24 h de atraso (information_schema_stats_expiry); ANALYZE TABLE atualiza.",
+    "en": "If you need the space, rebuild the table with OPTIMIZE TABLE off-peak (InnoDB recreates it, which can take long on a large table). information_schema.TABLES numbers can lag up to 24 h (information_schema_stats_expiry); ANALYZE TABLE refreshes them."
+  },
+  "suggested_sql": {
+    "sql": "OPTIMIZE TABLE {table_schema:ident}.{table_name:ident};",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/optimize-table.html",
+      "title": "MySQL 8.4: OPTIMIZE TABLE"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html",
+      "title": "MySQL 8.4: The INFORMATION_SCHEMA TABLES Table"
+    }
+  ]
+}

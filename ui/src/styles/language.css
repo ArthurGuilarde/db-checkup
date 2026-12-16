@@ -1,0 +1,87 @@
+.lang-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 6px;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  color: var(--text-muted);
+}
+
+.lang-switch .icon {
+  width: 15px;
+  height: 15px;
+  margin-right: 4px;
+}
+
+.lang-option {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lang-option:hover {
+  color: var(--text-primary);
+}
+
+.lang-option[aria-pressed="true"] {
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--text-primary);
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  background: rgba(2, 6, 23, 0.72);
+}
+
+.lang-dialog {
+  width: min(440px, 92vw);
+  padding: 28px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--surface-panel);
+  box-shadow: 0 16px 36px rgba(2, 6, 23, 0.65);
+}
+
+.lang-dialog h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+}
+
+.lang-dialog p {
+  margin: 0 0 20px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.lang-choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.lang-choice {
+  padding: 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-card);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lang-choice:hover,
+.lang-choice:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}

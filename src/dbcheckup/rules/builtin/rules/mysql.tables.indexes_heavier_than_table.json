@@ -1,0 +1,62 @@
+{
+  "id": "mysql.tables.indexes_heavier_than_table",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "tables",
+  "title": {
+    "pt": "Índices pesam bem mais que a tabela",
+    "en": "Indexes weigh much more than the table"
+  },
+  "technical_term": "INDEX_LENGTH",
+  "query": {
+    "sql": "SELECT t.table_schema AS table_schema, t.table_name AS table_name, t.data_length AS table_bytes, t.index_length AS indexes_bytes, FORMAT_BYTES(t.data_length) AS table_size, FORMAT_BYTES(t.index_length) AS indexes_size, FORMAT_BYTES(t.data_length + t.index_length) AS total_size, ROUND(t.index_length / GREATEST(t.data_length, 1), 1) AS index_ratio, (SELECT COUNT(DISTINCT s.index_name) FROM information_schema.statistics s WHERE s.table_schema = t.table_schema AND s.table_name = t.table_name) AS index_count FROM information_schema.tables t WHERE t.table_type = 'BASE TABLE' AND t.table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') ORDER BY t.index_length DESC, t.table_schema, t.table_name",
+    "columns": [
+      "table_schema",
+      "table_name",
+      "table_bytes",
+      "indexes_bytes",
+      "table_size",
+      "indexes_size",
+      "total_size",
+      "index_ratio",
+      "index_count"
+    ]
+  },
+  "finding": {
+    "object": "{table_schema}.{table_name}",
+    "conditions": [
+      {
+        "column": "indexes_bytes",
+        "op": "gte",
+        "value": 52428800
+      },
+      {
+        "column": "index_ratio",
+        "op": "gte",
+        "value": 2
+      }
+    ]
+  },
+  "severity": "info",
+  "explanation": {
+    "pt": "Os {index_count} índices da tabela {table_name} somam {indexes_size}, {index_ratio} vezes o tamanho dos dados ({table_size}); total {total_size}. No InnoDB cada índice secundário guarda também a chave primária, então índice demais (ou chave primária larga) pesa em disco, memória e escrita.",
+    "en": "The {index_count} indexes of table {table_name} add up to {indexes_size}, {index_ratio} times the data size ({table_size}); total {total_size}. In InnoDB every secondary index also stores the primary key, so too many indexes (or a wide primary key) cost disk, memory and writes."
+  },
+  "suggestion": {
+    "pt": "Veja na tela de Índices quais destes estão sem uso, duplicados ou redundantes e apague os que sobram. Prefira chave primária curta (um inteiro AUTO_INCREMENT, por exemplo).",
+    "en": "In the Indexes screen, see which of these are unused, duplicate or redundant and drop the extras. Prefer a short primary key (an AUTO_INCREMENT integer, for example)."
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/information-schema-tables-table.html",
+      "title": "MySQL 8.4: The INFORMATION_SCHEMA TABLES Table"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html",
+      "title": "MySQL 8.4: Clustered and Secondary Indexes"
+    }
+  ]
+}

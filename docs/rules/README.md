@@ -1,0 +1,90 @@
+# Pacote de regras: formato
+
+> Decisões: [ADR-007](../adrs/ADR-007-pacote-de-regras-versionado-separado-do-app.json) (regras fora do código)
+> e [ADR-008](../adrs/ADR-008-modo-seguro-somente-leitura-por-padrao.json) (modo seguro).
+> Schema (fonte de verdade): [`src/dbcheckup/rules/schema/rules-package.schema.json`](../../src/dbcheckup/rules/schema/rules-package.schema.json).
+
+As regras de diagnóstico não ficam no código Python. Ficam num **pacote de regras**: um JSON com um
+manifesto e a lista de regras, gerado a partir da documentação oficial de cada banco e entregue ao
+usuário como update (um arquivo baixado do site e importado no app).
+
+
+## Onde fica
+
+| O quê | Onde |
+| --- | --- |
+| Schema | `src/dbcheckup/rules/schema/rules-package.schema.json` (JSON Schema Draft 2020-12) |
+| Pacote embutido no app | `src/dbcheckup/rules/builtin/`: `manifest.json` + uma regra por arquivo em `rules/<id>.json` |
+| Validação | `dbcheckup.rules.package.validate_package()` (schema + conferências abaixo) |
+| Arquivo único de update | `uv run python scripts/pack_rules.py [pasta] [saída]` gera `dist/dbcheckup-rules-<versão>.json` e imprime o SHA-256 |
+
+O arquivo de update e o pacote embutido têm o mesmo conteúdo: `{"manifest": {...}, "rules": [...]}`.
+A pasta existe só para facilitar escrever e revisar uma regra por vez.
+
+## Manifesto
+
+```json
+{
+  "format": 1,
+  "version": "0.1.0",
+  "released_at": "2026-12-14",
+  "description": { "pt": "…", "en": "…" },
+  "targets": [
+    { "engine": "postgresql", "version": "17" },
+    { "engine": "mysql", "version": "8.4" }
+  ]
+}
+```
+
+- `format`: versão do formato. Só muda quando o app precisa mudar para ler o pacote.
+- `version`: versão do **pacote** (`MAIOR.MENOR.CORREÇÃO`), independente da versão do app. Um update só é aceito se for mais novo que o pacote em uso.
+- `released_at`: data de publicação, `AAAA-MM-DD`.
+- `targets`: bancos e versões cobertos. PostgreSQL é identificado pela versão principal (`"17"`); MySQL pela principal e menor (`"8.4"`), porque mudam diagnósticos entre 8.0 e 8.4.
+
+## Regra
+
+| Campo | Obrigatório | O que é |
+| --- | --- | --- |
+| `id` | sim | `banco.área.nome`, único no pacote (ex.: `postgresql.tables.no_primary_key`). No pacote embutido, é também o nome do arquivo. |
+| `engine` | sim | `postgresql` ou `mysql`. |
+| `versions` | sim | Faixa em que a regra vale, inclusive: `{"min": "8.0", "max": "8.4"}`. Sem `max`, vale da `min` em diante. Precisa cobrir pelo menos uma versão de `targets`. |
+| `area` | sim | `indexes`, `tables`, `locks`, `clients`, `logs`, `queries`, `config`, `replication` ou `disk`: a tela onde o achado aparece. |
+| `title` | sim | Título curto, `{"pt", "en"}`. |
+| `technical_term` | sim | Nome técnico do banco (visão, variável, conceito). **Nunca é traduzido**. |
+| `query.sql` | sim | Consulta **só de leitura**: começa com `SELECT`, `WITH` ou `SHOW`. Roda em sessão somente leitura e com tempo limite. |
+| `query.columns` | sim | Colunas que a consulta devolve (use `AS` com nome minúsculo). Critérios e textos só podem usar estas. |
+| `finding.object` | sim | Objeto afetado montado com as colunas, ex.: `{table_schema}.{table_name}`. |
+| `finding.conditions` | não | Condições (todas precisam bater) para uma linha virar achado. Sem condições, cada linha é um achado. |
+| `severity` | sim | `info`, `warning` ou `critical`. |
+| `severity_rules` | não | Lista de `{conditions, severity}`: a primeira cujas condições batem troca a severidade. |
+| `explanation` | sim | Explicação simples, `{"pt", "en"}`, para quem não é especialista. |
+| `suggestion` | sim | O que fazer, `{"pt", "en"}`. |
+| `suggested_sql` | não | `{sql, kind}`: comando ou consulta para copiar. `kind` é `read` (só leitura) ou `intervention` (altera o banco: segue o modo seguro, ADR-008). |
+| `docs` | sim | Pelo menos um link `https://` para a documentação oficial de onde a regra saiu (`{url, title}`). |
+
+### Condições
+
+`{"column": "idx_scan", "op": "eq", "value": 0}`. Operadores: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`,
+`in` e `not_in` (com lista em `value`), `is_null` e `not_null` (sem `value`).
+
+### Marcadores nos textos
+
+- `{coluna}` é trocado pelo valor da coluna na linha do achado. Vale em `title`, `explanation`,
+  `suggestion`, `finding.object` e `suggested_sql`. A interface mostra o valor como nome técnico.
+- `{coluna:ident}` só vale em `suggested_sql`: entra como identificador entre as aspas do banco
+  (`"x"` no PostgreSQL, `` `x` `` no MySQL), para o comando copiado funcionar com qualquer nome.
+
+## Conferências além do schema
+
+`validate_package()` recusa o pacote quando:
+
+- dois `id` se repetem, ou o `id` não começa pelo `engine` da regra;
+- `versions.max` é menor que `versions.min`, ou a faixa não cobre nenhum `targets` do manifesto;
+- uma condição, `finding.object` ou um texto usa coluna fora de `query.columns`;
+- um texto (não `suggested_sql`) usa `{coluna:ident}`.
+
+## Exemplo
+
+As duas regras de exemplo do pacote embutido mostram o formato completo:
+[`postgresql.tables.no_primary_key`](../../src/dbcheckup/rules/builtin/rules/postgresql.tables.no_primary_key.json)
+e [`mysql.tables.no_primary_key`](../../src/dbcheckup/rules/builtin/rules/mysql.tables.no_primary_key.json).

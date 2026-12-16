@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "version": "1.0.0",
+  "released_at": "2026-12-16",
+  "description": {
+    "pt": "Pacote embutido no app: regras do PostgreSQL 17 e do MySQL 8.4 (tabelas, índices, bloqueios, clientes e logs de acesso).",
+    "en": "Package bundled with the app: PostgreSQL 17 and MySQL 8.4 rules (tables, indexes, locks, clients and access logs)."
+  },
+  "targets": [
+    { "engine": "postgresql", "version": "17" },
+    { "engine": "mysql", "version": "8.4" }
+  ]
+}

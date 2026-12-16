@@ -1,0 +1,63 @@
+{
+  "id": "postgresql.indexes.redundant",
+  "engine": "postgresql",
+  "versions": {
+    "min": "17",
+    "max": "17"
+  },
+  "area": "indexes",
+  "title": {
+    "pt": "Índice redundante",
+    "en": "Redundant index"
+  },
+  "technical_term": "B-tree",
+  "query": {
+    "sql": "WITH idx AS (SELECT i.indexrelid, i.indrelid, i.indisunique, i.indisprimary, n.nspname AS index_schema, t.relname AS table_name, c.relname AS index_name, c.relam, i.indkey::text AS keys, i.indclass::text AS classes, i.indexprs IS NULL AND i.indpred IS NULL AS plain FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid JOIN pg_catalog.pg_class t ON t.oid = i.indrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND i.indisvalid AND c.relam = (SELECT am.oid FROM pg_catalog.pg_am am WHERE am.amname = 'btree')) SELECT DISTINCT ON (a.indexrelid) a.index_schema AS index_schema, a.table_name AS table_name, a.index_name AS index_name, b.index_name AS covered_by, pg_relation_size(a.indexrelid) AS index_bytes, pg_size_pretty(pg_relation_size(a.indexrelid)) AS index_size FROM idx a JOIN idx b ON b.indrelid = a.indrelid AND b.indexrelid <> a.indexrelid AND b.relam = a.relam WHERE a.plain AND b.plain AND NOT a.indisunique AND NOT a.indisprimary AND b.keys LIKE a.keys || ' %' AND b.classes LIKE a.classes || ' %' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conindid = a.indexrelid) ORDER BY a.indexrelid, b.index_name",
+    "columns": [
+      "index_schema",
+      "table_name",
+      "index_name",
+      "covered_by",
+      "index_bytes",
+      "index_size"
+    ]
+  },
+  "finding": {
+    "object": "{index_schema}.{index_name}"
+  },
+  "severity": "info",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "index_bytes",
+          "op": "gte",
+          "value": 104857600
+        }
+      ],
+      "severity": "warning"
+    }
+  ],
+  "explanation": {
+    "pt": "O índice {index_name} ({index_size}) da tabela {table_name} começa pelas mesmas colunas que o {covered_by}, que tem colunas a mais. Um índice B-tree de várias colunas também serve às buscas pelas primeiras colunas, então {covered_by} já faz o trabalho de {index_name}.",
+    "en": "Index {index_name} ({index_size}) on table {table_name} starts with the same columns as {covered_by}, which has extra columns. A multicolumn B-tree index also serves lookups on its leading columns, so {covered_by} already does the work of {index_name}."
+  },
+  "suggestion": {
+    "pt": "Normalmente dá para apagar {index_name}. Antes, confira se ele não é bem menor e usado em consultas muito frequentes (o menor pode ser um pouco mais rápido). Apague com DROP INDEX CONCURRENTLY.",
+    "en": "Usually {index_name} can be dropped. First check that it is not much smaller and used by very frequent queries (the smaller one can be a bit faster). Drop it with DROP INDEX CONCURRENTLY."
+  },
+  "suggested_sql": {
+    "sql": "DROP INDEX CONCURRENTLY {index_schema:ident}.{index_name:ident};",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/indexes-multicolumn.html",
+      "title": "PostgreSQL 17: Multicolumn Indexes"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/sql-dropindex.html",
+      "title": "PostgreSQL 17: DROP INDEX"
+    }
+  ]
+}

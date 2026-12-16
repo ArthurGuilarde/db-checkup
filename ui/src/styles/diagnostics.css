@@ -1,0 +1,883 @@
+/* Diagnóstico e componente de achado. */
+.diag-card {
+  max-width: 1180px;
+}
+
+.diag-connection {
+  max-width: 420px;
+  margin-top: 16px;
+}
+
+/* Abas da tela de diagnóstico */
+.diag-tabs {
+  display: flex;
+  gap: 4px;
+  margin-top: 18px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.diag-tab {
+  padding: 8px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.diag-tab:hover {
+  color: var(--text-primary);
+}
+
+.diag-tab[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.diag-panel {
+  padding-top: 14px;
+}
+
+.diag-panel[hidden] {
+  display: none;
+}
+
+.diag-controls {
+  display: grid;
+  grid-template-columns: minmax(160px, 280px) max-content;
+  align-items: end;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.diag-output {
+  margin-top: 16px;
+}
+
+.diag-rules {
+  margin: 0 0 6px;
+}
+
+.diag-summary {
+  margin: 0 0 14px;
+  color: var(--text-secondary);
+}
+
+.diag-empty {
+  color: var(--success);
+}
+
+.diag-errors {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  border-radius: var(--radius);
+}
+
+.diag-errors h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--danger);
+}
+
+.diag-errors ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.diag-error p {
+  margin: 4px 0;
+}
+
+.diag-findings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Achado */
+.finding {
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--text-muted);
+  border-radius: var(--radius);
+  background: var(--surface-panel);
+}
+
+.finding-critical {
+  border-left-color: var(--danger);
+}
+
+.finding-warning {
+  border-left-color: var(--warning);
+}
+
+.finding-info {
+  border-left-color: var(--accent);
+}
+
+.finding-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.finding-toggle:hover {
+  background: var(--surface-hover);
+}
+
+.finding-title {
+  font-weight: 600;
+}
+
+.finding-chevron {
+  display: inline-flex;
+  color: var(--text-muted);
+  transition: transform 0.15s;
+}
+
+.finding-open .finding-chevron {
+  transform: rotate(180deg);
+}
+
+.severity {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.severity-critical {
+  background: rgba(248, 113, 113, 0.14);
+  color: var(--danger);
+}
+
+.severity-warning {
+  background: rgba(251, 191, 36, 0.14);
+  color: var(--warning);
+}
+
+.severity-info {
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent);
+}
+
+/* Termo técnico ao lado da explicação simples */
+.finding-summary {
+  display: grid;
+  grid-template-columns: minmax(140px, 220px) 1fr;
+  gap: 16px;
+  padding: 0 14px 12px;
+}
+
+.finding-term,
+.finding-explanation {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.finding-explanation p,
+.finding-suggestion {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.finding-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.finding-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.finding-details[hidden] {
+  display: none;
+}
+
+.finding-sql-header {
+  display: flex;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.finding-kind-intervention {
+  color: var(--warning);
+}
+
+.finding-sql {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.finding-docs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.finding-docs a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.finding-docs a:hover {
+  text-decoration: underline;
+}
+
+.finding-term .tech {
+  align-self: flex-start;
+}
+
+.finding-copy {
+  width: auto;
+  flex: none;
+}
+
+.finding-sql .tech {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+/* Pacote de regras */
+.rules-package {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.rules-package-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rules-package-header h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.rules-package-icon {
+  display: inline-flex;
+  color: var(--accent);
+}
+
+.rules-package-line,
+.rules-package-hash {
+  margin: 8px 0 0;
+}
+
+.rules-package-hash .tech {
+  word-break: break-all;
+}
+
+.rules-package-problem p {
+  margin: 6px 0 0;
+}
+
+.rules-package-errors {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.field-hint-muted {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Índices e tabelas */
+.ti-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ti-body[hidden] {
+  display: none;
+}
+
+.ti-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.ti-kinds {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-canvas);
+}
+
+.ti-kind {
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ti-kind[aria-pressed="true"] {
+  background: var(--surface-card);
+  color: var(--text-primary);
+}
+
+.ti-search-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: 1 1 240px;
+  align-items: center;
+}
+
+.ti-search-wrap .icon {
+  position: absolute;
+  left: 10px;
+  width: 15px;
+  height: 15px;
+  color: var(--text-muted);
+}
+
+.ti-search {
+  padding-left: 32px;
+}
+
+.ti-filter {
+  width: auto;
+  flex: 0 0 auto;
+}
+
+.ti-notes p {
+  margin: 10px 0 0;
+  font-size: 12px;
+}
+
+.ti-table-wrap {
+  margin-top: 12px;
+  max-height: 460px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+}
+
+.ti-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.ti-table th,
+.ti-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+}
+
+.ti-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-panel);
+}
+
+.ti-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ti-table tbody tr:hover {
+  background: var(--surface-hover);
+}
+
+.ti-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+th[aria-sort] .ti-sort {
+  color: var(--text-primary);
+}
+
+.ti-sort .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.ti-quality {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ti-quality-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.ti-quality-item .severity span {
+  display: none;
+}
+
+.ti-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--success);
+}
+
+.ti-ok .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.ti-findings-title {
+  margin: 20px 0 10px;
+  font-size: 14px;
+}
+
+.ti-empty {
+  margin: 0;
+  padding: 14px;
+}
+
+.ti-table .tech {
+  white-space: nowrap;
+}
+
+/* Bloqueios */
+.lock-header .spacer {
+  flex: 1;
+}
+
+.lock-auto {
+  margin: 0;
+}
+
+.lock-interval {
+  width: auto;
+}
+
+.lock-intro {
+  margin: 10px 0 0;
+}
+
+.lock-output {
+  margin-top: 14px;
+}
+
+.lock-summary {
+  margin: 0 0 10px;
+  color: var(--text-secondary);
+}
+
+.lock-none {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lock-tree,
+.lock-children {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lock-node-root {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  border-radius: var(--radius);
+  background: var(--surface-panel);
+}
+
+.lock-children {
+  margin-top: 10px;
+  padding-left: 18px;
+  border-left: 2px solid var(--border-subtle);
+}
+
+.lock-node-blocked {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.lock-session {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.lock-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.lock-blocker .lock-role {
+  background: rgba(248, 113, 113, 0.14);
+  color: var(--danger);
+}
+
+.lock-blocked .lock-role {
+  background: rgba(251, 191, 36, 0.14);
+  color: var(--warning);
+}
+
+.lock-role .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.lock-wait {
+  color: var(--text-secondary);
+}
+
+.lock-query {
+  margin-top: 6px;
+  max-height: 120px;
+  overflow: auto;
+}
+
+/* Clientes conectados */
+.client-state {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.client-state-label::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.client-state-active .client-state-label::before {
+  background: var(--success);
+}
+
+.client-state-idle_in_transaction .client-state-label::before {
+  background: var(--warning);
+}
+
+.client-state-raw {
+  color: var(--text-muted);
+  font-size: 0.85em;
+}
+
+/* A tabela cabe na largura da área: a consulta é a coluna que encolhe e quebra em até 3 linhas (o
+   texto inteiro fica no title), para a coluna Problemas nunca ficar cortada. */
+.client-query {
+  display: -webkit-box;
+  min-width: 140px;
+  max-width: 360px;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.client-query .tech {
+  white-space: normal;
+}
+
+.client-from {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.client-from-detail {
+  font-size: 0.85em;
+}
+
+.client-summary {
+  margin-top: 10px;
+}
+
+.client-table td {
+  vertical-align: top;
+}
+
+/* Histórico de clientes por amostragem */
+.client-sampling-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.client-sampling-line p {
+  margin: 0;
+  flex: 1;
+}
+
+.client-sampling-form {
+  display: flex;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.client-history-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.client-history-btn:hover,
+.client-history-btn:focus-visible {
+  background: var(--surface-hover);
+}
+
+.client-history-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.client-history {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--surface-panel);
+}
+
+.client-history-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.client-history-header .spacer {
+  flex: 1;
+}
+
+.client-history-title {
+  margin: 0;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+
+.client-timeline {
+  position: relative;
+  height: 28px;
+  margin-top: 14px;
+  border-radius: 6px;
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.client-tick {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  min-width: 2px;
+  border-radius: 2px;
+  background: var(--text-muted);
+}
+
+.client-tick.client-state-active {
+  background: var(--success);
+}
+
+.client-tick.client-state-idle_in_transaction {
+  background: var(--warning);
+}
+
+.client-tick.client-state-other {
+  background: var(--info);
+}
+
+.client-timeline-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.85em;
+  margin-top: 4px;
+}
+
+.client-legend {
+  display: flex;
+  gap: 16px;
+  margin-top: 6px;
+  font-size: 0.9em;
+}
+
+.client-state-other .client-state-label::before {
+  background: var(--info);
+}
+
+.client-history-title {
+  flex: 1;
+  flex-wrap: wrap;
+  font-size: 1rem;
+}
+
+.client-history-header select {
+  width: auto;
+}
+
+.client-history-table td {
+  white-space: nowrap;
+}
+
+/* Logs de acesso */
+.access-status {
+  margin-top: 8px;
+  padding: 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--surface-panel);
+}
+
+.access-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.access-on svg {
+  color: var(--success);
+}
+
+.access-off svg {
+  color: var(--warning);
+}
+
+.access-settings {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  margin: 4px 0 8px;
+}
+
+.access-settings dd {
+  margin: 0;
+}
+
+.access-reason {
+  margin: 8px 0 0;
+  line-height: 1.5;
+}
+
+.access-entries {
+  margin-top: 16px;
+}
+
+.access-event-auth_failed {
+  color: var(--danger);
+}
+
+.access-event-disconnect {
+  color: var(--text-secondary);
+}
+
+.access-table td:first-child {
+  white-space: nowrap;
+}
+
+/* Cancelar consulta e Encerrar sessão */
+.session-actions {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.session-own {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.lock-actions {
+  margin: 6px 0 4px;
+}
+
+.finding-run-grid {
+  max-height: 260px;
+  overflow: auto;
+  margin-top: 6px;
+}
+
+.ti-focus {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.ti-focus[hidden] {
+  display: none;
+}
+
+/* Exportar relatório da aba */
+.report-export {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+  align-self: center;
+}

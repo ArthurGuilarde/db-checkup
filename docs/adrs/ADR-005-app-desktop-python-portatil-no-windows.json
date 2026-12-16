@@ -1,0 +1,52 @@
+{
+  "id": "ADR-005",
+  "titulo": "O aplicativo é desktop, em Python, com interface web (HTML) e distribuído como executável portátil para Windows",
+  "status": "aceita",
+  "data": "2026-12-14",
+  "resumo": "DB-Checkup é um app desktop em Python com interface web (HTML) numa janela própria, empacotado como executável portátil para Windows. Proposta: pywebview + PyInstaller.",
+  "contexto": "O produto pede um aplicativo que abra sem instalar no Windows e futuramente no Linux. O responsável escolheu Python e quer a interface web, no estilo do exemplo de diagrama ER em docs/ux/referencias/. Falta definir como a interface HTML conversa com o Python e como empacotar.",
+  "decisao": [
+    "A linguagem do aplicativo é Python.",
+    "A interface é web, em HTML, CSS e JavaScript.",
+    "O aplicativo é desktop e roda localmente, sem servidor remoto.",
+    "A distribuição no Windows é um executável portátil, que abre sem instalação.",
+    "A interface roda numa janela nativa via pywebview (WebView2 no Windows), chamando funções Python pela ponte JS-Python do pywebview, sem abrir porta de rede.",
+    "Empacotamento com PyInstaller.",
+    "Os arquivos da interface (HTML, CSS, JS, bibliotecas) vão dentro do executável, sem CDN, para funcionar sem internet.",
+    "O código evita APIs exclusivas do Windows fora de uma camada de plataforma, para facilitar o Linux depois."
+  ],
+  "alternativas_consideradas": [
+    {
+      "opcao": "PySide6 (Qt) com widgets nativos",
+      "motivo_da_recusa": "O responsável quer interface web; reproduzir o exemplo em Qt daria mais trabalho."
+    },
+    {
+      "opcao": "Servidor local (FastAPI) aberto no navegador do usuário",
+      "motivo_da_recusa": "Abre porta local e depende do navegador do usuário; a janela própria é mais simples para um app portátil."
+    },
+    {
+      "opcao": "Electron ou Tauri com backend Python",
+      "motivo_da_recusa": "Duas linguagens e dois runtimes para empacotar."
+    }
+  ],
+  "consequencias": {
+    "positivas": [
+      "A interface pode seguir de perto a referência em HTML.",
+      "Uma base de código para Windows e, depois, Linux."
+    ],
+    "negativas": [
+      "Depende do WebView2 no Windows (já vem no Windows 10/11 atualizado).",
+      "Interface em JS e lógica em Python: duas linguagens no projeto."
+    ]
+  },
+  "adrs_relacionadas": [
+    {
+      "id": "ADR-006",
+      "relacao": "relacionada"
+    },
+    {
+      "id": "ADR-007",
+      "relacao": "relacionada"
+    }
+  ]
+}

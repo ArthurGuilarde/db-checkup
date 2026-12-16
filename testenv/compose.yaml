@@ -1,0 +1,66 @@
+# Ambiente de teste do DB-Checkup: PostgreSQL 17 e MySQL 8 com dados de exemplo.
+# Só para desenvolvimento e testes, nunca para produção: senhas fixas e portas locais.
+#
+#   docker compose -f testenv/compose.yaml up -d --wait   # sobe e espera ficar saudável
+#   docker compose -f testenv/compose.yaml down -v        # derruba e apaga os dados
+#
+# Portas fora do padrão (55432 e 53306) para não brigar com bancos já instalados na máquina.
+name: dbcheckup-testenv
+
+services:
+  postgres:
+    image: postgres:17.12
+    environment:
+      POSTGRES_USER: dbcheckup
+      POSTGRES_PASSWORD: dbcheckup
+      POSTGRES_DB: shop
+    # logging_collector: o log vai para arquivo dentro do banco, que o app consegue ler;
+    # log_connections continua desligado, como no padrão do PostgreSQL
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "track_io_timing=on", "-c", "logging_collector=on"]
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - ./postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # o init roda num servidor temporário; o marcador só existe depois que os dados entraram
+      test: ["CMD-SHELL", "pg_isready -U dbcheckup -d shop && psql -U dbcheckup -d shop -tAc 'select 1 from testenv_ready' | grep -q 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+
+  mysql:
+    image: mysql:8.4.13
+    environment:
+      MYSQL_ROOT_PASSWORD: dbcheckup
+      MYSQL_USER: dbcheckup
+      MYSQL_PASSWORD: dbcheckup
+      MYSQL_DATABASE: shop
+    ports:
+      - "127.0.0.1:53306:3306"
+    volumes:
+      - ./mysql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -h 127.0.0.1 -udbcheckup -pdbcheckup shop -NBe 'select 1 from testenv_ready' 2>/dev/null | grep -q 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 80
+
+  # --- Outras versões, só quando pedidas: `--profile extra` ---
+  # Copie o bloco, troque imagem, nome e porta; os scripts de seed são os mesmos.
+  mysql80:
+    profiles: ["extra"]
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: dbcheckup
+      MYSQL_USER: dbcheckup
+      MYSQL_PASSWORD: dbcheckup
+      MYSQL_DATABASE: shop
+    ports:
+      - "127.0.0.1:53307:3306"
+    volumes:
+      - ./mysql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -h 127.0.0.1 -udbcheckup -pdbcheckup shop -NBe 'select 1 from testenv_ready' 2>/dev/null | grep -q 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 80

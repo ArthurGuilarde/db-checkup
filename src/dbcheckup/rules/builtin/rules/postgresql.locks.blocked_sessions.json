@@ -1,0 +1,79 @@
+{
+  "id": "postgresql.locks.blocked_sessions",
+  "engine": "postgresql",
+  "versions": {
+    "min": "17",
+    "max": "17"
+  },
+  "area": "locks",
+  "title": {
+    "pt": "Sessão bloqueada esperando outra",
+    "en": "Session blocked waiting for another"
+  },
+  "technical_term": "pg_blocking_pids()",
+  "query": {
+    "sql": "SELECT a.pid AS blocked_pid, a.usename AS blocked_user, coalesce(nullif(a.application_name, ''), '—') AS blocked_app, left(coalesce(a.query, ''), 2000) AS blocked_query, greatest(0, extract(epoch FROM now() - coalesce(wl.waitstart, a.state_change, a.query_start)))::bigint AS wait_seconds, coalesce(wl.mode, '—') AS lock_mode, coalesce(wl.locktype, a.wait_event, '—') AS lock_kind, coalesce( (SELECT (SELECT n.nspname FROM pg_catalog.pg_namespace n WHERE n.oid = c.relnamespace) || '.' || c.relname FROM pg_catalog.pg_locks l2 JOIN pg_catalog.pg_class c ON c.oid = l2.relation WHERE l2.pid = a.pid AND NOT l2.granted LIMIT 1), (SELECT (SELECT n.nspname FROM pg_catalog.pg_namespace n WHERE n.oid = c.relnamespace) || '.' || c.relname FROM pg_catalog.pg_locks l2 JOIN pg_catalog.pg_class c ON c.oid = l2.relation WHERE l2.pid = a.pid AND l2.locktype = 'tuple' LIMIT 1), (SELECT string_agg(DISTINCT (SELECT n.nspname FROM pg_catalog.pg_namespace n WHERE n.oid = c.relnamespace) || '.' || c.relname, ', ') FROM pg_catalog.pg_locks l2 JOIN pg_catalog.pg_class c ON c.oid = l2.relation JOIN pg_catalog.pg_locks l3 ON l3.relation = l2.relation AND l3.pid = b.pid WHERE l2.pid = a.pid AND c.relkind IN ('r', 'p')), coalesce(wl.locktype, '—')) AS locked_object, b.pid AS blocking_pid, b.usename AS blocking_user, coalesce(nullif(b.application_name, ''), '—') AS blocking_app, left(coalesce(b.query, ''), 2000) AS blocking_query, coalesce(b.state, '—') AS blocking_state, greatest(0, extract(epoch FROM now() - coalesce(b.xact_start, b.query_start, b.backend_start)))::bigint AS blocking_seconds FROM pg_catalog.pg_stat_activity a CROSS JOIN LATERAL unnest(pg_catalog.pg_blocking_pids(a.pid)) AS bp(pid) JOIN pg_catalog.pg_stat_activity b ON b.pid = bp.pid LEFT JOIN LATERAL (SELECT l.mode, l.locktype, l.waitstart FROM pg_catalog.pg_locks l WHERE l.pid = a.pid AND NOT l.granted LIMIT 1) wl ON true ORDER BY wait_seconds DESC, a.pid, b.pid",
+    "columns": [
+      "blocked_pid",
+      "blocked_user",
+      "blocked_app",
+      "blocked_query",
+      "wait_seconds",
+      "lock_mode",
+      "lock_kind",
+      "locked_object",
+      "blocking_pid",
+      "blocking_user",
+      "blocking_app",
+      "blocking_query",
+      "blocking_state",
+      "blocking_seconds"
+    ]
+  },
+  "finding": {
+    "object": "{blocking_pid} → {blocked_pid} · {locked_object}"
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "wait_seconds",
+          "op": "gte",
+          "value": 60
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {blocked_pid} ({blocked_user}, {blocked_app}) espera há {wait_seconds} s por um bloqueio {lock_mode} ({lock_kind}) em {locked_object}. Quem segura é a sessão {blocking_pid} ({blocking_user}, {blocking_app}), no estado {blocking_state}, com a transação aberta há {blocking_seconds} s. Enquanto ela não terminar (COMMIT ou ROLLBACK), a outra fica parada.",
+    "en": "Session {blocked_pid} ({blocked_user}, {blocked_app}) has been waiting {wait_seconds} s for a {lock_mode} lock ({lock_kind}) on {locked_object}. It is held by session {blocking_pid} ({blocking_user}, {blocking_app}), in state {blocking_state}, with its transaction open for {blocking_seconds} s. Until that one finishes (COMMIT or ROLLBACK), the other stays stuck."
+  },
+  "suggestion": {
+    "pt": "Veja o que a sessão {blocking_pid} está fazendo. Se ela está parada no meio de uma transação (idle in transaction), o programa que a abriu esqueceu o COMMIT: corrija na aplicação e configure idle_in_transaction_session_timeout. Consulta da sessão que bloqueia: {blocking_query}",
+    "en": "Check what session {blocking_pid} is doing. If it sits idle in the middle of a transaction (idle in transaction), the program that opened it forgot the COMMIT: fix it in the application and set idle_in_transaction_session_timeout. Blocking session's query: {blocking_query}"
+  },
+  "suggested_sql": {
+    "sql": "SELECT pid, usename, application_name, state, xact_start, query FROM pg_stat_activity WHERE pid = {blocking_pid};",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/view-pg-locks.html",
+      "title": "PostgreSQL 17: pg_locks"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/functions-info.html#FUNCTIONS-INFO-SESSION",
+      "title": "PostgreSQL 17: pg_blocking_pids"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW",
+      "title": "PostgreSQL 17: pg_stat_activity"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/explicit-locking.html",
+      "title": "PostgreSQL 17: Explicit Locking"
+    }
+  ]
+}

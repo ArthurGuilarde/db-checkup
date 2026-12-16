@@ -1,0 +1,77 @@
+{
+  "id": "mysql.clients.idle_in_transaction",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "clients",
+  "title": {
+    "pt": "Sessão parada com transação aberta",
+    "en": "Idle session with an open transaction"
+  },
+  "technical_term": "information_schema.INNODB_TRX",
+  "query": {
+    "sql": "SELECT t.processlist_id AS pid, COALESCE(CONVERT(t.processlist_user USING utf8mb4), '—') AS user_name, COALESCE(CONVERT(pa.attr_value USING utf8mb4), '—') AS app, COALESCE(CONVERT(t.processlist_host USING utf8mb4), '—') AS client_addr, COALESCE(CONVERT(t.processlist_db USING utf8mb4), '—') AS database_name, t.processlist_command AS state, LEFT(COALESCE((SELECT es.sql_text FROM performance_schema.events_statements_current es WHERE es.thread_id = t.thread_id ORDER BY es.event_id DESC LIMIT 1), ''), 2000) AS query, COALESCE(t.processlist_time, 0) AS idle_seconds, COALESCE(TIMESTAMPDIFF(SECOND, x.trx_started, NOW()), 0) AS xact_seconds FROM information_schema.innodb_trx x JOIN performance_schema.threads t ON t.processlist_id = x.trx_mysql_thread_id LEFT JOIN performance_schema.session_connect_attrs pa ON pa.processlist_id = t.processlist_id AND pa.attr_name = 'program_name' WHERE t.processlist_command = 'Sleep' AND t.processlist_id <> CONNECTION_ID() ORDER BY idle_seconds DESC, pid",
+    "columns": [
+      "pid",
+      "user_name",
+      "app",
+      "client_addr",
+      "database_name",
+      "state",
+      "query",
+      "idle_seconds",
+      "xact_seconds"
+    ]
+  },
+  "finding": {
+    "object": "{pid} · {user_name}@{client_addr} · {app}",
+    "conditions": [
+      {
+        "column": "idle_seconds",
+        "op": "gte",
+        "value": 30
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "idle_seconds",
+          "op": "gte",
+          "value": 300
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {pid} ({user_name}, {app}, de {client_addr}, banco {database_name}) está parada (Sleep) há {idle_seconds} s com uma transação aberta há {xact_seconds} s, sem COMMIT nem ROLLBACK. Enquanto isso, ela segura os bloqueios de linha que pegou e impede o InnoDB de limpar versões antigas (purge). Última consulta: {query}",
+    "en": "Session {pid} ({user_name}, {app}, from {client_addr}, database {database_name}) has been idle (Sleep) for {idle_seconds} s with a transaction open for {xact_seconds} s, with no COMMIT or ROLLBACK. Meanwhile it keeps the row locks it took and stops InnoDB from purging old versions. Last query: {query}"
+  },
+  "suggestion": {
+    "pt": "Descubra qual programa abriu a sessão ({app}) e por que ele não termina a transação: normalmente falta um COMMIT ou o autocommit foi desligado. Para encerrar conexões esquecidas, ajuste wait_timeout.",
+    "en": "Find out which program opened the session ({app}) and why it does not finish the transaction: usually a COMMIT is missing or autocommit was turned off. To close forgotten connections, tune wait_timeout."
+  },
+  "suggested_sql": {
+    "sql": "SELECT * FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = {pid};",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-threads-table.html",
+      "title": "MySQL 8.4: The threads Table"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/information-schema-innodb-trx-table.html",
+      "title": "MySQL 8.4: The INFORMATION_SCHEMA INNODB_TRX Table"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_wait_timeout",
+      "title": "MySQL 8.4: wait_timeout"
+    }
+  ]
+}

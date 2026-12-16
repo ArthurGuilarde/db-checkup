@@ -1,0 +1,62 @@
+{
+  "id": "postgresql.tables.indexes_heavier_than_table",
+  "engine": "postgresql",
+  "versions": {
+    "min": "17",
+    "max": "17"
+  },
+  "area": "tables",
+  "title": {
+    "pt": "Índices pesam bem mais que a tabela",
+    "en": "Indexes weigh much more than the table"
+  },
+  "technical_term": "pg_indexes_size",
+  "query": {
+    "sql": "SELECT s.schemaname AS table_schema, s.relname AS table_name, pg_relation_size(s.relid) AS table_bytes, pg_indexes_size(s.relid) AS indexes_bytes, pg_size_pretty(pg_relation_size(s.relid)) AS table_size, pg_size_pretty(pg_indexes_size(s.relid)) AS indexes_size, pg_size_pretty(pg_total_relation_size(s.relid)) AS total_size, round(pg_indexes_size(s.relid)::numeric / greatest(pg_relation_size(s.relid), 1), 1) AS index_ratio, (SELECT count(*) FROM pg_catalog.pg_index i WHERE i.indrelid = s.relid) AS index_count FROM pg_catalog.pg_stat_user_tables s ORDER BY pg_indexes_size(s.relid) DESC, s.schemaname, s.relname",
+    "columns": [
+      "table_schema",
+      "table_name",
+      "table_bytes",
+      "indexes_bytes",
+      "table_size",
+      "indexes_size",
+      "total_size",
+      "index_ratio",
+      "index_count"
+    ]
+  },
+  "finding": {
+    "object": "{table_schema}.{table_name}",
+    "conditions": [
+      {
+        "column": "indexes_bytes",
+        "op": "gte",
+        "value": 52428800
+      },
+      {
+        "column": "index_ratio",
+        "op": "gte",
+        "value": 2
+      }
+    ]
+  },
+  "severity": "info",
+  "explanation": {
+    "pt": "Os {index_count} índices da tabela {table_name} somam {indexes_size}, {index_ratio} vezes o tamanho dos dados ({table_size}); total {total_size}. Índice demais ou inchado gasta disco e memória e deixa as escritas mais lentas.",
+    "en": "The {index_count} indexes of table {table_name} add up to {indexes_size}, {index_ratio} times the data size ({table_size}); total {total_size}. Too many or bloated indexes waste disk and memory and slow down writes."
+  },
+  "suggestion": {
+    "pt": "Veja na tela de Índices quais destes estão sem uso, duplicados ou redundantes e apague os que sobram. Índice inchado por muitas alterações pode ser refeito com REINDEX INDEX CONCURRENTLY.",
+    "en": "In the Indexes screen, see which of these are unused, duplicate or redundant and drop the extras. An index bloated by many changes can be rebuilt with REINDEX INDEX CONCURRENTLY."
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/functions-admin.html#FUNCTIONS-ADMIN-DBSIZE",
+      "title": "PostgreSQL 17: Database Object Size Functions"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/sql-reindex.html",
+      "title": "PostgreSQL 17: REINDEX"
+    }
+  ]
+}

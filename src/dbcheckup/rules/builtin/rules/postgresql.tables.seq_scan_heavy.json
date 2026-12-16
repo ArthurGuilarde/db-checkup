@@ -1,0 +1,87 @@
+{
+  "id": "postgresql.tables.seq_scan_heavy",
+  "engine": "postgresql",
+  "versions": {
+    "min": "17",
+    "max": "17"
+  },
+  "area": "tables",
+  "title": {
+    "pt": "Tabela grande lida inteira com frequência",
+    "en": "Large table often read in full"
+  },
+  "technical_term": "seq_scan",
+  "query": {
+    "sql": "SELECT s.schemaname AS table_schema, s.relname AS table_name, s.seq_scan AS seq_scan, coalesce(s.idx_scan, 0) AS idx_scan, s.seq_tup_read / greatest(s.seq_scan, 1) AS avg_rows_per_seq_scan, s.seq_scan > coalesce(s.idx_scan, 0) AS mostly_seq, pg_relation_size(s.relid) AS table_bytes, pg_size_pretty(pg_relation_size(s.relid)) AS table_size, (SELECT coalesce(d.stats_reset, pg_postmaster_start_time())::date::text FROM pg_catalog.pg_stat_database d WHERE d.datname = current_database()) AS stats_since FROM pg_catalog.pg_stat_user_tables s WHERE s.seq_scan > 0 ORDER BY s.seq_tup_read DESC, s.schemaname, s.relname",
+    "columns": [
+      "table_schema",
+      "table_name",
+      "seq_scan",
+      "idx_scan",
+      "avg_rows_per_seq_scan",
+      "mostly_seq",
+      "table_bytes",
+      "table_size",
+      "stats_since"
+    ]
+  },
+  "finding": {
+    "object": "{table_schema}.{table_name}",
+    "conditions": [
+      {
+        "column": "table_bytes",
+        "op": "gte",
+        "value": 104857600
+      },
+      {
+        "column": "avg_rows_per_seq_scan",
+        "op": "gte",
+        "value": 10000
+      },
+      {
+        "column": "mostly_seq",
+        "op": "eq",
+        "value": true
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "table_bytes",
+          "op": "gte",
+          "value": 10737418240
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "explanation": {
+    "pt": "A tabela {table_name} ({table_size}) foi lida inteira (varredura sequencial) {seq_scan} vezes desde {stats_since}, mais do que por índice ({idx_scan} vezes), com {avg_rows_per_seq_scan} linhas lidas em média a cada vez. Em tabela grande, isso costuma indicar consultas sem um índice que sirva ao filtro.",
+    "en": "Table {table_name} ({table_size}) was read in full (sequential scan) {seq_scan} times since {stats_since}, more than through indexes ({idx_scan} times), reading {avg_rows_per_seq_scan} rows on average each time. On a large table this usually means queries lack an index that fits their filter."
+  },
+  "suggestion": {
+    "pt": "Ache as consultas que leem esta tabela (por exemplo em pg_stat_statements) e rode EXPLAIN nelas. Se o filtro usa colunas sem índice, crie um índice para elas. Relatórios que precisam ler tudo podem ser normais: avalie caso a caso.",
+    "en": "Find the queries that read this table (for example in pg_stat_statements) and run EXPLAIN on them. If the filter uses columns without an index, create one for them. Reports that must read everything can be normal: judge case by case."
+  },
+  "suggested_sql": {
+    "sql": "SELECT query, calls, mean_exec_time FROM pg_stat_statements WHERE query ILIKE '%{table_name}%' ORDER BY total_exec_time DESC LIMIT 20;",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-ALL-TABLES-VIEW",
+      "title": "PostgreSQL 17: pg_stat_all_tables"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/using-explain.html",
+      "title": "PostgreSQL 17: Using EXPLAIN"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/functions-admin.html#FUNCTIONS-ADMIN-DBSIZE",
+      "title": "PostgreSQL 17: Database Object Size Functions"
+    }
+  ]
+}

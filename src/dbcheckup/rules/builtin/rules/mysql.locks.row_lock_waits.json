@@ -1,0 +1,79 @@
+{
+  "id": "mysql.locks.row_lock_waits",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "locks",
+  "title": {
+    "pt": "Sessão esperando bloqueio de linha (InnoDB)",
+    "en": "Session waiting for a row lock (InnoDB)"
+  },
+  "technical_term": "sys.innodb_lock_waits",
+  "query": {
+    "sql": "SELECT w.waiting_pid AS blocked_pid, COALESCE(wt.processlist_user, '—') AS blocked_user, COALESCE(wa.attr_value, '—') AS blocked_app, LEFT(COALESCE(w.waiting_query, ''), 2000) AS blocked_query, COALESCE(w.wait_age_secs, 0) AS wait_seconds, COALESCE(w.waiting_lock_mode, '—') AS lock_mode, CONCAT('row (', COALESCE(w.locked_type, '?'), ')') AS lock_kind, CONCAT(w.locked_table_schema, '.', w.locked_table_name, COALESCE(CONCAT(' (', w.locked_index, ')'), '')) AS locked_object, w.blocking_pid AS blocking_pid, COALESCE(bt.processlist_user, '—') AS blocking_user, COALESCE(ba.attr_value, '—') AS blocking_app, LEFT(COALESCE(w.blocking_query, (SELECT es.sql_text FROM performance_schema.events_statements_current es WHERE es.thread_id = bt.thread_id ORDER BY es.event_id DESC LIMIT 1), ''), 2000) AS blocking_query, COALESCE(bt.processlist_command, '—') AS blocking_state, COALESCE(TIMESTAMPDIFF(SECOND, w.blocking_trx_started, NOW()), 0) AS blocking_seconds FROM sys.innodb_lock_waits w LEFT JOIN performance_schema.threads wt ON wt.processlist_id = w.waiting_pid LEFT JOIN performance_schema.session_connect_attrs wa ON wa.processlist_id = w.waiting_pid AND wa.attr_name = 'program_name' LEFT JOIN performance_schema.threads bt ON bt.processlist_id = w.blocking_pid LEFT JOIN performance_schema.session_connect_attrs ba ON ba.processlist_id = w.blocking_pid AND ba.attr_name = 'program_name' ORDER BY wait_seconds DESC, blocked_pid, blocking_pid",
+    "columns": [
+      "blocked_pid",
+      "blocked_user",
+      "blocked_app",
+      "blocked_query",
+      "wait_seconds",
+      "lock_mode",
+      "lock_kind",
+      "locked_object",
+      "blocking_pid",
+      "blocking_user",
+      "blocking_app",
+      "blocking_query",
+      "blocking_state",
+      "blocking_seconds"
+    ]
+  },
+  "finding": {
+    "object": "{blocking_pid} → {blocked_pid} · {locked_object}"
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "wait_seconds",
+          "op": "gte",
+          "value": 60
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {blocked_pid} ({blocked_user}, {blocked_app}) espera há {wait_seconds} s por um bloqueio {lock_mode} ({lock_kind}) em {locked_object}. Quem segura é a sessão {blocking_pid} ({blocking_user}, {blocking_app}), no estado {blocking_state}, com a transação aberta há {blocking_seconds} s. Enquanto ela não terminar (COMMIT ou ROLLBACK), a outra fica parada.",
+    "en": "Session {blocked_pid} ({blocked_user}, {blocked_app}) has been waiting {wait_seconds} s for a {lock_mode} lock ({lock_kind}) on {locked_object}. It is held by session {blocking_pid} ({blocking_user}, {blocking_app}), in state {blocking_state}, with its transaction open for {blocking_seconds} s. Until that one finishes (COMMIT or ROLLBACK), the other stays stuck."
+  },
+  "suggestion": {
+    "pt": "Veja o que a sessão {blocking_pid} está fazendo. Se ela está parada (Sleep) com a transação aberta, o programa que a abriu esqueceu o COMMIT: corrija na aplicação. Última consulta da sessão que bloqueia: {blocking_query}",
+    "en": "Check what session {blocking_pid} is doing. If it sits idle (Sleep) with its transaction open, the program that opened it forgot the COMMIT: fix it in the application. Blocking session's last query: {blocking_query}"
+  },
+  "suggested_sql": {
+    "sql": "SELECT * FROM sys.innodb_lock_waits WHERE blocking_pid = {blocking_pid};",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/sys-innodb-lock-waits.html",
+      "title": "MySQL 8.4: The innodb_lock_waits View"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-data-locks-table.html",
+      "title": "MySQL 8.4: The data_locks Table"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-data-lock-waits-table.html",
+      "title": "MySQL 8.4: The data_lock_waits Table"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/innodb-locking.html",
+      "title": "MySQL 8.4: InnoDB Locking"
+    }
+  ]
+}

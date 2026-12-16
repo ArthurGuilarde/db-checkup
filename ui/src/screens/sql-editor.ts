@@ -1,0 +1,502 @@
+import { Play, Plug, SquareTerminal } from "lucide";
+import type { BridgeClient, BridgeError } from "../bridge/client";
+import type { ConnectionRecord, EditApplied, EditChanges, EditInfo, EditorConfirmation, EditorRunResult, StatementResult } from "../bridge/commands";
+import { openDialog } from "../components/dialog";
+import { el } from "../components/dom";
+import { icon } from "../components/icons";
+import type { Layout } from "../components/layout";
+import { createSqlCode, type SqlCode } from "../components/sql-code";
+import { createResultGrid, type ResultGrid } from "../components/result-grid";
+import { showToast } from "../components/toast";
+import { splitStatements } from "../components/sql-split";
+import { techName } from "../components/tech";
+import { bind, bindText, t, type MessageKey } from "../i18n";
+import { ENGINE_LABELS, renderError } from "./connections";
+import { formatNumber } from "./tables-indexes";
+
+export interface SqlEditorDeps {
+  connections: () => ConnectionRecord[];
+  /** Conexão ligada nesta sessão do app. */
+  isOpen: (id: number) => boolean;
+  /** Conectar pela tela de conexões (pede a senha se precisar). */
+  connect: (id: number) => Promise<boolean>;
+  /** Espera antes de gravar o texto (ms). */
+  saveDelayMs?: number;
+}
+
+export interface SqlEditorScreen {
+  show(connectionId?: number): void;
+  /** Roda a seleção ou o comando sob o cursor. */
+  run(): Promise<EditorRunResult | null>;
+  code(): SqlCode | null;
+  /** Grava já o texto pendente (troca de conexão, fechar a tela). */
+  flush(): Promise<void>;
+}
+
+/** Resumo de um comando: linhas, afetadas ou o erro do banco, sempre com o tempo. */
+function statementSummary(result: StatementResult): HTMLElement {
+  const ms = formatNumber(result.duration_ms);
+  const line = el("div", result.error ? "sql-result-line sql-result-error" : "sql-result-line");
+  line.dataset.status = result.error ? "error" : "ok";
+  const sqlText = el("code", "sql-result-sql", techName(result.sql.length > 120 ? `${result.sql.slice(0, 117)}…` : result.sql));
+  bind(line, (node) => {
+    let label: string;
+    if (result.error) label = t("sqlEditor.failed", { ms });
+    else if (result.columns.length) {
+      label = t(result.truncated ? "sqlEditor.rowsTruncated" : "sqlEditor.rows", { count: formatNumber(result.rows.length), ms });
+    } else if (result.row_count > 0) label = t("sqlEditor.affected", { count: formatNumber(result.row_count), ms });
+    else label = t("sqlEditor.done", { ms });
+    const parts: (Node | string)[] = [el("span", "sql-result-label", label), sqlText];
+    if (result.error) {
+      const known =
+        result.error.code === "read_only"
+          ? t("sqlEditor.readOnlyError")
+          : result.error.code === "safe_mode_write"
+            ? t("sqlEditor.safeModeWrite")
+            : result.error.message;
+      parts.push(el("p", "sql-result-message", known));
+      if (result.error.detail) parts.push(el("pre", "sql-result-detail", techName(result.error.detail)));
+    }
+    node.replaceChildren(...parts);
+  });
+  return line;
+}
+
+/** Edição na grade: como falar com o banco e como reler o resultado depois de gravar. */
+export interface GridEditingContext {
+  client: BridgeClient;
+  connectionId: () => number | null;
+  connection: () => ConnectionRecord | undefined;
+  /** Roda o comando de novo (depois de gravar) e devolve o resultado novo. */
+  rerun: (sql: string) => Promise<StatementResult | null>;
+}
+
+function editNote(info: EditInfo): HTMLElement {
+  const note = el("p", "muted sql-edit-note");
+  note.dataset.editable = String(info.editable);
+  bind(note, (node) => {
+    node.textContent = info.editable
+      ? t("sqlEditor.edit.editable", { table: `${info.schema}.${info.table}`, key: info.key.join(", ") })
+      : t(`sqlEditor.edit.reasons.${info.reason}` as MessageKey);
+  });
+  return note;
+}
+
+function statementList(statements: string[]): HTMLElement {
+  return el("div", "sql-confirm-list", ...statements.map((sql) => el("pre", "intervention-sql", techName(sql))));
+}
+
+function failureContent(applied: EditApplied): HTMLElement {
+  const error = applied.error;
+  const parts: HTMLElement[] = [bindText(el("p"), "sqlEditor.edit.failedBody")];
+  if (error) {
+    const sql = applied.statements[error.index];
+    if (sql) parts.push(el("p", "field-label", t("sqlEditor.edit.failedCommand")), el("pre", "intervention-sql", techName(sql)));
+    parts.push(
+      el(
+        "p",
+        "field-label",
+        t("sqlEditor.edit.dbMessage"),
+      ),
+      el(
+        "pre",
+        "intervention-error",
+        techName(error.code === "rows_mismatch" ? t("sqlEditor.edit.rowsMismatch", { count: error.detail }) : error.detail || error.message),
+      ),
+    );
+  }
+  return el("div", "intervention-report", ...parts);
+}
+
+/** Prévia do SQL, confirmação e gravação numa transação. Devolve true se gravou. */
+export async function saveGridChanges(
+  ctx: GridEditingContext,
+  info: EditInfo,
+  changes: EditChanges,
+): Promise<boolean> {
+  const id = ctx.connectionId();
+  if (id === null) return false;
+  const target = { id, schema: info.schema, table: info.table, key: info.key, changes };
+  const preview = await ctx.client.call("editor.edit_preview", target);
+  if (!preview.ok) {
+    showToast(preview.error.message, { kind: "error", durationMs: 0 });
+    return false;
+  }
+  const name = ctx.connection()?.name ?? "";
+  const answer = await openDialog({
+    title: t("sqlEditor.edit.previewTitle", { count: String(preview.result.statements.length), name }),
+    body: "",
+    content: el("div", undefined, statementList(preview.result.statements), el("p", "intervention-logged", t("sqlEditor.edit.previewNote"))),
+    confirm: "sqlEditor.edit.confirm",
+    cancel: "sqlEditor.edit.cancel",
+    danger: true,
+  });
+  if (answer === null) return false;
+  const res = await ctx.client.call("editor.edit_apply", { ...target, confirmed: true });
+  if (!res.ok) {
+    showToast(res.error.message, { kind: "error", durationMs: 0 });
+    return false;
+  }
+  if (!res.result.ok) {
+    void openDialog({
+      title: t("sqlEditor.edit.failedTitle", { name }),
+      body: "",
+      content: failureContent(res.result),
+      confirm: "sqlEditor.edit.close",
+    });
+    return false;
+  }
+  showToast(t("sqlEditor.edit.saved", { count: String(res.result.results.length) }), { kind: "success" });
+  return true;
+}
+
+/** Descobre se a grade dá para editar e, se der, liga a edição. */
+async function attachEditing(
+  ctx: GridEditingContext,
+  grid: ResultGrid,
+  block: HTMLElement,
+  result: StatementResult,
+  onSaved: (fresh: StatementResult) => void,
+): Promise<void> {
+  const id = ctx.connectionId();
+  if (id === null) return;
+  const res = await ctx.client.call("editor.edit_info", { id, sql: result.sql, columns: result.columns });
+  if (!res.ok) return;
+  const info = res.result;
+  block.prepend(editNote(info));
+  if (!info.editable) return;
+  grid.enableEditing({
+    info,
+    onSave: async (changes) => {
+      if (!(await saveGridChanges(ctx, info, changes))) return;
+      const fresh = await ctx.rerun(result.sql);
+      if (fresh) onSaved(fresh);
+    },
+  });
+}
+
+/** Grade de um resultado com o aviso de linhas cortadas pelo limite. */
+function resultBlock(
+  result: StatementResult,
+  editing?: GridEditingContext,
+  onSaved?: (fresh: StatementResult) => void,
+): HTMLElement {
+  if (!result.rows.length && !editing) return bindText(el("p", "diag-empty"), "sqlEditor.empty");
+  const parts: HTMLElement[] = [];
+  if (result.truncated) {
+    parts.push(
+      bind(el("p", "rules-warning sql-truncated"), (node) => {
+        node.textContent = t("sqlEditor.truncatedNote", { count: formatNumber(result.rows.length) });
+      }),
+    );
+  }
+  const grid = createResultGrid(result);
+  parts.push(grid.root);
+  const block = el("div", "sql-result-block", ...parts);
+  if (editing && onSaved) void attachEditing(editing, grid, block, result, onSaved);
+  return block;
+}
+
+export function renderRun(run: EditorRunResult, editing?: GridEditingContext): HTMLElement {
+  const parts: HTMLElement[] = [];
+  const total = bind(el("p", "muted sql-total"), (node) => {
+    node.textContent = t("sqlEditor.total", { count: formatNumber(run.results.length), ms: formatNumber(run.duration_ms) });
+  });
+  parts.push(total, ...run.results.map(statementSummary));
+  if (run.stopped) parts.push(bindText(el("p", "rules-warning"), "sqlEditor.stopped"));
+  // uma aba por comando que devolveu colunas; abre na do último
+  const tables = run.results.filter((r) => !r.error && r.columns.length);
+  if (tables.length) {
+    const host = el("div", "sql-result-host");
+    const show = (index: number): void => {
+      const item = tables[index];
+      if (!item) return;
+      host.replaceChildren(
+        resultBlock(item, editing, (fresh) => {
+          tables[index] = fresh;
+          show(index);
+        }),
+      );
+      tabs?.querySelectorAll<HTMLButtonElement>("button").forEach((b, i) => {
+        b.classList.toggle("is-active", i === index);
+        b.setAttribute("aria-selected", String(i === index));
+      });
+    };
+    let tabs: HTMLElement | null = null;
+    if (tables.length > 1) {
+      tabs = el(
+        "div",
+        "diag-tabs sql-result-tabs",
+        ...tables.map((_, i) => {
+          const tab = bind(el("button", "diag-tab"), (node) => {
+            node.textContent = t("sqlEditor.result", { n: String(i + 1) });
+          });
+          tab.type = "button";
+          tab.setAttribute("role", "tab");
+          tab.dataset.result = String(i);
+          tab.addEventListener("click", () => show(i));
+          return tab;
+        }),
+      );
+      tabs.setAttribute("role", "tablist");
+      parts.push(tabs);
+    }
+    parts.push(host);
+    show(tables.length - 1);
+  }
+  return el("div", "sql-results", ...parts);
+}
+
+/** Tela do editor SQL: CodeMirror com o dialeto do banco, rodar com Ctrl+Enter. */
+export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps: SqlEditorDeps): SqlEditorScreen {
+  const saveDelay = deps.saveDelayMs ?? 600;
+  let current: number | null = null;
+  let code: SqlCode | null = null;
+  let pending: { id: number; text: string } | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let busy = false;
+  let output: HTMLElement | null = null;
+  let status: HTMLElement | null = null;
+  let runButton: HTMLButtonElement | null = null;
+  let modeNote: HTMLElement | null = null;
+  let maxRows: number | null = null;
+
+  async function flush(): Promise<void> {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    const item = pending;
+    pending = null;
+    if (item) await client.call("editor.save_text", item);
+  }
+
+  function scheduleSave(id: number, text: string): void {
+    pending = { id, text };
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => void flush(), saveDelay);
+  }
+
+  function record(id: number | null): ConnectionRecord | undefined {
+    return deps.connections().find((r) => r.id === id);
+  }
+
+  function notice(target: HTMLElement, id: number): void {
+    const item = record(id);
+    if (!item || deps.isOpen(id)) {
+      target.hidden = true;
+      target.replaceChildren();
+      return;
+    }
+    const connect = el("button", "btn btn-primary btn-small", icon(Plug), bindText(el("span"), "sqlEditor.connect"));
+    connect.type = "button";
+    connect.dataset.action = "editor-connect";
+    connect.addEventListener("click", () => {
+      void deps.connect(id).then((ok) => {
+        if (ok) notice(target, id);
+      });
+    });
+    const text = bind(el("span"), (node) => {
+      node.textContent = t("sqlEditor.notConnected", { name: item.name });
+    });
+    target.hidden = false;
+    target.replaceChildren(text, connect);
+  }
+
+  /** Modo seguro da conexão: só leitura ou escrita com confirmação. */
+  function showMode(id: number): void {
+    if (!modeNote) return;
+    const safe = record(id)?.safe_mode ?? true;
+    modeNote.dataset.mode = safe ? "read-only" : "writable";
+    modeNote.className = safe ? "muted sql-mode" : "rules-warning sql-mode";
+    modeNote.textContent = t(safe ? "sqlEditor.readOnly" : "sqlEditor.writable");
+  }
+
+  async function load(id: number, noticeHost: HTMLElement): Promise<void> {
+    current = id;
+    const item = record(id);
+    if (code && item) code.setDialect(item.engine);
+    notice(noticeHost, id);
+    showMode(id);
+    const res = await client.call("editor.get_text", { id });
+    // trocou de conexão enquanto lia: ignora
+    if (current !== id || !code) return;
+    pending = null;
+    code.setText(res.ok ? res.result.text : "");
+    pending = null;
+  }
+
+  const editingContext: GridEditingContext = {
+    client,
+    connectionId: () => current,
+    connection: () => record(current),
+    rerun: async (sql) => {
+      if (current === null) return null;
+      const res = await client.call("editor.run", { id: current, statements: [sql], ...(maxRows ? { max_rows: maxRows } : {}) });
+      const first = res.ok ? res.result.results[0] : undefined;
+      if (!first || first.error) {
+        if (!res.ok) showError(res.error);
+        return null;
+      }
+      return first;
+    },
+  };
+
+  const screen: SqlEditorScreen = {
+    code: () => code,
+    flush,
+    show(connectionId) {
+      void flush();
+      code?.destroy();
+      code = null;
+      const records = deps.connections();
+      const header = el(
+        "header",
+        "conn-detail-header",
+        el("span", "conn-detail-icon", icon(SquareTerminal)),
+        bindText(el("h2"), "sqlEditor.title"),
+      );
+      if (!records.length) {
+        layout.main.replaceChildren(el("section", "card diag-card", header, bindText(el("p", "muted"), "sqlEditor.noConnections")));
+        return;
+      }
+      const select = el("select", "field-input");
+      select.name = "connection";
+      for (const item of records) {
+        const option = el("option", undefined, `${item.name} (${ENGINE_LABELS[item.engine]})`);
+        option.value = String(item.id);
+        select.append(option);
+      }
+      const wanted = connectionId ?? current;
+      if (wanted !== null && records.some((r) => r.id === wanted)) select.value = String(wanted);
+      const noticeHost = el("div", "rules-warning sql-notice");
+      noticeHost.hidden = true;
+      const runLabel = bindText(el("span"), "sqlEditor.run");
+      runButton = el("button", "btn btn-primary", icon(Play), runLabel, el("kbd", "sql-kbd", t("sqlEditor.shortcut")));
+      runButton.type = "button";
+      runButton.dataset.action = "run-sql";
+      runButton.addEventListener("click", () => void screen.run());
+      status = el("div", "conn-status");
+      status.hidden = true;
+      output = el("div", "sql-output");
+      modeNote = bind(el("p", "muted sql-mode"), (node) => {
+        if (node.dataset.mode) node.textContent = t(node.dataset.mode === "writable" ? "sqlEditor.writable" : "sqlEditor.readOnly");
+      });
+      const limit = el("select", "field-input");
+      limit.name = "max_rows";
+      const limitField = el("label", "field sql-limit", bindText(el("span", "field-label"), "sqlEditor.maxRows"), limit);
+      void client.call("editor.settings", {}).then((res) => {
+        if (!res.ok) return;
+        maxRows = res.result.max_rows;
+        limit.replaceChildren(
+          ...res.result.choices.map((value) => {
+            const option = el("option", undefined, formatNumber(value));
+            option.value = String(value);
+            return option;
+          }),
+        );
+        limit.value = String(maxRows);
+      });
+      limit.addEventListener("change", () => {
+        maxRows = Number(limit.value);
+        void client.call("editor.set_settings", { max_rows: maxRows });
+      });
+      const startId = Number(select.value);
+      code = createSqlCode({
+        dialect: record(startId)?.engine ?? "postgresql",
+        placeholder: t("sqlEditor.placeholder"),
+        onRun: () => void screen.run(),
+        onChange: (text) => {
+          if (current !== null) scheduleSave(current, text);
+        },
+      });
+      select.addEventListener("change", () => {
+        void flush().then(() => {
+          output?.replaceChildren();
+          if (status) status.hidden = true;
+          return load(Number(select.value), noticeHost);
+        });
+      });
+      const field = el("label", "field", bindText(el("span", "field-label"), "sqlEditor.connection"), select);
+      layout.main.replaceChildren(
+        el(
+          "section",
+          "card diag-card sql-card",
+          header,
+          bindText(el("p", "muted"), "sqlEditor.intro"),
+          el("div", "diag-controls sql-controls", field, limitField, runButton),
+          noticeHost,
+          modeNote,
+          el("div", "sql-code-host", code.root),
+          status,
+          output,
+        ),
+      );
+      void load(startId, noticeHost);
+    },
+    async run() {
+      if (busy || !code || current === null || !output || !status || !runButton) return null;
+      const target = code.target();
+      const id = current;
+      const engine = record(id)?.engine ?? "postgresql";
+      if (!target) {
+        output.replaceChildren(bindText(el("p", "muted"), "sqlEditor.nothing"));
+        return null;
+      }
+      const statements = splitStatements(target.text, engine).map((s) => s.text);
+      if (!statements.length) {
+        output.replaceChildren(bindText(el("p", "muted"), "sqlEditor.nothing"));
+        return null;
+      }
+      busy = true;
+      runButton.disabled = true;
+      status.hidden = true;
+      const params = { id, statements, ...(maxRows ? { max_rows: maxRows } : {}) };
+      let res = await client.call("editor.run", params);
+      if (!res.ok && res.error.code === "confirmation_required") {
+        // modo seguro desligado: mostra os comandos que alteram o banco e pede confirmação
+        const ok = await confirmWrites(id, res.error.details as EditorConfirmation | undefined);
+        if (ok) res = await client.call("editor.run", { ...params, confirmed: true });
+        else {
+          busy = false;
+          runButton.disabled = false;
+          return null;
+        }
+      }
+      busy = false;
+      runButton.disabled = false;
+      if (!res.ok) {
+        showError(res.error);
+        return null;
+      }
+      output.replaceChildren(renderRun(res.result, editingContext));
+      return res.result;
+    },
+  };
+
+  async function confirmWrites(id: number, details: EditorConfirmation | undefined): Promise<boolean> {
+    const writes = details?.statements ?? [];
+    const content = el(
+      "div",
+      "sql-confirm-list",
+      ...writes.map((sql) => el("pre", "intervention-sql", techName(sql))),
+    );
+    const answer = await openDialog({
+      title: t("sqlEditor.confirmTitle"),
+      body: t("sqlEditor.confirmBody", { count: formatNumber(writes.length), name: record(id)?.name ?? "" }),
+      confirm: "sqlEditor.confirm",
+      cancel: "sqlEditor.cancel",
+      danger: true,
+      content,
+    });
+    return answer === true;
+  }
+
+  function showError(error: BridgeError): void {
+    if (!status || !output) return;
+    output.replaceChildren();
+    renderError(status, error);
+    const host = layout.main.querySelector<HTMLElement>(".sql-notice");
+    if (host && current !== null && (error.code === "not_connected" || error.code === "connection_lost")) notice(host, current);
+  }
+
+  return screen;
+}

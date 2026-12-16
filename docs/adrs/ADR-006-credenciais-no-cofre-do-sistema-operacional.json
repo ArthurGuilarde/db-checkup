@@ -1,0 +1,34 @@
+{
+  "id": "ADR-006",
+  "titulo": "Senhas das conexões ficam no cofre de credenciais do sistema operacional",
+  "status": "aceita",
+  "data": "2026-12-14",
+  "resumo": "Os dados das conexões ficam num arquivo local, e as senhas ficam só no cofre do sistema (Windows Credential Manager, via biblioteca keyring). Nada de senha em texto puro.",
+  "contexto": "O produto exige que as credenciais fiquem só no computador do usuário e guardadas de forma segura. O app é portátil, então não pode depender de instalador para configurar segurança.",
+  "decisao": [
+    "Host, porta, usuário, banco e opções de cada conexão ficam num arquivo local do usuário, sem a senha.",
+    "A senha fica no cofre do sistema operacional (Windows Credential Manager), acessado pela biblioteca keyring; no Linux, Secret Service.",
+    "Nenhuma senha é gravada em texto puro, em log ou em arquivo de exportação.",
+    "Se o cofre não estiver disponível, o app pede a senha a cada conexão em vez de gravá-la."
+  ],
+  "alternativas_consideradas": [
+    {
+      "opcao": "Arquivo criptografado com senha mestra",
+      "motivo_da_recusa": "Obriga o usuário a lembrar mais uma senha; o cofre do sistema já protege pela conta do Windows."
+    }
+  ],
+  "consequencias": {
+    "positivas": [
+      "Senha protegida pela conta do usuário no sistema, sem senha mestra."
+    ],
+    "negativas": [
+      "Ao levar o app portátil para outro computador, as senhas não vão junto."
+    ]
+  },
+  "adrs_relacionadas": [
+    {
+      "id": "ADR-005",
+      "relacao": "depende_de"
+    }
+  ]
+}

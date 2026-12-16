@@ -1,0 +1,81 @@
+{
+  "id": "mysql.clients.long_queries",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "clients",
+  "title": {
+    "pt": "Consulta rodando há muito tempo",
+    "en": "Query running for a long time"
+  },
+  "technical_term": "performance_schema.threads.PROCESSLIST_TIME",
+  "query": {
+    "sql": "SELECT t.processlist_id AS pid, COALESCE(CONVERT(t.processlist_user USING utf8mb4), '—') AS user_name, COALESCE(CONVERT(pa.attr_value USING utf8mb4), '—') AS app, COALESCE(CONVERT(t.processlist_host USING utf8mb4), '—') AS client_addr, COALESCE(CONVERT(t.processlist_db USING utf8mb4), '—') AS database_name, CONCAT(t.processlist_command, COALESCE(CONCAT(' · ', t.processlist_state), '')) AS state, LEFT(COALESCE(t.processlist_info, ''), 2000) AS query, COALESCE(t.processlist_time, 0) AS query_seconds, COALESCE(TIMESTAMPDIFF(SECOND, x.trx_started, NOW()), 0) AS xact_seconds FROM performance_schema.threads t LEFT JOIN information_schema.innodb_trx x ON x.trx_mysql_thread_id = t.processlist_id LEFT JOIN performance_schema.session_connect_attrs pa ON pa.processlist_id = t.processlist_id AND pa.attr_name = 'program_name' WHERE t.type = 'FOREGROUND' AND t.processlist_command IN ('Query', 'Execute') AND t.processlist_id <> CONNECTION_ID() ORDER BY query_seconds DESC, pid",
+    "columns": [
+      "pid",
+      "user_name",
+      "app",
+      "client_addr",
+      "database_name",
+      "state",
+      "query",
+      "query_seconds",
+      "xact_seconds"
+    ]
+  },
+  "finding": {
+    "object": "{pid} · {user_name}@{client_addr} · {app}",
+    "conditions": [
+      {
+        "column": "query_seconds",
+        "op": "gte",
+        "value": 60
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "query_seconds",
+          "op": "gte",
+          "value": 600
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {pid} ({user_name}, {app}, de {client_addr}, banco {database_name}) está rodando a mesma consulta há {query_seconds} s ({state}). Consultas longas ocupam CPU e disco e podem segurar bloqueios. Consulta: {query}",
+    "en": "Session {pid} ({user_name}, {app}, from {client_addr}, database {database_name}) has been running the same query for {query_seconds} s ({state}). Long queries use CPU and disk and can hold locks. Query: {query}"
+  },
+  "suggestion": {
+    "pt": "Veja se a consulta é esperada (um relatório, uma carga) ou se está presa. Rode EXPLAIN nela para achar leituras inteiras de tabela ou índices faltando. Para limitar o tempo de SELECTs, configure max_execution_time.",
+    "en": "Check whether the query is expected (a report, a load) or stuck. Run EXPLAIN on it to find full table reads or missing indexes. To cap SELECT time, set max_execution_time."
+  },
+  "suggested_sql": {
+    "sql": "SELECT * FROM performance_schema.threads WHERE processlist_id = {pid};",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-threads-table.html",
+      "title": "MySQL 8.4: The threads Table"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/information-schema-innodb-trx-table.html",
+      "title": "MySQL 8.4: The INFORMATION_SCHEMA INNODB_TRX Table"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_max_execution_time",
+      "title": "MySQL 8.4: max_execution_time"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/explain.html",
+      "title": "MySQL 8.4: EXPLAIN Statement"
+    }
+  ]
+}

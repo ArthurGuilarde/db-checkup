@@ -1,0 +1,100 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ConnectionRecord, ReportResult } from "../bridge/commands";
+import { setLanguage } from "../i18n";
+import { diagnosticsResult } from "../test/fixtures";
+import { fakeClient, type Handler } from "../test/helpers";
+import { createReportExport, printInFrame } from "./report-export";
+
+afterEach(() => {
+  setLanguage("pt");
+  document.body.replaceChildren();
+});
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const record: ConnectionRecord = diagnosticsResult().connection;
+const report: ReportResult = {
+  filename: "dbcheckup-overview-x.md",
+  markdown: "# Relatório\n",
+  html: "<!DOCTYPE html><p>oi</p>",
+  title: "Relatório",
+  partial: false,
+};
+
+function setup(handlers: Record<string, Handler> = {}, tab = "clients") {
+  const { client, calls } = fakeClient({
+    "report.build": () => ({ ok: true, result: report }),
+    "report.save": () => ({ ok: true, result: { path: "C:\\x\\r.md", cancelled: false } }),
+    ...handlers,
+  });
+  const print = vi.fn();
+  const askPassword = vi.fn(() => Promise.resolve("segredo"));
+  const exp = createReportExport(client, {
+    connectionId: () => 1,
+    connection: () => record,
+    tab: () => tab,
+    askPassword,
+    printHtml: print,
+  });
+  document.body.append(exp.root);
+  return { exp, calls, print, askPassword };
+}
+
+describe("exportar relatório da aba", () => {
+  it("gera o relatório da aba aberta e grava pelo Salvar como", async () => {
+    const { exp, calls } = setup();
+    (exp.root.querySelector('[data-action="report-markdown"]') as HTMLElement).click();
+    await tick();
+    expect(calls.find(([c]) => c === "report.build")?.[1]).toEqual({ id: 1, tab: "clients" });
+    expect(calls.find(([c]) => c === "report.save")?.[1]).toEqual({
+      filename: "dbcheckup-overview-x.md",
+      content: "# Relatório\n",
+    });
+    expect(document.body.textContent).toContain("C:\\x\\r.md");
+  });
+
+  it("cancelar o Salvar como não avisa que salvou", async () => {
+    const { exp } = setup({ "report.save": () => ({ ok: true, result: { path: null, cancelled: true } }) });
+    await exp.exportMarkdown();
+    expect(document.body.textContent).not.toContain("Relatório salvo");
+  });
+
+  it("PDF imprime o HTML do relatório", async () => {
+    const { exp, print } = setup();
+    (exp.root.querySelector('[data-action="report-pdf"]') as HTMLElement).click();
+    await tick();
+    expect(print).toHaveBeenCalledWith(report.html);
+  });
+
+  it("pede a senha quando a conexão não está ligada e tenta de novo com ela", async () => {
+    const build = vi
+      .fn<Handler>()
+      .mockReturnValueOnce({ ok: false, error: { code: "password_required", message: "senha" } })
+      .mockReturnValueOnce({ ok: true, result: report });
+    const { exp, calls, askPassword } = setup({ "report.build": build });
+    await exp.exportMarkdown();
+    expect(askPassword).toHaveBeenCalledOnce();
+    expect(calls.filter(([c]) => c === "report.build")[1]?.[1]).toEqual({ id: 1, tab: "clients", password: "segredo" });
+  });
+
+  it("avisa quando parte da aba ficou sem leitura", async () => {
+    const { exp } = setup({ "report.build": () => ({ ok: true, result: { ...report, partial: true } }) });
+    await exp.exportMarkdown();
+    expect(document.body.textContent).toContain("não pôde ser lida");
+  });
+
+  it("mostra o erro sem salvar nada", async () => {
+    const { exp, calls } = setup({
+      "report.build": () => ({ ok: false, error: { code: "connection_failed", message: "caiu" } }),
+    });
+    await exp.exportMarkdown();
+    expect(calls.find(([c]) => c === "report.save")).toBeUndefined();
+    expect(document.body.textContent).toContain("caiu");
+  });
+
+  it("printInFrame monta um iframe escondido com o HTML", () => {
+    printInFrame("<p>x</p>");
+    const frame = document.querySelector("iframe") as HTMLIFrameElement;
+    expect(frame.srcdoc).toBe("<p>x</p>");
+    expect(frame.getAttribute("aria-hidden")).toBe("true");
+  });
+});
