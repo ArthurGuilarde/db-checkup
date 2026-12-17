@@ -12,7 +12,7 @@
   },
   "technical_term": "information_schema.INNODB_TRX",
   "query": {
-    "sql": "SELECT t.processlist_id AS pid, COALESCE(CONVERT(t.processlist_user USING utf8mb4), '—') AS user_name, COALESCE(CONVERT(pa.attr_value USING utf8mb4), '—') AS app, COALESCE(CONVERT(t.processlist_host USING utf8mb4), '—') AS client_addr, COALESCE(CONVERT(t.processlist_db USING utf8mb4), '—') AS database_name, t.processlist_command AS state, LEFT(COALESCE((SELECT es.sql_text FROM performance_schema.events_statements_current es WHERE es.thread_id = t.thread_id ORDER BY es.event_id DESC LIMIT 1), ''), 2000) AS query, COALESCE(t.processlist_time, 0) AS idle_seconds, COALESCE(TIMESTAMPDIFF(SECOND, x.trx_started, NOW()), 0) AS xact_seconds FROM information_schema.innodb_trx x JOIN performance_schema.threads t ON t.processlist_id = x.trx_mysql_thread_id LEFT JOIN performance_schema.session_connect_attrs pa ON pa.processlist_id = t.processlist_id AND pa.attr_name = 'program_name' WHERE t.processlist_command = 'Sleep' AND t.processlist_id <> CONNECTION_ID() ORDER BY idle_seconds DESC, pid",
+    "sql": "SELECT t.processlist_id AS pid, COALESCE(CONVERT(t.processlist_user USING utf8mb4), '—') AS user_name, COALESCE(CONVERT(pa.attr_value USING utf8mb4), '—') AS app, COALESCE(CONVERT(t.processlist_host USING utf8mb4), '—') AS client_addr, COALESCE(CONVERT(t.processlist_db USING utf8mb4), '—') AS database_name, t.processlist_command AS state, LEFT(COALESCE((SELECT es.sql_text FROM performance_schema.events_statements_current es WHERE es.thread_id = t.thread_id ORDER BY es.event_id DESC LIMIT 1), ''), 2000) AS query, CASE WHEN t.processlist_command = 'Sleep' THEN COALESCE( LEAST(t.processlist_time, GREATEST(ROUND( (SELECT CAST(g.variable_value AS DECIMAL(20, 3)) FROM performance_schema.global_status g WHERE g.variable_name = 'Uptime') - (SELECT es.timer_end FROM performance_schema.events_statements_current es WHERE es.thread_id = t.thread_id ORDER BY es.event_id DESC LIMIT 1) / 1e12 ), 0)), t.processlist_time, 0) ELSE COALESCE(t.processlist_time, 0) END AS idle_seconds, COALESCE(TIMESTAMPDIFF(SECOND, x.trx_started, NOW()), 0) AS xact_seconds FROM information_schema.innodb_trx x JOIN performance_schema.threads t ON t.processlist_id = x.trx_mysql_thread_id LEFT JOIN performance_schema.session_connect_attrs pa ON pa.processlist_id = t.processlist_id AND pa.attr_name = 'program_name' WHERE t.processlist_command = 'Sleep' AND x.trx_state <> 'ROLLING BACK' AND t.processlist_id <> CONNECTION_ID() ORDER BY idle_seconds DESC, pid",
     "columns": [
       "pid",
       "user_name",
@@ -31,7 +31,7 @@
       {
         "column": "idle_seconds",
         "op": "gte",
-        "value": 30
+        "param": "idle_in_tx_seconds"
       }
     ]
   },
@@ -42,10 +42,44 @@
         {
           "column": "idle_seconds",
           "op": "gte",
-          "value": 300
+          "param": "idle_in_tx_critical_seconds"
         }
       ],
       "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "idle_in_tx_seconds",
+      "label": {
+        "pt": "Sessão parada com transação: avisar a partir de (s)",
+        "en": "Idle session with transaction: warn from (s)"
+      },
+      "explanation": {
+        "pt": "Sessão com transação aberta e sem rodar nada por mais tempo que isso vira achado.",
+        "en": "A session with an open transaction doing nothing for longer than this becomes a finding."
+      },
+      "group": "sessions",
+      "unit": "s",
+      "default": 30,
+      "min": 1,
+      "max": 86400
+    },
+    {
+      "id": "idle_in_tx_critical_seconds",
+      "label": {
+        "pt": "Sessão parada com transação: crítico a partir de (s)",
+        "en": "Idle session with transaction: critical from (s)"
+      },
+      "explanation": {
+        "pt": "A partir deste tempo a severidade sobe para crítica.",
+        "en": "From this time on the severity becomes critical."
+      },
+      "group": "sessions",
+      "unit": "s",
+      "default": 300,
+      "min": 1,
+      "max": 86400
     }
   ],
   "explanation": {

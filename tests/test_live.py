@@ -21,7 +21,7 @@ from dbcheckup.live.registry import LiveConnection
 from dbcheckup.paths import config_dir
 from dbcheckup.sampling import Sampler
 
-PG_ROW = (7, "app", "billing", "10.0.0.5", "shop", "active", "SELECT 1", 3, 3, None, 60, "")
+PG_ROW = (7, "app", "billing", "10.0.0.5", "shop", "active", "SELECT 1", 3, 3, None, 60, "", None)
 FORM = {
     "name": "PG",
     "engine": "postgresql",

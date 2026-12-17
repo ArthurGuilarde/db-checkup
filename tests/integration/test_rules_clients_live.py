@@ -59,7 +59,13 @@ def _rules(session: Session, *, zero: bool = False) -> list[dict[str, Any]]:
     for rule in rules:
         copied = copy.deepcopy(rule)
         for condition in copied["finding"].get("conditions", []):
-            condition["value"] = 0
+            if "param" in condition:
+                # o limite da regra passa a valer 0 (padrão do parâmetro)
+                for param in copied["params"]:
+                    if param["id"] == condition["param"]:
+                        param.update(default=0, min=0)
+            else:
+                condition["value"] = 0
         zeroed.append(copied)
     return zeroed
 
@@ -80,20 +86,25 @@ def _wait(check: Callable[[], Any], timeout: float = 8.0) -> Any:
 def test_rules_run_clean_without_scenarios(session: Session) -> None:
     result = run_rules(session, _rules(session), language="pt")
     assert result["errors"] == []
-    assert result["rules_run"] == 2
+    # PostgreSQL: consultas longas e sessão parada; MySQL ganha a de transação em rollback
+    assert result["rules_run"] == (3 if session.server_version.engine == "mysql" else 2)
 
 
 def test_idle_in_transaction_is_listed_and_found(session: Session, any_db: SampleDatabase) -> None:
     with scenarios.idle_in_transaction(any_db, 30):
 
-        def listed() -> list[ClientSession]:
-            return [
+        def listed() -> list[ClientSession] | None:
+            # o MySQL guarda a lista de transações em cache por ~100 ms (INNODB_TRX): a primeira
+            # leitura pode ver a sessão ainda sem a transação. Espera-se a transação aparecer.
+            found = [
                 s for s in read_clients(session)["sessions"] if _app(s) == "dbcheckup-scenario-idle"
             ]
+            return [s for s in found if s["state"] == "idle_in_transaction"] or None
 
         sessions = _wait(listed)
         time.sleep(1.1)
         result = run_rules(session, _rules(session, zero=True), language="pt")
+    assert sessions is not None
     assert len(sessions) == 1
     assert sessions[0]["state"] == "idle_in_transaction"
     assert sessions[0]["xact_seconds"] is not None
@@ -144,3 +155,24 @@ def test_own_session_is_not_listed(session: Session) -> None:
         else "SELECT CONNECTION_ID()"
     )[0][0]
     assert all(s["pid"] != int(own) for s in read_clients(session)["sessions"])
+
+
+def test_mysql_idle_time_counts_from_the_end_of_the_last_query(mysql_db: SampleDatabase) -> None:
+    """Depois de uma consulta longa, a sessão parada conta desde o FIM dela.
+
+    A consulta dura 4 s e a sessão fica 2 s parada: a duração parada fica perto de 2 s, nunca
+    perto dos 6 s desde o início da consulta.
+    """
+    reader = _session(mysql_db)
+    other = scenarios.open_session(mysql_db, "idle")
+    try:
+        other.execute("SELECT SLEEP(4)")
+        time.sleep(2.2)
+        mine = [s for s in read_clients(reader)["sessions"] if _app(s) == "dbcheckup-scenario-idle"]
+    finally:
+        other.close()
+        reader.close()
+    assert len(mine) == 1
+    assert mine[0]["state"] == "idle"
+    assert mine[0]["state_seconds"] is not None
+    assert 1 <= mine[0]["state_seconds"] <= 4

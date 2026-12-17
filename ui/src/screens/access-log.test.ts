@@ -1,3 +1,4 @@
+import type { InspectionItem } from "../components/inspection";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccessLog, AccessLogResult } from "../bridge/commands";
 import { setLanguage } from "../i18n";
@@ -54,6 +55,7 @@ function result(log: AccessLog, change: Partial<AccessLogResult> = {}): AccessLo
     errors: [],
     rules_run: 1,
     duration_ms: 5,
+    cancelled: false,
     ...change,
   };
 }
@@ -124,6 +126,26 @@ describe("logs de acesso", () => {
     expect(second.view.root.querySelector('[data-reason="permission_denied"] .tech')?.textContent).toBe("mysql.general_log");
   });
 
+  it("diz qual formato leu e por quê, e a mensagem de formato não lido não confunde", async () => {
+    const csv = accessLog({ format: "csvlog", destinations: ["csvlog"], source: "log/postgresql.csv" });
+    const first = setup({ "logs.access": () => ({ ok: true, result: result(csv) }) });
+    await first.view.refresh();
+    expect(first.view.root.querySelector<HTMLElement>(".access-format")?.dataset.format).toBe("csvlog");
+    expect(first.view.root.querySelector(".access-format")?.textContent).toBe("Formato lido: csvlog.");
+    const many = accessLog({ format: "jsonlog", destinations: ["stderr", "csvlog", "jsonlog"] });
+    const second = setup({ "logs.access": () => ({ ok: true, result: result(many) }) });
+    await second.view.refresh();
+    expect(second.view.root.querySelector(".access-format")?.textContent).toContain("o preferido entre os que o servidor grava (stderr, csvlog, jsonlog)");
+    const syslog = accessLog({ readable: false, reason: "unsupported_format", format: null, destinations: ["syslog"], source: null, entries: [] });
+    const third = setup({ "logs.access": () => ({ ok: true, result: result(syslog) }) });
+    await third.view.refresh();
+    const text = third.view.root.querySelector('[data-reason="unsupported_format"]')?.textContent ?? "";
+    expect(text).toContain("grava o log em syslog");
+    expect(text).toContain("só lê stderr, csvlog e jsonlog");
+    expect(text).not.toContain("ainda não lê");
+    expect(third.view.root.querySelector(".access-format")).toBeNull();
+  });
+
   it("troca de idioma sem ler de novo e só mostra textos do idioma", async () => {
     const { view, calls } = setup({ "logs.access": () => ({ ok: true, result: result(accessLog()) }) });
     await view.refresh();
@@ -188,5 +210,20 @@ describe("ligar o log de acesso", () => {
     const on = setup({ "logs.access": () => ({ ok: true, result: result(accessLog()) }) });
     await on.view.refresh();
     expect(on.view.root.querySelector('[data-action="enable-access-log"]')).toBeNull();
+  });
+});
+
+describe("clicar na linha abre a Inspeção", () => {
+  it("o acesso selecionado mostra todos os campos", async () => {
+    const { client } = fakeClient({ "logs.access": () => ({ ok: true, result: result(accessLog()) }) });
+    const inspect = vi.fn<(build: (() => InspectionItem) | null) => void>();
+    const view = createAccessLogView(client, { connectionId: () => 1, connection: () => record, askPassword: vi.fn(), inspect });
+    document.body.append(view.root);
+    await view.refresh();
+    view.root.querySelector<HTMLElement>(".access-table tbody tr td")?.click();
+    const item = inspect.mock.calls.at(-1)?.[0]?.();
+    expect(item?.kind).toBe("log");
+    expect(item?.fields.map((f) => f.label)).toEqual(["Usuário", "Origem", "Banco", "Programa", "Sessão"]);
+    document.body.replaceChildren();
   });
 });

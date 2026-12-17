@@ -107,7 +107,7 @@ describe("startApp", () => {
     expect(layout.sidebar.textContent).toContain("Conexões");
 
     root.querySelector<HTMLElement>('[data-language="en"]')?.click();
-    expect(layout.sidebar.textContent).toContain("Connections");
+    expect(layout.sidebar.textContent).toContain("Create connection");
     expect(layout.sidebar.textContent).not.toContain("Conexões");
     expect(document.documentElement.lang).toBe("en");
     await Promise.resolve();
@@ -166,8 +166,8 @@ describe("startApp", () => {
     const layout = await startApp(root, client);
     root.querySelector<HTMLElement>('.conn-item[data-id="7"]')?.click();
     root.querySelector<HTMLElement>('[data-action="open"]')?.click();
-    await vi.waitFor(() => expect(layout.main.querySelector('select[name="connection"]')).not.toBeNull());
-    expect(layout.main.querySelector<HTMLSelectElement>('select[name="connection"]')?.value).toBe("7");
+    await vi.waitFor(() => expect(layout.main.querySelector("[data-connection]")).not.toBeNull());
+    expect(layout.main.querySelector<HTMLElement>("[data-connection]")?.dataset.connection).toBe("7");
     expect(layout.sidebar.querySelector('[data-nav="diagnostics"]')?.getAttribute("aria-current")).toBe("page");
     expect(layout.sidebar.querySelector('[data-nav="connections"]')?.hasAttribute("aria-current")).toBe(false);
     expect(root.querySelector('.conn-item[data-id="7"] .conn-live')).not.toBeNull();

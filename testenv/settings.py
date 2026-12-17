@@ -58,3 +58,8 @@ def mysql() -> SampleDatabase:
         "dbcheckup",
         "shop",
     )
+
+
+def mysql80() -> SampleDatabase:
+    """MySQL 8.0 do perfil `extra` do compose (porta 53307)."""
+    return SampleDatabase("mysql", _host(), 53307, "dbcheckup", "dbcheckup", "shop")

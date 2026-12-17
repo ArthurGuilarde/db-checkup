@@ -65,4 +65,46 @@ describe("componente de achado", () => {
     expectOnlyLanguageTexts(node);
     node.remove();
   });
+
+  it("termo técnico com mais de 60 caracteres leva dica com o texto inteiro e botão de copiar", async () => {
+    const longTerm = "sys.schema_tables_with_full_table_scans.and_some_more_text_to_make_it_really_long";
+    expect(longTerm.length).toBeGreaterThan(60);
+    const copy = vi.fn(() => Promise.resolve(true));
+    const node = createFinding(finding({ technical_term: longTerm }), { copy });
+    const term = node.querySelector<HTMLElement>(".finding-term code.tech");
+    expect(term?.title).toBe(longTerm);
+    const button = node.querySelector<HTMLButtonElement>('[data-action="copy-term"]');
+    expect(button).not.toBeNull();
+    button?.click();
+    await Promise.resolve();
+    expect(copy).toHaveBeenCalledWith(longTerm);
+  });
+
+  it("termo curto não ganha dica nem botão extra", () => {
+    const node = createFinding(finding());
+    expect(node.querySelector('[data-action="copy-term"]')).toBeNull();
+    expect(node.querySelector<HTMLElement>(".finding-term code.tech")?.title).toBe("");
+  });
+});
+
+describe("consulta resumida no cartão", () => {
+  it("o cartão mostra só a primeira linha da consulta e a completa fica na dica", () => {
+    const long = "UPDATE pedidos SET status = 'ok'\nWHERE lote = 7 AND criado_em < now()";
+    const card = createFinding(
+      finding({
+        values: { holder_query: long, pid: "7" },
+        templates: {
+          pt: { title: "t", explanation: "e", suggestion: "Última consulta: {holder_query} (sessão {pid})" },
+          en: { title: "t", explanation: "e", suggestion: "Last query: {holder_query} (session {pid})" },
+        },
+      }),
+      { expanded: true },
+    );
+    document.body.append(card);
+    const query = [...card.querySelectorAll<HTMLElement>(".tech")].find((n) => n.textContent?.startsWith("UPDATE"));
+    expect(query?.textContent).toBe("UPDATE pedidos SET status = 'ok'");
+    expect(query?.title).toBe(long);
+    expect([...card.querySelectorAll(".tech")].some((n) => n.textContent === "7")).toBe(true);
+    card.remove();
+  });
 });

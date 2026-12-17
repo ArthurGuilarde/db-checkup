@@ -29,12 +29,12 @@
       {
         "column": "free_bytes",
         "op": "gte",
-        "value": 104857600
+        "param": "fragmentation_min_mb"
       },
       {
         "column": "free_pct",
         "op": "gte",
-        "value": 20
+        "param": "fragmentation_min_pct"
       }
     ]
   },
@@ -45,19 +45,70 @@
         {
           "column": "free_pct",
           "op": "gte",
-          "value": 50
+          "param": "fragmentation_critical_pct"
         }
       ],
       "severity": "warning"
     }
   ],
+  "params": [
+    {
+      "id": "fragmentation_min_mb",
+      "label": {
+        "pt": "Fragmentação: espaço livre mínimo (MB)",
+        "en": "Fragmentation: minimum free space (MB)"
+      },
+      "explanation": {
+        "pt": "MySQL: só aponta fragmentação quando o espaço livre preso na tabela passa disso.",
+        "en": "MySQL: only flags fragmentation when the free space stuck in the table exceeds this."
+      },
+      "group": "maintenance",
+      "unit": "MB",
+      "default": 100,
+      "min": 0,
+      "max": 10000000,
+      "factor": 1048576
+    },
+    {
+      "id": "fragmentation_min_pct",
+      "label": {
+        "pt": "Fragmentação: % livre mínimo",
+        "en": "Fragmentation: minimum % free"
+      },
+      "explanation": {
+        "pt": "MySQL: só aponta fragmentação quando a parte livre da tabela passa desta porcentagem.",
+        "en": "MySQL: only flags fragmentation when the free share of the table exceeds this percentage."
+      },
+      "group": "maintenance",
+      "unit": "%",
+      "default": 20,
+      "min": 1,
+      "max": 100
+    },
+    {
+      "id": "fragmentation_critical_pct",
+      "label": {
+        "pt": "Fragmentação: aviso forte a partir de (% livre)",
+        "en": "Fragmentation: strong warning from (% free)"
+      },
+      "explanation": {
+        "pt": "A partir desta porcentagem livre a severidade sobe para aviso.",
+        "en": "From this free percentage on the severity becomes a warning."
+      },
+      "group": "maintenance",
+      "unit": "%",
+      "default": 50,
+      "min": 1,
+      "max": 100
+    }
+  ],
   "explanation": {
-    "pt": "A tabela {table_name} ({storage_engine}) ocupa {used_size} com dados e índices, mas tem mais {free_size} livres ({free_pct}% do arquivo), sobra de muitos DELETE e UPDATE. Esse espaço fica preso na tabela e não volta para o disco.",
-    "en": "Table {table_name} ({storage_engine}) uses {used_size} for data and indexes but has another {free_size} free ({free_pct}% of the file), left over by many DELETE and UPDATE. That space stays stuck in the table and does not go back to the disk."
+    "pt": "A tabela {table_name} ({storage_engine}) ocupa {used_size} com dados e índices, mas tem mais {free_size} livres ({free_pct}% do arquivo), sobra de muitos DELETE e UPDATE. Esse espaço fica preso na tabela e não volta para o disco. É o que o PostgreSQL resolve com VACUUM; no MySQL a saída é o OPTIMIZE TABLE.",
+    "en": "Table {table_name} ({storage_engine}) uses {used_size} for data and indexes but has another {free_size} free ({free_pct}% of the file), left over by many DELETE and UPDATE. That space stays stuck in the table and does not go back to the disk. PostgreSQL solves this with VACUUM; in MySQL the way out is OPTIMIZE TABLE."
   },
   "suggestion": {
-    "pt": "Se o espaço faz falta, reconstrua a tabela com OPTIMIZE TABLE fora do horário de pico (no InnoDB ela é recriada, o que pode demorar em tabela grande). Os números de information_schema.TABLES podem ter até 24 h de atraso (information_schema_stats_expiry); ANALYZE TABLE atualiza.",
-    "en": "If you need the space, rebuild the table with OPTIMIZE TABLE off-peak (InnoDB recreates it, which can take long on a large table). information_schema.TABLES numbers can lag up to 24 h (information_schema_stats_expiry); ANALYZE TABLE refreshes them."
+    "pt": "Só vale a pena se o espaço faz falta. ATENÇÃO: OPTIMIZE TABLE recria a tabela inteira numa cópia (no InnoDB, ALTER TABLE ... FORCE): em tabela grande pode demorar muito, pesar no disco e no servidor, precisa de espaço livre para a cópia e bloqueia escritas por um instante no começo e no fim. Rode numa janela de manutenção. Os números de information_schema.TABLES podem ter até 24 h de atraso (information_schema_stats_expiry); ANALYZE TABLE atualiza.",
+    "en": "Only worth it if you need the space. WARNING: OPTIMIZE TABLE rebuilds the whole table into a copy (on InnoDB, ALTER TABLE ... FORCE): on a large table it can take very long, load the disk and the server, needs free space for the copy and blocks writes for a moment at the start and at the end. Run it in a maintenance window. information_schema.TABLES numbers can lag up to 24 h (information_schema_stats_expiry); ANALYZE TABLE refreshes them."
   },
   "suggested_sql": {
     "sql": "OPTIMIZE TABLE {table_schema:ident}.{table_name:ident};",

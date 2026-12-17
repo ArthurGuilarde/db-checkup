@@ -1,7 +1,10 @@
 {
   "id": "postgresql.tables.no_primary_key",
   "engine": "postgresql",
-  "versions": { "min": "17", "max": "17" },
+  "versions": {
+    "min": "17",
+    "max": "17"
+  },
   "area": "tables",
   "title": {
     "pt": "Tabela sem chave primária",
@@ -10,7 +13,11 @@
   "technical_term": "PRIMARY KEY",
   "query": {
     "sql": "SELECT n.nspname AS table_schema, c.relname AS table_name, greatest(c.reltuples, 0)::bigint AS estimated_rows FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'p') ORDER BY n.nspname, c.relname",
-    "columns": ["table_schema", "table_name", "estimated_rows"]
+    "columns": [
+      "table_schema",
+      "table_name",
+      "estimated_rows"
+    ]
   },
   "finding": {
     "object": "{table_schema}.{table_name}"
@@ -18,8 +25,32 @@
   "severity": "warning",
   "severity_rules": [
     {
-      "conditions": [{ "column": "estimated_rows", "op": "gte", "value": 1000000 }],
+      "conditions": [
+        {
+          "column": "estimated_rows",
+          "op": "gte",
+          "param": "large_table_rows"
+        }
+      ],
       "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "large_table_rows",
+      "label": {
+        "pt": "Tabela grande (linhas estimadas)",
+        "en": "Large table (estimated rows)"
+      },
+      "explanation": {
+        "pt": "Uma tabela com mais linhas que isso é tratada como grande: achados sobem de severidade.",
+        "en": "A table with more rows than this is treated as large: findings get a higher severity."
+      },
+      "group": "tables",
+      "unit": "linhas",
+      "default": 1000000,
+      "min": 1,
+      "max": 1000000000000
     }
   ],
   "explanation": {

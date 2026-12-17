@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from dbcheckup.bridge.errors import BridgeError, ErrorCode
+from dbcheckup.diagnostics import progress
 
 Handler = Callable[..., Any]
 H = TypeVar("H", bound=Handler)
@@ -45,6 +46,9 @@ class CommandRegistry:
                 ErrorCode.UNKNOWN_COMMAND, f"Comando desconhecido: {name}", {"command": name}
             )
         params = dict(params or {})
+        # progresso de diagnóstico: a interface manda `run_id` em qualquer comando
+        # (os comandos progress.* têm `run_id` como parâmetro próprio e o recebem normalmente)
+        run_id = None if "run_id" in command.signature.parameters else params.pop("run_id", None)
         try:
             command.signature.bind(**params)
         except TypeError as exc:
@@ -53,4 +57,7 @@ class CommandRegistry:
                 f"Parâmetros inválidos para {name}: {exc}",
                 {"command": name},
             ) from exc
+        if isinstance(run_id, str) and run_id:
+            with progress.track(run_id):
+                return command.handler(**params)
         return command.handler(**params)

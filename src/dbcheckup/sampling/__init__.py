@@ -1,4 +1,4 @@
-"""Histórico de clientes por amostragem (pendência 5).
+"""Histórico de clientes por amostragem.
 
 Enquanto uma conexão está ligada no app, uma thread lê os clientes conectados
 (`dbcheckup.clients.read_clients`) a cada intervalo e grava no banco local. As amostras
@@ -23,14 +23,19 @@ from dbcheckup.sampling.sampler import (
 )
 from dbcheckup.sampling.store import (
     DEFAULT_INTERVAL_SECONDS,
+    DEFAULT_MAX_ROWS,
     DEFAULT_RETENTION_DAYS,
     INTERVAL_RANGE,
+    MAX_ROWS_RANGE,
     RETENTION_RANGE,
     ClientHistory,
     ClientKey,
     HistoryBucket,
+    HistoryStats,
+    MaintenanceResult,
     SampleStore,
     SamplingSettings,
+    SessionSample,
     client_host,
     get_settings,
     set_settings,
@@ -38,17 +43,22 @@ from dbcheckup.sampling.store import (
 
 __all__ = [
     "DEFAULT_INTERVAL_SECONDS",
+    "DEFAULT_MAX_ROWS",
     "DEFAULT_RETENTION_DAYS",
     "INTERVAL_RANGE",
+    "MAX_ROWS_RANGE",
     "RETENTION_RANGE",
     "ClientHistory",
     "ClientKey",
     "HistoryBucket",
+    "HistoryStats",
+    "MaintenanceResult",
     "SampleStore",
     "Sampler",
     "SamplerManager",
     "SamplerStatus",
     "SamplingSettings",
+    "SessionSample",
     "client_host",
     "get_settings",
     "sampler_manager",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 from typing import Any
 
@@ -11,6 +12,8 @@ from dbcheckup.accesslog import (
     MAX_ENTRIES,
     NotReadOnlyError,
     parse_mysql_connect,
+    parse_postgres_csvlog,
+    parse_postgres_jsonlog,
     parse_postgres_log,
     pg_log_time,
     read_access_log,
@@ -208,7 +211,8 @@ def test_postgres_reads_only_the_end_of_big_files() -> None:
     [
         ({"log_connections": "off"}, "logging_off", False),
         ({"logging_collector": "off"}, "no_log_file", True),
-        ({"log_destination": "csvlog"}, "unsupported_format", True),
+        ({"log_destination": "syslog"}, "unsupported_format", True),
+        ({"log_destination": "syslog,eventlog"}, "unsupported_format", True),
     ],
 )
 def test_postgres_explains_why_accesses_are_not_shown(
@@ -345,3 +349,160 @@ def test_bridge_explains_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     res = api.call("logs.access", {"id": cid})
     assert res["error"]["code"] == "timeout"
     assert session.closed
+
+
+# --- csvlog e jsonlog ---------------------------------------------------------------------
+
+CSV_LOG = "\n".join(
+    [
+        '2026-12-15 11:42:00.001 UTC,,,91,"172.18.0.1:50412",abc.1,1,"",'
+        "2026-12-15 11:42:00 UTC,,0,LOG,00000,"
+        '"connection received: host=172.18.0.1 port=50412",,,,,,,,,"","not initialized",,0',
+        '2026-12-15 11:42:00.010 UTC,"app","shop",91,"172.18.0.1:50412",abc.1,2,"authentication",'
+        "2026-12-15 11:42:00 UTC,5/1,0,LOG,00000,"
+        '"connection authorized: user=app database=shop application_name=billing app",,,,,,,,,'
+        '"","client backend",,0',
+        '2026-12-15 11:42:05.020 UTC,"intruso","shop",92,"10.0.0.9:50500",abc.2,1,'
+        '"authentication",2026-12-15 11:42:05 UTC,6/1,0,FATAL,28P01,'
+        '"password authentication failed for user ""intruso""",'
+        '"Connection matched file ""x"" line 1",,,,,,,"","client backend",,0',
+        '2026-12-15 11:42:30.000 UTC,"app","shop",91,"172.18.0.1:50412",abc.1,3,"SELECT",'
+        "2026-12-15 11:42:00 UTC,5/2,0,LOG,00000,"
+        '"statement: SELECT 1,\nSELECT 2 -- user=fake database=x",,,,,,,,,"","client backend",,0',
+        '2026-12-15 11:43:00.000 UTC,"app","shop",91,"172.18.0.1:50412",abc.1,4,"idle",'
+        "2026-12-15 11:42:00 UTC,,0,LOG,00000,"
+        '"disconnection: session time: 0:01:00.000 user=app database=shop host=172.18.0.1 '
+        'port=50412",,,,,,,,,"","client backend",,0',
+        "",
+    ]
+)
+
+
+def _json_line(pid: int, severity: str, message: str, **extra: Any) -> str:
+    record = {
+        "timestamp": "2026-12-15 11:42:00.010 UTC",
+        "pid": pid,
+        "error_severity": severity,
+        "message": message,
+        **extra,
+    }
+    return json.dumps(record)
+
+
+JSON_LOG = "\n".join(
+    [
+        _json_line(91, "LOG", "connection received: host=172.18.0.1 port=50412"),
+        _json_line(
+            91,
+            "LOG",
+            "connection authorized: user=app database=shop application_name=billing app",
+            user="app",
+            dbname="shop",
+        ),
+        _json_line(
+            92,
+            "FATAL",
+            'password authentication failed for user "intruso"',
+            timestamp="2026-12-15 11:42:05.020 UTC",
+        ),
+        "{linha cortada",
+        _json_line(
+            91,
+            "LOG",
+            "disconnection: session time: 0:01:00.000 user=app database=shop host=172.18.0.1 "
+            "port=50412",
+            timestamp="2026-12-15 11:43:00.000 UTC",
+        ),
+        "",
+    ]
+)
+
+
+def test_parse_csvlog_handles_quotes_commas_and_newlines() -> None:
+    entries = parse_postgres_csvlog(CSV_LOG)
+    assert [(e["event"], e["user"]) for e in entries] == [
+        ("disconnect", "app"),
+        ("auth_failed", "intruso"),
+        ("connect", "app"),
+    ]
+    connect = entries[2]
+    assert connect["application"] == "billing app"
+    assert connect["at"] == "2026-12-15T11:42:00.010+00:00"
+    # o texto de uma consulta com "user=fake" na mensagem não vira acesso
+    assert len(entries) == 3
+
+
+def test_parse_jsonlog_reads_one_record_per_line() -> None:
+    entries = parse_postgres_jsonlog(JSON_LOG)
+    assert [(e["event"], e["user"], e["pid"]) for e in entries] == [
+        ("disconnect", "app", "91"),
+        ("auth_failed", "intruso", "92"),
+        ("connect", "app", "91"),
+    ]
+    assert entries[2]["client"] == "172.18.0.1"
+    assert entries[2]["application"] == "billing app"
+
+
+def test_csvlog_and_jsonlog_give_the_same_fields_as_stderr() -> None:
+    stderr = parse_postgres_log(PG_LOG)
+    keys = {"event", "user", "database", "application"}
+    for parsed in (parse_postgres_csvlog(CSV_LOG), parse_postgres_jsonlog(JSON_LOG)):
+        assert {tuple(e[k] for k in sorted(keys)) for e in parsed} >= {  # type: ignore[literal-required]
+            tuple(e[k] for k in sorted(keys))  # type: ignore[literal-required]
+            for e in stderr
+            if e["event"] == "connect"
+        }
+
+
+def test_csvlog_cut_in_the_middle_does_not_break() -> None:
+    assert parse_postgres_csvlog('2026-12-15 11:42:00.001 UTC,"app","sh') == []
+    assert parse_postgres_csvlog('lixo,sem,formato\n\n"aberta') == []
+
+
+def test_postgres_prefers_jsonlog_then_csvlog_then_stderr() -> None:
+    session = pg_session(
+        pg_settings=pg_settings(log_destination="stderr, csvlog,jsonlog"),
+        pg_read_file=[(JSON_LOG,)],
+        pg_stat_file=[(len(JSON_LOG),)],
+    )
+    log = read_access_log(session)
+    assert (log["format"], log["destinations"]) == ("jsonlog", ["stderr", "csvlog", "jsonlog"])
+    assert next(p for sql, p in session.calls if "pg_current_logfile" in sql) == ("jsonlog",)
+    assert len(log["entries"]) == 3
+
+
+def test_postgres_reads_csvlog_alone() -> None:
+    log = read_access_log(
+        pg_session(
+            pg_settings=pg_settings(log_destination="csvlog"),
+            pg_read_file=[(CSV_LOG,)],
+            pg_stat_file=[(len(CSV_LOG),)],
+        )
+    )
+    assert (log["readable"], log["format"], log["reason"]) == (True, "csvlog", None)
+    assert len(log["entries"]) == 3
+
+
+def test_postgres_falls_back_when_the_preferred_file_does_not_exist_yet() -> None:
+    class Fallback(ScriptedSession):
+        def fetch_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+            if "pg_current_logfile" in sql and params == ("jsonlog",):
+                self.calls.append((sql, params))
+                return [(None,)]
+            return super().fetch_all(sql, params)
+
+    session = Fallback(
+        {
+            "pg_settings": pg_settings(log_destination="jsonlog,stderr"),
+            "pg_current_logfile": [("log/postgresql.log",)],
+            "pg_stat_file": [(len(PG_LOG),)],
+            "pg_read_file": [(PG_LOG,)],
+        }
+    )
+    log = read_access_log(session)
+    assert (log["format"], len(log["entries"])) == ("stderr", 3)
+
+
+def test_mysql_has_no_postgres_format() -> None:
+    log = read_access_log(my_session((1, "TABLE", "", None)))
+    assert (log["format"], log["destinations"]) == (None, [])

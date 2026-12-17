@@ -111,11 +111,49 @@ def _rule_errors(index: int, rule: dict[str, Any], targets: set[tuple[str, str]]
             ("suggested_sql", m.group(1))
             for m in PLACEHOLDER_RE.finditer(rule["suggested_sql"]["sql"])
         ]
+    errors += _param_errors(where, rule, conditions)
     errors += [
         f"{where}: {place} usa a coluna {column}, que não está em query.columns"
         for place, column in used
         if column not in columns
     ]
+    return errors
+
+
+def _param_errors(where: str, rule: dict[str, Any], conditions: list[dict[str, Any]]) -> list[str]:
+    errors: list[str] = []
+    declared: dict[str, dict[str, Any]] = {}
+    for param in rule.get("params", []):
+        pid = param["id"]
+        if pid in declared:
+            errors.append(f"{where}: limite {pid} declarado mais de uma vez")
+        declared[pid] = param
+        low, high = param.get("min", 0), param.get("max", 1e12)
+        if low > high or not low <= param["default"] <= high:
+            errors.append(f"{where}: o padrão do limite {pid} fica fora de min e max")
+    used = {c["param"] for c in conditions if "param" in c}
+    errors += [
+        f"{where}: a condição usa o limite {pid}, que a regra não declara em params"
+        for pid in sorted(used - declared.keys())
+    ]
+    errors += [
+        f"{where}: o limite {pid} é declarado em params mas nenhuma condição o usa"
+        for pid in sorted(declared.keys() - used)
+    ]
+    return errors
+
+
+def _shared_param_errors(rules: list[dict[str, Any]]) -> list[str]:
+    """O mesmo id de limite em regras diferentes precisa ter a mesma declaração."""
+    first: dict[str, tuple[str, dict[str, Any]]] = {}
+    errors: list[str] = []
+    for rule in rules:
+        for param in rule.get("params", []):
+            seen = first.setdefault(param["id"], (rule["id"], param))
+            if seen[1] != param:
+                errors.append(
+                    f"limite {param['id']}: declarado diferente em {seen[0]} e em {rule['id']}"
+                )
     return errors
 
 
@@ -131,6 +169,7 @@ def validate_package(doc: Any) -> dict[str, Any]:
             errors.append(f"rules/{index}: id repetido ({rule['id']})")
         seen.add(rule["id"])
         errors += _rule_errors(index, rule, targets)
+    errors += _shared_param_errors(doc["rules"])
     if errors:
         raise InvalidPackageError(errors)
     package: dict[str, Any] = doc

@@ -31,7 +31,7 @@
       {
         "column": "query_seconds",
         "op": "gte",
-        "value": 60
+        "param": "long_query_seconds"
       }
     ]
   },
@@ -42,10 +42,44 @@
         {
           "column": "query_seconds",
           "op": "gte",
-          "value": 600
+          "param": "long_query_critical_seconds"
         }
       ],
       "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "long_query_seconds",
+      "label": {
+        "pt": "Consulta longa: avisar a partir de (s)",
+        "en": "Long query: warn from (s)"
+      },
+      "explanation": {
+        "pt": "Consulta rodando há mais tempo que isso vira achado.",
+        "en": "A query running for longer than this becomes a finding."
+      },
+      "group": "sessions",
+      "unit": "s",
+      "default": 60,
+      "min": 1,
+      "max": 86400
+    },
+    {
+      "id": "long_query_critical_seconds",
+      "label": {
+        "pt": "Consulta longa: crítico a partir de (s)",
+        "en": "Long query: critical from (s)"
+      },
+      "explanation": {
+        "pt": "A partir deste tempo a severidade sobe para crítica.",
+        "en": "From this time on the severity becomes critical."
+      },
+      "group": "sessions",
+      "unit": "s",
+      "default": 600,
+      "min": 1,
+      "max": 86400
     }
   ],
   "explanation": {

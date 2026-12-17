@@ -34,10 +34,28 @@
         {
           "column": "estimated_rows",
           "op": "gte",
-          "value": 10000
+          "param": "fk_rows_warning"
         }
       ],
       "severity": "warning"
+    }
+  ],
+  "params": [
+    {
+      "id": "fk_rows_warning",
+      "label": {
+        "pt": "Chave estrangeira sem índice: avisar a partir de (linhas)",
+        "en": "Foreign key without index: warn from (rows)"
+      },
+      "explanation": {
+        "pt": "Com mais linhas que isso, a falta de índice na chave estrangeira vira aviso.",
+        "en": "With more rows than this, a missing foreign key index becomes a warning."
+      },
+      "group": "indexes",
+      "unit": "linhas",
+      "default": 10000,
+      "min": 1,
+      "max": 1000000000000
     }
   ],
   "explanation": {

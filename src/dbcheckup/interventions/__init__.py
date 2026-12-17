@@ -25,6 +25,8 @@ from __future__ import annotations
 
 # intervenções do MVP: registradas ao importar o pacote
 from dbcheckup.interventions import builtin as _builtin  # noqa: F401
+from dbcheckup.interventions import server_limits as _server_limits  # noqa: F401
+from dbcheckup.interventions import user_limits as _user_limits  # noqa: F401
 from dbcheckup.interventions.catalog import (
     Intervention,
     InterventionError,

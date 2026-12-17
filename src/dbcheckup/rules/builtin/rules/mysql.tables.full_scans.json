@@ -29,12 +29,12 @@
       {
         "column": "table_bytes",
         "op": "gte",
-        "value": 104857600
+        "param": "large_table_mb"
       },
       {
         "column": "rows_full_scanned",
         "op": "gte",
-        "value": 1000000
+        "param": "full_scan_rows"
       }
     ]
   },
@@ -45,10 +45,62 @@
         {
           "column": "table_bytes",
           "op": "gte",
-          "value": 10737418240
+          "param": "huge_table_gb"
         }
       ],
       "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "large_table_mb",
+      "label": {
+        "pt": "Tabela grande em disco (MB)",
+        "en": "Large table on disk (MB)"
+      },
+      "explanation": {
+        "pt": "Uma tabela maior que isso entra nos achados de varredura completa.",
+        "en": "A table larger than this is considered in full scan findings."
+      },
+      "group": "tables",
+      "unit": "MB",
+      "default": 100,
+      "min": 0,
+      "max": 100000000,
+      "factor": 1048576
+    },
+    {
+      "id": "full_scan_rows",
+      "label": {
+        "pt": "Varredura completa: linhas lidas (mínimo)",
+        "en": "Full scan: rows read (minimum)"
+      },
+      "explanation": {
+        "pt": "Só aponta tabelas com mais linhas lidas sem índice que isso.",
+        "en": "Only flags tables with more rows read without an index than this."
+      },
+      "group": "tables",
+      "unit": "linhas",
+      "default": 1000000,
+      "min": 1,
+      "max": 10000000000000
+    },
+    {
+      "id": "huge_table_gb",
+      "label": {
+        "pt": "Tabela enorme em disco (GB)",
+        "en": "Huge table on disk (GB)"
+      },
+      "explanation": {
+        "pt": "Uma tabela maior que isso sobe a severidade para crítica.",
+        "en": "A table larger than this raises the severity to critical."
+      },
+      "group": "tables",
+      "unit": "GB",
+      "default": 10,
+      "min": 0,
+      "max": 100000,
+      "factor": 1073741824
     }
   ],
   "explanation": {

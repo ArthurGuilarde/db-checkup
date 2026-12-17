@@ -120,6 +120,8 @@ export interface ReportResult {
   title: string;
   /** Parte da aba ficou sem leitura (ex.: sem permissão) e o relatório diz o quê. */
   partial: boolean;
+  /** Cancelado durante a leitura: nada foi montado nem deve ser gravado. */
+  cancelled: boolean;
 }
 
 export type Severity = "info" | "warning" | "critical";
@@ -152,6 +154,8 @@ export interface Finding {
   suggested_sql: string | null;
   suggested_sql_kind: "read" | "intervention" | null;
   docs: { url: string; title: string }[];
+  /** Limites ajustáveis que a regra usou (id do limite, valor na unidade do usuário). */
+  limits?: Record<string, number>;
 }
 
 /** Regra que falhou: as outras seguem. `code` é um ErrorKind da conexão ou rule_*. */
@@ -161,6 +165,37 @@ export interface RuleError {
   code: string;
   message: string;
   detail: string;
+}
+
+export interface ProgressInfo {
+  run_id: string;
+  total: number;
+  done: number;
+  percent: number;
+  rule_id: string | null;
+  title: Record<string, string> | null;
+  technical_term: string | null;
+  elapsed_ms: number;
+  finished: boolean;
+  cancelled: boolean;
+  /** Etapa de um comando com várias (exportar relatório: read, format). */
+  stage?: string | null;
+  /** Comando SQL em execução (intervenções e Executar) e sua posição na lista. */
+  command?: string | null;
+  command_index?: number;
+  command_total?: number;
+  /** Andamento real informado pelo banco; null quando ele não informa. */
+  db?: DbProgress | null;
+}
+
+export interface DbProgress {
+  source: string;
+  phase: string | null;
+  done: number | null;
+  total: number | null;
+  percent: number | null;
+  /** Motivo de não haver andamento (ex.: stages_off no MySQL). */
+  unavailable?: string | null;
 }
 
 export interface DiagnosticsResult {
@@ -173,6 +208,8 @@ export interface DiagnosticsResult {
   errors: RuleError[];
   rules_run: number;
   duration_ms: number;
+  /** O usuário cancelou no meio: só as regras já rodadas entram. */
+  cancelled: boolean;
 }
 
 /** Tabela do inventário. Uso em linhas lidas desde `stats_since`. */
@@ -187,7 +224,24 @@ export interface TableInfo {
   index_rows: number;
   has_primary_key: boolean;
   index_count: number;
+  /** MySQL: espaço livre preso (DATA_FREE) e idade das estatísticas; null onde não existe. */
+  free_bytes: number | null;
+  free_pct: number | null;
+  stats_updated_at: string | null;
+  stats_age_days: number | null;
+  /** Uso recente: último acesso, dias e contagens; null quando o servidor não informa. */
+  last_used_at: string | null;
+  last_used_days: number | null;
+  inserts: number | null;
+  updates: number | null;
+  deletes: number | null;
+  usage_status: UsageStatus;
+  /** Dias de observação por trás de "sem uso" (MySQL); null quando não se aplica. */
+  usage_window_days: number | null;
 }
+
+/** Estado de uso: ativa, parada, inativa, sem dados suficientes ou desconhecido. */
+export type UsageStatus = "active" | "idle" | "inactive" | "insufficient" | "unknown";
 
 /** Índice do inventário. `bytes` é null no MySQL sem permissão em mysql.innodb_index_stats. */
 export interface IndexInfo {
@@ -203,6 +257,10 @@ export interface IndexInfo {
   backs_constraint: boolean;
   /** Comando que recria o índice, mostrado antes de apagar. */
   definition: string;
+  last_used_at: string | null;
+  last_used_days: number | null;
+  usage_status: UsageStatus;
+  usage_window_days: number | null;
 }
 
 export interface Inventory {
@@ -211,6 +269,16 @@ export interface Inventory {
   tables: TableInfo[];
   indexes: IndexInfo[];
   index_sizes_available: boolean;
+  /** false no MySQL sem permissão em mysql.innodb_table_stats. */
+  table_stats_available: boolean;
+  /** Dias desde o início das estatísticas de uso; null se desconhecido. */
+  stats_since_days: number | null;
+  /** O servidor informa a data do último uso (PostgreSQL 16+). */
+  usage_supported: boolean;
+  /** MySQL: "building" com poucas leituras guardadas; "unavailable" sem permissão. */
+  usage_note: "building" | "unavailable" | null;
+  /** Dias entre a leitura guardada mais antiga e hoje. */
+  usage_history_days: number | null;
   truncated: boolean;
 }
 
@@ -222,10 +290,13 @@ export interface TablesIndexesResult {
   /** Momento da leitura (ISO 8601, UTC). */
   read_at: string;
   inventory: Inventory;
+  /** Limites efetivos da conexão (id do limite, valor na unidade do usuário) para os selos. */
+  limits: Record<string, number>;
   findings: Finding[];
   errors: RuleError[];
   rules_run: number;
   duration_ms: number;
+  cancelled: boolean;
 }
 
 /** Esquema do banco para o diagrama ER. */
@@ -289,7 +360,7 @@ export interface SchemaResult {
 }
 
 /** Estado da sessão, igual nos dois bancos (o texto do banco vem em `state_raw`). */
-export type ClientState = "active" | "idle" | "idle_in_transaction" | "other";
+export type ClientState = "active" | "idle" | "idle_in_transaction" | "rolling_back" | "other";
 
 export interface ClientSession {
   pid: number;
@@ -308,6 +379,11 @@ export interface ClientSession {
   xact_seconds: number | null;
   connected_seconds: number | null;
   wait: string;
+  /** MySQL: linhas alteradas e travadas pela transação aberta; em rollback, o tamanho do que se desfaz. */
+  trx_rows_modified: number | null;
+  trx_rows_locked: number | null;
+  /** Tabelas travadas pela transação aberta; no PostgreSQL é aproximado e não há linhas. */
+  trx_tables_locked: number | null;
   /** Sessão aberta por este app (diagnóstico, amostragem, editor): sem ações. */
   own: boolean;
 }
@@ -332,6 +408,7 @@ export interface ClientsResult {
   errors: RuleError[];
   rules_run: number;
   duration_ms: number;
+  cancelled: boolean;
 }
 
 /** Amostragem de clientes de uma conexão ligada. */
@@ -346,11 +423,56 @@ export interface SamplerStatus {
   last_error: string | null;
 }
 
+export type LimitSource = "connection" | "global" | "default";
+
+export interface LimitItem {
+  id: string;
+  group: string;
+  label: { pt: string; en: string };
+  explanation: { pt: string; en: string };
+  unit: string;
+  default: number;
+  min: number;
+  max: number;
+  /** "app" (inventário e selos) ou "rule" (declarado por uma regra do pacote). */
+  source_kind: "app" | "rule";
+  global_value: number | null;
+  override_value: number | null;
+  /** Valor efetivo, já resolvido: conexão, global ou padrão. */
+  value: number;
+  source: LimitSource;
+}
+
+export interface LimitsResult {
+  connection_id: number | null;
+  limits: LimitItem[];
+}
+
 export interface SamplingSettings {
   interval_seconds: number;
   retention_days: number;
+  max_rows: number;
   interval_range: [number, number];
   retention_range: [number, number];
+  max_rows_range: [number, number];
+}
+
+/** Tamanho do histórico de clientes guardado no banco local. */
+export interface HistoryStats {
+  rows: number;
+  estimated_bytes: number;
+  db_bytes: number;
+  reclaimable_bytes: number;
+  max_rows: number;
+  connections: {
+    connection_id: number;
+    rows: number;
+    estimated_bytes: number;
+    oldest: string | null;
+    newest: string | null;
+  }[];
+  /** Nome de cada conexão com histórico, por id (vazio se a conexão foi apagada). */
+  names: Record<string, string>;
 }
 
 /** Um ponto da linha do tempo de um cliente (várias amostras juntas quando a janela é longa). */
@@ -363,12 +485,47 @@ export interface HistoryBucket {
   idle: number;
   idle_in_transaction: number;
   other: number;
+  /** Sessões desfazendo uma transação (rollback) no ponto. */
+  rolling_back: number;
+  /** Duração do maior rollback visto no ponto, medida pelas leituras (mínimo); null sem rollback. */
+  rollback_seconds: number | null;
+  /** O que a transação aberta mais mexeu no ponto e a sessão de onde vem; PostgreSQL só tem tabelas. */
+  max_rows_modified: number | null;
+  max_rows_locked: number | null;
+  max_tables_locked: number | null;
+  locked_pid: number | null;
   /** Pior estado visto no ponto. */
   state: ClientState;
   max_seconds: number | null;
   max_xact_seconds: number | null;
   query: string;
   pids: number[];
+  /** Sessão (pid) de onde vêm o pior estado e a consulta mostrados no ponto. */
+  worst_pid: number | null;
+  query_pid: number | null;
+  /** Estado da sessão da consulta; parada = a consulta já terminou. */
+  query_state: string;
+}
+
+/** Uma leitura de uma sessão: a visão aberta (não agrupada) do histórico. */
+export interface SessionSample {
+  sampled_at: string;
+  pid: number;
+  state: string;
+  seconds: number | null;
+  xact_seconds: number | null;
+  query: string;
+  rows_modified: number | null;
+  rows_locked: number | null;
+  tables_locked: number | null;
+}
+
+export interface SessionHistory {
+  connection_id: number;
+  since: string;
+  until: string;
+  rows: SessionSample[];
+  truncated: boolean;
 }
 
 export interface ClientHistory {
@@ -409,6 +566,9 @@ export interface AccessLog {
   reason: AccessLogReason | null;
   settings: Record<string, string>;
   source: string | null;
+  /** PostgreSQL: formato lido e destinos de `log_destination`; no MySQL, null e vazio. */
+  format?: "stderr" | "csvlog" | "jsonlog" | null;
+  destinations?: string[];
   entries: AccessEntry[];
   truncated: boolean;
 }
@@ -424,6 +584,249 @@ export interface AccessLogResult {
   errors: RuleError[];
   rules_run: number;
   duration_ms: number;
+  cancelled: boolean;
+}
+
+/** Um limite do servidor antes e depois de uma intervenção. */
+export interface SettingChange {
+  name: string;
+  unit: string;
+  before: string | null;
+  after: string | null;
+  pending_restart: boolean;
+  /** `user`: limite de um usuário; texto vazio = ele não tem o seu e segue o do servidor. */
+  scope: "server" | "user";
+}
+
+/** Limites e conexões do servidor. */
+export type ServerLimitGroup = "idle" | "execution" | "lock" | "network" | "connections";
+
+export interface ServerLimit {
+  name: string;
+  group: ServerLimitGroup;
+  unit: "ms" | "s" | "count";
+  value: number | null;
+  raw: string;
+  unlimited: boolean;
+  risk: "idle_unlimited" | "idle_in_transaction_unlimited" | "long_idle" | null;
+  needs_restart: boolean;
+  pending_restart: boolean;
+  source: string;
+  default: string;
+  /** O valor lido é o da sessão do app, não o do servidor. */
+  session_override: boolean;
+  when: { pt: string; en: string };
+}
+
+export interface ConnectionUsage {
+  max: number | null;
+  current: number | null;
+  percent: number | null;
+  warn_percent: number;
+  near_limit: boolean;
+  reserved: number | null;
+  per_user_max: number | null;
+  peak: number | null;
+  peak_at: string | null;
+  peak_source: "server" | "history" | "none";
+  peak_since: string | null;
+  peak_note: string | null;
+}
+
+export interface ServerOverride {
+  scope: "role" | "database" | "role_database" | "account";
+  role: string;
+  database: string;
+  name: string;
+  value: string;
+}
+
+export interface ServerInfo {
+  engine: Engine;
+  limits: ServerLimit[];
+  connections: ConnectionUsage;
+  overrides: ServerOverride[];
+  overrides_readable: boolean;
+  started_at: string | null;
+}
+
+export interface ServerResult {
+  connection: ConnectionRecord;
+  version: ServerVersion;
+  rules: RulesSelection;
+  language: string;
+  read_at: string;
+  server: ServerInfo;
+  limits: Record<string, number>;
+}
+
+export type UserState = "active" | "idle" | "inactive" | "unknown";
+
+export interface UserActivity {
+  user: string;
+  hosts: string[];
+  account_hosts: string[];
+  state: UserState;
+  registered: boolean | null;
+  connected_now: number;
+  interactions: number | null;
+  connections: number | null;
+  last_active_at: string | null;
+  last_active_source: "connected" | "snapshots" | "history" | "counters" | null;
+  never_seen: boolean;
+  databases: number | null;
+}
+
+export interface UsersInfo {
+  engine: Engine;
+  source: "performance_schema" | "pg_stat_statements" | "history";
+  counted_since: string | null;
+  limit_days: number;
+  users: UserActivity[];
+  warnings: string[];
+  snapshots: number;
+  observed_since: string | null;
+  counts: Record<UserState, number>;
+  howto: string | null;
+}
+
+export interface UsersResult {
+  connection: ConnectionRecord;
+  version: ServerVersion;
+  rules: RulesSelection;
+  language: string;
+  read_at: string;
+  users: UsersInfo;
+  limits: Record<string, number>;
+}
+
+export interface ObjectUse {
+  kind: "database" | "schema" | "table";
+  schema: string;
+  name: string;
+  count: number;
+  source: "exact" | "approximate";
+  since: string | null;
+  until: string | null;
+}
+
+export interface ObjectsResult {
+  engine: Engine;
+  available: boolean;
+  reason: string | null;
+  howto: string | null;
+  sources: string[];
+  users: { user: string; objects: ObjectUse[] }[];
+  shared: ObjectUse[];
+  sampled: boolean;
+}
+
+export type QuerySort = "total_time" | "mean_time" | "calls" | "rows_read";
+
+export interface HeavyQuery {
+  rank: number;
+  key: string;
+  schema: string;
+  user: string | null;
+  sql: string;
+  sample_sql: string | null;
+  calls: number;
+  total_ms: number;
+  mean_ms: number;
+  max_ms: number;
+  rows: number;
+  rows_read: number;
+  no_index_calls: number | null;
+  tables: { schema: string; name: string }[];
+  truncated: boolean;
+  first_seen: string | null;
+  last_seen: string | null;
+}
+
+export interface HeavyQueriesResult {
+  engine: Engine;
+  available: boolean;
+  reason: string | null;
+  howto: string | null;
+  intervention: string | null;
+  since: string | null;
+  until: string;
+  sort: QuerySort;
+  limit: number;
+  table: string | null;
+  include_system: boolean;
+  accumulated: boolean;
+  rows_read_kind: "rows_examined" | "blocks";
+  candidates: number;
+  matched: number;
+  hidden: number;
+  queries: HeavyQuery[];
+}
+
+export interface SnapshotInfo {
+  id: number;
+  taken_at: string;
+  stats_since: string | null;
+  items: number;
+}
+
+export interface CompareResult {
+  engine: Engine;
+  available: boolean;
+  reason: string | null;
+  period_from: string;
+  period_to: string;
+  to_now: boolean;
+  incomplete: boolean;
+  sort: QuerySort;
+  limit: number;
+  table: string | null;
+  matched: number;
+  queries: HeavyQuery[];
+}
+
+export interface UserLimit {
+  name: string;
+  unit: string;
+  user_value: string | null;
+  server_value: string | null;
+}
+
+export interface UserLimitsInfo {
+  engine: Engine;
+  user: string;
+  host: string;
+  readable: boolean;
+  found: boolean;
+  limits: UserLimit[];
+}
+
+export type AbortReason = "net_write" | "net_read" | "read_timeout" | "idle_timeout" | "other" | "";
+
+export interface ErrorLogEntry {
+  at: string;
+  thread_id: number | null;
+  level: string;
+  code: string;
+  subsystem: string;
+  message: string;
+  kind: "aborted_connection" | "other" | "connect" | "disconnect" | "auth_failed";
+  user: string;
+  host: string;
+  database: string;
+  reason: AbortReason;
+  reason_text: string;
+}
+
+export interface ErrorLogResult {
+  engine: Engine;
+  available: boolean;
+  reason: string | null;
+  source: string | null;
+  entries: ErrorLogEntry[];
+  aborted: number;
+  by_user: { user: string; aborted: number; reasons: Record<string, number> }[];
+  truncated: boolean;
 }
 
 export const HISTORY_HOURS = [1, 6, 24, 168] as const;
@@ -457,7 +860,7 @@ export interface InterventionInfo {
   description: Record<"pt" | "en", string>;
   effect: Record<"pt" | "en", string>;
   sql_template: string;
-  params: { name: string; kind: "int" | "ident" | "text" }[];
+  params: { name: string; kind: "int" | "ident" | "text"; minimum?: number; maximum?: number }[];
   docs: { url: string; title: string }[];
   /** Parâmetro com o id de uma sessão do servidor: o app recusa as próprias. */
   session_param: string | null;
@@ -517,9 +920,25 @@ export interface InterventionLogEntry {
   connection_id: number | null;
   connection_name: string;
   intervention_id: string;
+  /** Tipo da ação no histórico. */
+  kind: ActionKind;
   sql: string;
   status: "ok" | "error";
   result: string;
+  duration_ms: number | null;
+}
+
+export type ActionKind = "intervention" | "finding" | "grid_edit" | "editor_write" | "safe_mode" | "setting";
+
+/** Histórico de ações: as últimas ações do usuário e as preferências dele. */
+export interface ActionsList {
+  entries: InterventionLogEntry[];
+  limit: number;
+  keep_days: number;
+  limit_range: [number, number];
+  keep_days_range: [number, number];
+  kinds: ActionKind[];
+  total: number;
 }
 
 export interface InterventionStep {
@@ -529,12 +948,29 @@ export interface InterventionStep {
   duration_ms: number;
 }
 
+/** O que ANALYZE, VACUUM ou OPTIMIZE mudaram na tabela, antes e depois. */
+export interface MaintenanceReport {
+  kind: "analyze" | "vacuum" | "optimize";
+  engine: string;
+  schema: string;
+  table: string;
+  /** false quando o estado da tabela não pôde ser lido antes ou depois. */
+  available: boolean;
+  changes: { field: string; before: string | number | null; after: string | number | null; changed: boolean }[];
+  /** Quantos campos mudaram; 0 = nada mudou de forma visível. */
+  changed: number;
+}
+
 export interface InterventionRun {
   status: "ok";
   result: string;
   entry: InterventionLogEntry;
   steps: InterventionStep[];
   duration_ms: number;
+  /** Só nas manutenções de tabela (ANALYZE, VACUUM, OPTIMIZE). */
+  maintenance?: MaintenanceReport | null;
+  /** O limite do servidor que a intervenção mudou, antes e depois. */
+  change?: SettingChange | null;
 }
 
 /** Detalhes do erro de `interventions.run` quando o banco recusou um comando. */
@@ -649,11 +1085,11 @@ export interface Commands {
     result: { version: ServerVersion; rules: RulesSelection };
   };
   "diagnostics.run": {
-    params: { id: number; area?: DiagnosticArea | null; password?: string | null };
+    params: { id: number; area?: DiagnosticArea | null; password?: string | null; run_id?: string };
     result: DiagnosticsResult;
   };
   "inventory.tables_indexes": {
-    params: { id: number; password?: string | null };
+    params: { id: number; password?: string | null; run_id?: string };
     result: TablesIndexesResult;
   };
   /** Estrutura do banco para o diagrama ER. */
@@ -674,8 +1110,37 @@ export interface Commands {
     params: { id: number; user: string; application: string; client: string; hours?: HistoryHours };
     result: ClientHistory;
   };
+  /** Uma linha por sessão e leitura de um cliente; `pid` filtra uma sessão e `start`/`end` um ponto. */
+  "clients.history_sessions": {
+    params: { id: number; user: string; application: string; client: string; hours?: HistoryHours; pid?: number; start?: string; end?: string };
+    result: SessionHistory;
+  };
   /** Log de acesso do servidor e achados da área logs. */
   "logs.access": { params: { id: number; password?: string | null }; result: AccessLogResult };
+  /** Limites de tempo e de conexões do servidor, uso agora e pico. */
+  "server.info": { params: { id: number; password?: string | null }; result: ServerResult };
+  /** Contas com estado de atividade e interações. */
+  "users.list": { params: { id: number; password?: string | null }; result: UsersResult };
+  /** Conexões que o servidor derrubou, por usuário ou número da sessão. */
+  "users.error_log": { params: { id: number; user?: string; thread_id?: number; password?: string | null }; result: ErrorLogResult };
+  /** Limites próprios de um usuário (MySQL: da conta user@host) ao lado dos do servidor. */
+  "users.limits": { params: { id: number; user: string; host?: string; password?: string | null }; result: UserLimitsInfo };
+  /** Bancos, schemas e tabelas por usuário, com origem (exato ou aproximado) e período. */
+  "users.objects": { params: { id: number; password?: string | null }; result: ObjectsResult };
+  /** As top N consultas mais pesadas, gerais ou de uma tabela; acumulado desde o reset das estatísticas. */
+  "queries.top": {
+    params: { id: number; sort?: QuerySort; limit?: number; table?: string | null; include_system?: boolean; password?: string | null };
+    result: HeavyQueriesResult;
+  };
+  /** Guarda no SQLite local uma leitura do ranking (só texto normalizado e contagens). */
+  "queries.snapshot": { params: { id: number; password?: string | null }; result: SnapshotInfo };
+  "queries.snapshots": { params: { id: number }; result: SnapshotInfo[] };
+  "queries.snapshot_delete": { params: { id: number; snapshot_id: number }; result: boolean };
+  /** O que mais pesou entre um snapshot e outro (ou agora, sem `to_id`). Erros: snapshot_not_found, queries_unavailable. */
+  "queries.compare": {
+    params: { id: number; from_id: number; to_id?: number | null; sort?: QuerySort; limit?: number; table?: string | null; password?: string | null };
+    result: CompareResult;
+  };
   "interventions.list": { params: { engine?: Engine }; result: InterventionInfo[] };
   /** Comando exato e se está bloqueada. Erros: intervention_not_found, invalid_params, intervention_wrong_engine. */
   "interventions.preview": {
@@ -690,6 +1155,7 @@ export interface Commands {
       params?: InterventionParams;
       confirmed: boolean;
       password?: string | null;
+      run_id?: string;
     };
     result: InterventionRun;
   };
@@ -703,8 +1169,15 @@ export interface Commands {
       rule_id?: string;
       confirmed: boolean;
       password?: string | null;
+      run_id?: string;
     };
     result: FindingRun;
+  };
+  "actions.list": { params: { connection_id?: number | null; kind?: ActionKind | null }; result: ActionsList };
+  "actions.set_settings": { params: { limit?: number; keep_days?: number }; result: ActionsList };
+  "actions.export": {
+    params: { connection_id?: number | null; kind?: ActionKind | null };
+    result: { filename: string; markdown: string };
   };
   "interventions.log": { params: { id?: number; limit?: number }; result: InterventionLogEntry[] };
   "connections.close": {
@@ -725,15 +1198,35 @@ export interface Commands {
   "editor.get_text": { params: { id: number }; result: { id: number; text: string } };
   "editor.save_text": { params: { id: number; text: string }; result: { id: number; text: string } };
   "sampling.status": { params: { id: number }; result: SamplerStatus };
+  /** Andamento de um diagnóstico iniciado com `run_id`; null se a execução já foi esquecida. */
+  "progress.get": { params: { run_id: string }; result: ProgressInfo | null };
+  /** Pede para parar antes da próxima regra; false se já terminou. */
+  "progress.cancel": { params: { run_id: string }; result: boolean };
+  /** Limites ajustáveis com o valor efetivo (global ou da conexão). Erro: connection_not_found. */
+  "limits.list": { params: { connection_id?: number | null }; result: LimitsResult };
+  /** `value: null` volta ao padrão (ou ao valor global, se for de uma conexão). Erro: invalid_params. */
+  "limits.set": {
+    params: { id: string; value: number | null; connection_id?: number | null };
+    result: LimitsResult;
+  };
   "sampling.settings": { params: Record<string, never>; result: SamplingSettings };
   "sampling.set_settings": {
-    params: { interval_seconds?: number; retention_days?: number };
+    params: { interval_seconds?: number; retention_days?: number; max_rows?: number };
     result: SamplingSettings;
+  };
+  "history.stats": { params: Record<string, never>; result: HistoryStats };
+  "history.clear": {
+    params: { connection_id?: number | null };
+    result: { deleted: number; stats: HistoryStats };
+  };
+  "history.compact": {
+    params: Record<string, never>;
+    result: { expired: number; compacted: number; trimmed: number; vacuumed: boolean; stats: HistoryStats };
   };
   "rules.compare": { params: Record<string, never>; result: RulesCompare };
   /** Relatório da aba do Diagnóstico. Erros: password_required, connection_lost. */
   "report.build": {
-    params: { id: number; tab: string; password?: string | null };
+    params: { id: number; tab: string; password?: string | null; run_id?: string };
     result: ReportResult;
   };
   /** Abre o "Salvar como" do sistema e grava. `cancelled` se o usuário desistiu. */

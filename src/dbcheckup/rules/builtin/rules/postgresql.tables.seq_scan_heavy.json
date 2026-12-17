@@ -31,12 +31,12 @@
       {
         "column": "table_bytes",
         "op": "gte",
-        "value": 104857600
+        "param": "large_table_mb"
       },
       {
         "column": "avg_rows_per_seq_scan",
         "op": "gte",
-        "value": 10000
+        "param": "seq_scan_avg_rows"
       },
       {
         "column": "mostly_seq",
@@ -52,10 +52,62 @@
         {
           "column": "table_bytes",
           "op": "gte",
-          "value": 10737418240
+          "param": "huge_table_gb"
         }
       ],
       "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "large_table_mb",
+      "label": {
+        "pt": "Tabela grande em disco (MB)",
+        "en": "Large table on disk (MB)"
+      },
+      "explanation": {
+        "pt": "Uma tabela maior que isso entra nos achados de varredura completa.",
+        "en": "A table larger than this is considered in full scan findings."
+      },
+      "group": "tables",
+      "unit": "MB",
+      "default": 100,
+      "min": 0,
+      "max": 100000000,
+      "factor": 1048576
+    },
+    {
+      "id": "seq_scan_avg_rows",
+      "label": {
+        "pt": "Varredura sequencial: linhas por varredura (mínimo)",
+        "en": "Sequential scan: rows per scan (minimum)"
+      },
+      "explanation": {
+        "pt": "Só aponta tabelas em que cada varredura sequencial lê mais linhas que isso.",
+        "en": "Only flags tables where each sequential scan reads more rows than this."
+      },
+      "group": "tables",
+      "unit": "linhas",
+      "default": 10000,
+      "min": 1,
+      "max": 1000000000000
+    },
+    {
+      "id": "huge_table_gb",
+      "label": {
+        "pt": "Tabela enorme em disco (GB)",
+        "en": "Huge table on disk (GB)"
+      },
+      "explanation": {
+        "pt": "Uma tabela maior que isso sobe a severidade para crítica.",
+        "en": "A table larger than this raises the severity to critical."
+      },
+      "group": "tables",
+      "unit": "GB",
+      "default": 10,
+      "min": 0,
+      "max": 100000,
+      "factor": 1073741824
     }
   ],
   "explanation": {

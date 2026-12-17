@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Any, TypedDict
 
 from dbcheckup.dbaccess import CommandSession, DbAccessError, ErrorKind
+from dbcheckup.diagnostics import progress
 
 DEFAULT_MAX_ROWS = 500
 MAX_ROWS_LIMIT = 10_000
@@ -109,8 +110,11 @@ def run_statements(
     started = time.monotonic()
     results: list[StatementResult] = []
     stopped = False
+    tracked = progress.current()
     for index, sql in enumerate(statements):
         t0 = time.monotonic()
+        if tracked is not None:
+            tracked.begin_command(sql, index + 1, len(statements))
         refused = refuse(sql) if refuse else None
         if refused is not None:
             results.append(_failed(sql, refused, 0))

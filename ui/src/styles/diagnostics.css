@@ -11,12 +11,15 @@
 /* Abas da tela de diagnóstico */
 .diag-tabs {
   display: flex;
+  flex-wrap: wrap;
+  container-type: inline-size;
   gap: 4px;
   margin-top: 18px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
 .diag-tab {
+  white-space: nowrap;
   padding: 8px 14px;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -175,7 +178,7 @@
 /* Termo técnico ao lado da explicação simples */
 .finding-summary {
   display: grid;
-  grid-template-columns: minmax(140px, 220px) 1fr;
+  grid-template-columns: minmax(140px, 220px) minmax(0, 1fr);
   gap: 16px;
   padding: 0 14px 12px;
 }
@@ -185,6 +188,21 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+}
+
+/* termo técnico longo quebra a linha dentro da própria coluna */
+.finding-term .tech,
+.finding-title .tech,
+.finding-toggle .tech {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.finding-term-copy {
+  align-self: flex-start;
+  width: auto;
+  padding: 2px 6px;
 }
 
 .finding-explanation p,
@@ -386,7 +404,8 @@
 
 .ti-table-wrap {
   margin-top: 12px;
-  max-height: 460px;
+  /* a grade usa a altura que sobra na janela, em vez de uma altura fixa */
+  max-height: max(280px, calc(100vh - 330px));
   overflow: auto;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
@@ -616,6 +635,17 @@ th[aria-sort] .ti-sort {
   background: var(--warning);
 }
 
+.client-state-rolling_back .client-state-label::before {
+  background: var(--danger);
+  border-radius: 2px;
+}
+
+.client-state-rollback {
+  display: block;
+  color: var(--text-muted);
+  font-size: 0.85em;
+}
+
 .client-state-raw {
   color: var(--text-muted);
   font-size: 0.85em;
@@ -630,7 +660,7 @@ th[aria-sort] .ti-sort {
   overflow: hidden;
   white-space: normal;
   overflow-wrap: anywhere;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
 }
 
@@ -652,8 +682,58 @@ th[aria-sort] .ti-sort {
   margin-top: 10px;
 }
 
+/* Grade de sessões compacta: linhas baixas, a consulta em uma linha com o resumo */
 .client-table td {
-  vertical-align: top;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  vertical-align: middle;
+}
+
+.client-table .client-state {
+  flex-direction: row;
+  gap: 6px;
+}
+
+.client-query-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.client-query-tag {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-size: 0.78em;
+  white-space: nowrap;
+}
+
+.client-history-mode,
+.client-history-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.client-history-mode .btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.client-point-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+
+.client-tick-link {
+  cursor: pointer;
 }
 
 /* Histórico de clientes por amostragem */
@@ -750,6 +830,11 @@ th[aria-sort] .ti-sort {
 
 .client-tick.client-state-other {
   background: var(--info);
+}
+
+/* rollback: cor própria, fora da escala ativa/parada/outro */
+.client-tick.client-state-rolling_back {
+  background: var(--danger);
 }
 
 .client-timeline-axis {
@@ -880,4 +965,464 @@ th[aria-sort] .ti-sort {
   gap: 8px;
   margin-left: auto;
   align-self: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.report-progress {
+  flex-basis: 100%;
+}
+
+.report-progress[hidden] {
+  display: none;
+}
+
+/* Selos de manutenção do inventário MySQL */
+.ti-flag-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ti-flag {
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--warning, #d9a441);
+  color: var(--warning, #d9a441);
+  white-space: nowrap;
+}
+
+/* Selo de uso recente: ativa em verde, parada em âmbar, inativa em vermelho */
+.ti-usage[data-usage="active"] {
+  border-color: var(--success, #3fb27f);
+  color: var(--success, #3fb27f);
+}
+
+.ti-usage[data-usage="inactive"] {
+  border-color: var(--danger, #e5534b);
+  color: var(--danger, #e5534b);
+}
+
+.ti-usage[data-usage="insufficient"],
+.ti-usage[data-usage="unknown"] {
+  border-color: var(--border, #888);
+  color: var(--muted, #888);
+}
+
+/* Aviso de custo do OPTIMIZE no diálogo de confirmação */
+.intervention-warning {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--warning, #d9a441);
+  background: rgba(217, 164, 65, 0.08);
+}
+
+.intervention-warning p {
+  margin: 2px 0;
+}
+
+.intervention-warning-big {
+  border-left-color: var(--danger, #e5534b);
+  background: rgba(229, 83, 75, 0.12);
+  font-weight: 600;
+}
+
+/* Andamento do diagnóstico */
+.progress-panel {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border, #444);
+  border-radius: 8px;
+  background: var(--surface, transparent);
+}
+
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.progress-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.progress-percent {
+  font-variant-numeric: tabular-nums;
+}
+
+.progress-bar {
+  height: 8px;
+  border-radius: 4px;
+  background: rgba(128, 128, 128, 0.25);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  width: 0;
+  background: var(--accent, #3a7bd5);
+  transition: width 0.25s ease;
+}
+
+.progress-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(128, 128, 128, 0.35);
+  border-top-color: var(--accent, #3a7bd5);
+  border-radius: 50%;
+  animation: progress-spin 0.8s linear infinite;
+}
+
+@keyframes progress-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-spinner {
+    animation-duration: 3s;
+  }
+}
+
+.finding-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.finding-group-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 2px;
+  border-bottom: 1px solid var(--border, #ddd);
+}
+
+.finding-group-count {
+  color: var(--text-muted, #666);
+  font-size: 0.9em;
+}
+
+.finding-more {
+  align-self: flex-start;
+}
+
+.execution-panel .execution-command {
+  max-height: 160px;
+  overflow: auto;
+}
+
+.execution-panel .progress-bar {
+  margin: 8px 0;
+}
+
+/* Subtítulo de cada aba e links cruzados achados × inventário */
+.diag-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.06);
+  color: var(--text-secondary);
+}
+
+.finding-cross {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  width: auto;
+}
+
+.finding-flash {
+  animation: finding-flash 2.4s ease-out;
+}
+
+@keyframes finding-flash {
+  0%,
+  60% {
+    box-shadow: 0 0 0 3px var(--accent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+/* Transações segurando locks */
+.lock-holders {
+  margin-top: 18px;
+}
+
+.lock-holders h3 {
+  margin: 0 0 4px;
+}
+
+.holder-table td {
+  vertical-align: middle;
+}
+
+.holder-query {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.holder-actions {
+  white-space: nowrap;
+}
+
+.holder-critical td:first-child {
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+
+.holder-warning td:first-child {
+  box-shadow: inset 3px 0 0 var(--warning);
+}
+
+.holder-state-rolling {
+  color: var(--warning);
+}
+
+/* Antes e depois das manutenções */
+.maintenance-report {
+  margin: 12px 0;
+}
+
+.maintenance-does {
+  margin: 0 0 8px;
+  font-weight: 500;
+}
+
+.maintenance-table td {
+  padding: 4px 10px;
+}
+
+.maintenance-changed td {
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.maintenance-changed .maintenance-after {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.maintenance-flag {
+  color: var(--text-secondary);
+}
+
+/* Colunas redimensionáveis e reordenáveis */
+.col-tools th {
+  position: relative;
+  cursor: grab;
+}
+
+.col-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: col-resize;
+}
+
+.col-resize:hover {
+  background: rgba(56, 189, 248, 0.35);
+}
+
+.col-fixed {
+  table-layout: fixed;
+}
+
+.col-fixed td,
+.col-fixed th {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.col-reset {
+  margin-left: 8px;
+}
+
+/* Fim da rolagem longa */
+.ti-quality-count {
+  display: inline-block;
+  min-width: 18px;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--surface-card);
+  font-weight: 600;
+  text-align: center;
+}
+
+.ti-findings-details > summary {
+  cursor: pointer;
+  list-style: revert;
+}
+
+.ti-findings-details > summary .ti-findings-title {
+  display: inline;
+}
+
+/* Acabamento do 1280 px: sem espaço, os botões de exportar viram só ícones e nada empilha */
+.report-export .btn {
+  white-space: nowrap;
+}
+
+@container (max-width: 980px) {
+  .report-export .btn span {
+    display: none;
+  }
+}
+
+/* --- Aba Servidor --- */
+.server-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.server-card {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+}
+.server-bar {
+  height: 0.6rem;
+  border-radius: 0.3rem;
+  background: var(--surface-2, rgba(128, 128, 128, 0.2));
+  overflow: hidden;
+  margin: 0.5rem 0;
+}
+.server-bar-fill {
+  height: 100%;
+  background: var(--accent, #3b82f6);
+}
+.server-bar-hot {
+  background: var(--danger, #dc2626);
+}
+.server-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin: 0.5rem 0;
+}
+.server-facts dt {
+  color: var(--muted, inherit);
+}
+.server-facts dd {
+  margin: 0;
+}
+.server-table td {
+  vertical-align: top;
+}
+.server-name {
+  white-space: nowrap;
+}
+.server-group th {
+  text-align: left;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding-top: 0.75rem;
+}
+.server-unlimited {
+  color: var(--warning, #b45309);
+}
+.server-risk {
+  margin: 0.4rem 0 0;
+  display: flex;
+  gap: 0.4rem;
+  align-items: flex-start;
+}
+.server-risk svg,
+.server-warn svg {
+  flex: none;
+}
+.server-warn {
+  display: flex;
+  gap: 0.4rem;
+  align-items: flex-start;
+}
+.server-action-cell {
+  white-space: nowrap;
+  vertical-align: top;
+}
+.server-actions {
+  display: flex;
+  gap: 0.4rem;
+}
+.limit-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+.intervention-change-values {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.2rem 1rem;
+}
+.intervention-change-values dd {
+  margin: 0;
+}
+
+/* aba Usuários */
+.users-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.users-state {
+  display: inline-block;
+  padding: 0 0.5rem;
+  border-radius: 0.75rem;
+  font-size: 0.8rem;
+  background: var(--surface-2, rgba(128, 128, 128, 0.2));
+}
+.users-state-active {
+  background: rgba(22, 163, 74, 0.2);
+}
+.users-state-inactive {
+  background: rgba(220, 38, 38, 0.18);
+}
+.users-search {
+  min-width: 12rem;
+}
+
+/* Aba Consultas */
+.queries-sql {
+  max-width: 38rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.85em;
+}
+.queries-limit {
+  width: 5rem;
+}
+.queries-system {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.queries-accumulated {
+  margin: 0 0 0.5rem;
+  padding: 0.4rem 0.6rem;
+  border-left: 3px solid var(--accent, #3b82f6);
+  background: var(--surface-2, rgba(127, 127, 127, 0.1));
 }

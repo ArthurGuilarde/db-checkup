@@ -1,6 +1,6 @@
 [project]
 name = "dbcheckup"
-version = "0.1.0"
+version = "0.2.0"
 description = "DB-Checkup: diagnósticos de MySQL e PostgreSQL para DBAs, inclusive iniciantes."
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -68,6 +68,9 @@ known-first-party = ["dbcheckup", "testenv"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["PLR2004"]
+# consultas SQL longas em linha única, para ler como o banco lê
+"testenv/carga.py" = ["E501"]
+"tests/integration/test_carga_live.py" = ["E501", "PLR2004"]
 
 [tool.mypy]
 python_version = "3.12"

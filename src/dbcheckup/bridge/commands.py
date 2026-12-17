@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import datetime as dt
+import functools
+import logging
 import platform
 import re
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any, TypedDict, cast
@@ -43,7 +46,7 @@ from dbcheckup.dbaccess import (
     own_session_pids,
     probe,
 )
-from dbcheckup.diagnostics import Finding, RuleError, run_rules
+from dbcheckup.diagnostics import Finding, RuleError, dbprogress, progress, run_rules
 from dbcheckup.editor import (
     DEFAULT_MAX_ROWS,
     MAX_ROWS_LIMIT,
@@ -81,9 +84,50 @@ from dbcheckup.interventions import (
     render_sql,
     render_statements,
 )
+from dbcheckup.interventions.actions import (
+    KEEP_DAYS_RANGE,
+    LIMIT_RANGE,
+    ActionsPrefs,
+    export_markdown,
+)
 from dbcheckup.interventions.catalog import info as intervention_info
-from dbcheckup.inventory import Inventory, read_inventory
+from dbcheckup.interventions.log import INTERVENTION_KINDS, KINDS
+from dbcheckup.interventions.maintenance import (
+    MAINTENANCE,
+    Kind,
+    MaintenanceReport,
+)
+from dbcheckup.interventions.maintenance import compare as maintenance_compare
+from dbcheckup.interventions.maintenance import read_state as read_maintenance_state
+from dbcheckup.inventory import (
+    Inventory,
+    UsageSnapshots,
+    apply_mysql_usage,
+    apply_usage,
+    read_inventory,
+)
+from dbcheckup.limits import (
+    LimitError,
+    LimitsStore,
+    ParamDef,
+    Texts,
+    app_params,
+    merge_params,
+    rule_param_defs,
+)
 from dbcheckup.live import SessionOpener, live_connections
+from dbcheckup.queries import (
+    DEFAULT_LIMIT,
+    SORTS,
+    CompareResult,
+    HeavyQueriesResult,
+    SnapshotInfo,
+    SnapshotStore,
+    collect,
+    compare,
+    live_point,
+    read_heavy_queries,
+)
 from dbcheckup.report import TABS as REPORT_TABS
 from dbcheckup.report import ReportInput, build_report, save_report
 from dbcheckup.rules import (
@@ -99,19 +143,38 @@ from dbcheckup.rules import (
 )
 from dbcheckup.sampling import (
     INTERVAL_RANGE,
+    MAX_ROWS_RANGE,
     RETENTION_RANGE,
     ClientHistory,
     ClientKey,
+    HistoryStats,
     Sampler,
     SamplerStatus,
     SampleStore,
     SamplingSettings,
+    SessionSample,
     client_host,
     get_settings,
     sampler_manager,
     set_settings,
 )
 from dbcheckup.schema import ErPositions, SchemaView, read_schema
+from dbcheckup.server import (
+    ErrorLogResult,
+    LocalPeak,
+    ObjectsResult,
+    ServerInfo,
+    SettingState,
+    UserLimitsInfo,
+    UserSnapshots,
+    UsersResult,
+    read_error_log,
+    read_objects,
+    read_server,
+    read_setting,
+    read_user_limits,
+    read_users,
+)
 from dbcheckup.settings import SUPPORTED_LANGUAGES, SettingsStore
 from dbcheckup.storage import get_database
 
@@ -262,8 +325,51 @@ def connections_set_safe_mode(id: int, enabled: bool, confirmed: bool = False) -
             "confirmation_required",
             "Desligar o modo seguro precisa de confirmação.",
         )
+    started = time.monotonic()
     with _connection_errors():
-        return connection_store().set_safe_mode(id, enabled)
+        record = connection_store().set_safe_mode(id, enabled)
+    _log_action(
+        "safe_mode:on" if enabled else "safe_mode:off",
+        "Modo seguro ligado" if enabled else "Modo seguro desligado",
+        connection=record,
+        started=started,
+    )
+    return record
+
+
+_logger = logging.getLogger(__name__)
+
+
+def _log_action(  # noqa: PLR0913
+    action_id: str,
+    text: str,
+    *,
+    connection: ConnectionRecord | None = None,
+    status: str = "ok",
+    result: str = "",
+    started: float | None = None,
+    duration_ms: int | None = None,
+) -> None:
+    """Põe no histórico de ações uma ação que não é SQL: modo seguro, configuração.
+
+    Falha ao gravar o histórico nunca derruba a ação do usuário.
+    """
+    try:
+        InterventionLog(get_database()).record(
+            {
+                "connection_id": connection["id"] if connection else None,
+                "connection_name": connection["name"] if connection else "",
+                "intervention_id": action_id,
+                "sql": text,
+                "status": status,
+                "result": result,
+                "duration_ms": (
+                    duration_ms if started is None else int((time.monotonic() - started) * 1000)
+                ),
+            }
+        )
+    except Exception:
+        _logger.exception("não consegui registrar a ação %s no histórico", action_id)
 
 
 # --- Conectar e detectar versão --------------------------------------------------------
@@ -403,6 +509,118 @@ def _drop_connection(id: int, detail: str) -> BridgeError:
     )
 
 
+# --- Configurações: limites ajustáveis ----------------------------------------
+
+
+class LimitItem(TypedDict):
+    id: str
+    group: str
+    label: Texts
+    explanation: Texts
+    unit: str
+    default: float
+    min: float
+    max: float
+    source_kind: str
+    global_value: float | None
+    override_value: float | None
+    value: float
+    source: str
+
+
+class LimitsResult(TypedDict):
+    connection_id: int | None
+    limits: list[LimitItem]
+
+
+def limits_store() -> LimitsStore:
+    return LimitsStore(get_database(), settings_store)
+
+
+def all_limit_params() -> list[ParamDef]:
+    """Limites do app mais os declarados pelas regras do pacote ativo."""
+    package = get_catalog().active
+    rules = package.rules if package else []
+    return merge_params(app_params(), rule_param_defs(rules))
+
+
+def _limit_param(param_id: str) -> ParamDef:
+    for p in all_limit_params():
+        if p["id"] == param_id:
+            return p
+    raise BridgeError(ErrorCode.INVALID_PARAMS, f"Limite desconhecido: {param_id}")
+
+
+def _limits_result(connection_id: int | None) -> LimitsResult:
+    store = limits_store()
+    params = all_limit_params()
+    effective = store.effective(params, connection_id)
+    glob = store.global_values()
+    conn = store.connection_values(connection_id) if connection_id is not None else {}
+    items: list[LimitItem] = []
+    for p in params:
+        items.append(
+            {
+                "id": p["id"],
+                "group": p["group"],
+                "label": p["label"],
+                "explanation": p["explanation"],
+                "unit": p["unit"],
+                "default": float(p["default"]),
+                "min": float(p["min"]),
+                "max": float(p["max"]),
+                "source_kind": p["source"],
+                "global_value": glob.get(p["id"]),
+                "override_value": conn.get(p["id"]),
+                "value": effective[p["id"]]["value"],
+                "source": effective[p["id"]]["source"],
+            }
+        )
+    return {"connection_id": connection_id, "limits": items}
+
+
+def _check_connection(connection_id: int | None) -> None:
+    if connection_id is None:
+        return
+    try:
+        connection_store().get(connection_id)
+    except ConnectionStoreError as exc:
+        raise BridgeError(exc.code, str(exc)) from None
+
+
+@registry.command("limits.list")
+def limits_list(connection_id: int | None = None) -> LimitsResult:
+    """Os limites com o valor efetivo (global ou da conexão) e de onde ele vem."""
+    _check_connection(connection_id)
+    return _limits_result(connection_id)
+
+
+@registry.command("limits.set")
+def limits_set(id: str, value: float | None, connection_id: int | None = None) -> LimitsResult:
+    """Muda um limite, global ou da conexão. `value` vazio volta ao padrão (ou ao global)."""
+    _check_connection(connection_id)
+    param = _limit_param(id)
+    store = limits_store()
+    try:
+        if value is None:
+            if connection_id is None:
+                store.clear_global(id)
+            else:
+                store.clear_connection(connection_id, id)
+        elif connection_id is None:
+            store.set_global(param, value)
+        else:
+            store.set_connection(connection_id, param, value)
+    except LimitError as exc:
+        raise BridgeError(ErrorCode.INVALID_PARAMS, str(exc)) from None
+    _log_action(
+        f"setting:limit:{id}",
+        f"Limite {id}: " + ("voltou ao padrão" if value is None else f"{value:g}"),
+        connection=connection_store().get(connection_id) if connection_id is not None else None,
+    )
+    return _limits_result(connection_id)
+
+
 # --- Histórico por amostragem -----------------------------------------------------------
 
 
@@ -437,8 +655,10 @@ def _sampling_status(id: int) -> SamplerStatus:
 class SamplingSettingsResult(TypedDict):
     interval_seconds: int
     retention_days: int
+    max_rows: int
     interval_range: list[int]
     retention_range: list[int]
+    max_rows_range: list[int]
 
 
 def _settings_result() -> SamplingSettingsResult:
@@ -446,6 +666,7 @@ def _settings_result() -> SamplingSettingsResult:
         **_sampling_settings(),
         "interval_range": list(INTERVAL_RANGE),
         "retention_range": list(RETENTION_RANGE),
+        "max_rows_range": list(MAX_ROWS_RANGE),
     }
 
 
@@ -456,16 +677,91 @@ def sampling_settings() -> SamplingSettingsResult:
 
 @registry.command("sampling.set_settings")
 def sampling_set_settings(
-    interval_seconds: int | None = None, retention_days: int | None = None
+    interval_seconds: int | None = None,
+    retention_days: int | None = None,
+    max_rows: int | None = None,
 ) -> SamplingSettingsResult:
-    """Muda o intervalo e a guarda; vale já na próxima rodada das amostragens ligadas."""
+    """Muda intervalo, guarda e limite de linhas; vale na próxima rodada das amostragens."""
     try:
         set_settings(
-            settings_store, interval_seconds=interval_seconds, retention_days=retention_days
+            settings_store,
+            interval_seconds=interval_seconds,
+            retention_days=retention_days,
+            max_rows=max_rows,
         )
     except ValueError as exc:
         raise BridgeError(ErrorCode.INVALID_PARAMS, str(exc)) from None
+    changed = {
+        "intervalo (s)": interval_seconds,
+        "guarda (dias)": retention_days,
+        "limite de linhas": max_rows,
+    }
+    _log_action(
+        "setting:history",
+        "Histórico de clientes: "
+        + ", ".join(f"{name} = {value}" for name, value in changed.items() if value is not None),
+    )
     return _settings_result()
+
+
+class HistoryStatsResult(HistoryStats):
+    #: nome de cada conexão com histórico (a conexão pode ter sido apagada: nome vazio)
+    names: dict[str, str]
+
+
+def _history_stats() -> HistoryStatsResult:
+    stats = SampleStore(get_database()).stats(_sampling_settings()["max_rows"])
+    names = {
+        str(c["connection_id"]): next(
+            (r["name"] for r in connection_store().all() if r["id"] == c["connection_id"]), ""
+        )
+        for c in stats["connections"]
+    }
+    return {**stats, "names": names}
+
+
+@registry.command("history.stats")
+def history_stats() -> HistoryStatsResult:
+    """Tamanho do histórico de clientes guardado no banco local, por conexão."""
+    return _history_stats()
+
+
+class HistoryClearResult(TypedDict):
+    deleted: int
+    stats: HistoryStatsResult
+
+
+@registry.command("history.clear")
+def history_clear(connection_id: int | None = None) -> HistoryClearResult:
+    """Apaga o histórico de uma conexão (ou de todas, sem `connection_id`)."""
+    started = time.monotonic()
+    deleted = SampleStore(get_database()).clear(connection_id)
+    _log_action(
+        "setting:history_clear",
+        f"Histórico de clientes apagado: {deleted} linhas",
+        connection=connection_store().get(connection_id) if connection_id is not None else None,
+        started=started,
+    )
+    return {"deleted": deleted, "stats": _history_stats()}
+
+
+class HistoryCompactResult(TypedDict):
+    expired: int
+    compacted: int
+    trimmed: int
+    vacuumed: bool
+    stats: HistoryStatsResult
+
+
+@registry.command("history.compact")
+def history_compact() -> HistoryCompactResult:
+    """Roda já a retenção, a compactação e o limite de linhas, e devolve o espaço ao disco."""
+    settings = _sampling_settings()
+    store = SampleStore(get_database())
+    done = store.maintain(dt.datetime.now(dt.UTC), settings["retention_days"], settings["max_rows"])
+    if not done["vacuumed"]:
+        store.db.vacuum()
+    return {**done, "vacuumed": True, "stats": _history_stats()}
 
 
 @registry.command("sampling.status")
@@ -496,6 +792,59 @@ def clients_history(
         since=until - dt.timedelta(hours=hours),
         until=until,
     )
+
+
+class SessionHistory(TypedDict):
+    """Visão aberta do histórico de um cliente: uma linha por sessão e leitura."""
+
+    connection_id: int
+    since: str
+    until: str
+    rows: list[SessionSample]
+    truncated: bool
+
+
+@registry.command("clients.history_sessions")
+def clients_history_sessions(  # noqa: PLR0913, PLR0917
+    id: int,
+    user: str,
+    application: str,
+    client: str,
+    hours: int = 1,
+    pid: int | None = None,
+    start: str | None = None,
+    end: str | None = None,
+) -> SessionHistory:
+    """Leituras por sessão de um cliente; `pid` filtra uma sessão e `start`/`end` um ponto."""
+    if hours not in HISTORY_HOURS:
+        raise BridgeError(
+            ErrorCode.INVALID_PARAMS,
+            f"hours precisa ser um de {HISTORY_HOURS}",
+            {"hours": HISTORY_HOURS},
+        )
+    if pid is not None and (isinstance(pid, bool) or not isinstance(pid, int)):
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "pid precisa ser um inteiro.")
+    with _connection_errors():
+        connection_store().get(id)
+    until = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    since = until - dt.timedelta(hours=hours)
+    try:
+        if start is not None:
+            since = max(since, dt.datetime.fromisoformat(start))
+        if end is not None:
+            until = min(until, dt.datetime.fromisoformat(end))
+    except ValueError:
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "start e end precisam ser datas ISO.") from None
+    rows, truncated = SampleStore(get_database()).session_samples(
+        id, ClientKey(user, application, client_host(client)), since=since, until=until, pid=pid
+    )
+    return {
+        "connection_id": id,
+        "since": since.isoformat(),
+        "until": until.isoformat(),
+        "rows": rows,
+        "truncated": truncated,
+    }
 
 
 # --- Pacote de regras -------------------------------------------------------------------
@@ -648,6 +997,7 @@ class DiagnosticsResult(TypedDict):
     errors: list[RuleError]
     rules_run: int
     duration_ms: int
+    cancelled: bool
 
 
 class _DiagnosticContext(TypedDict):
@@ -656,6 +1006,7 @@ class _DiagnosticContext(TypedDict):
     selection: RulesSelection
     rules: list[dict[str, Any]]
     language: str
+    limits: dict[str, float]
 
 
 @contextmanager
@@ -713,7 +1064,23 @@ def _session_context(id: int, session: Session) -> Iterator[_DiagnosticContext]:
         "selection": selection,
         "rules": rules,
         "language": settings_store.get_language() or "pt",
+        "limits": {
+            pid: eff["value"]
+            for pid, eff in limits_store().effective(all_limit_params(), id).items()
+        },
     }
+
+
+@registry.command("progress.get")
+def progress_get(run_id: str) -> progress.ProgressInfo | None:
+    """Andamento de um diagnóstico que a interface iniciou com `run_id`."""
+    return progress.get(run_id)
+
+
+@registry.command("progress.cancel")
+def progress_cancel(run_id: str) -> bool:
+    """Pede para o diagnóstico parar antes da próxima regra; False se já terminou."""
+    return progress.cancel(run_id)
 
 
 @registry.command("diagnostics.run")
@@ -727,7 +1094,7 @@ def diagnostics_run(
         rules = ctx["rules"]
         if area is not None:
             rules = [r for r in rules if r["area"] == area]
-        result = run_rules(ctx["session"], rules, language=ctx["language"])
+        result = run_rules(ctx["session"], rules, language=ctx["language"], limits=ctx["limits"])
     return {
         "connection": connection_store().get(id),
         "version": ctx["version"].to_dict(),
@@ -748,10 +1115,13 @@ class TablesIndexesResult(TypedDict):
     language: str
     read_at: str
     inventory: Inventory
+    # limites efetivos da conexão (inatividade, fragmentação...) para os selos da tela
+    limits: dict[str, float]
     findings: list[Finding]
     errors: list[RuleError]
     rules_run: int
     duration_ms: int
+    cancelled: bool
 
 
 @registry.command("inventory.tables_indexes")
@@ -760,10 +1130,17 @@ def inventory_tables_indexes(id: int, password: str | None = None) -> TablesInde
     with _diagnostic_session(id, password) as ctx:
         try:
             inventory = read_inventory(ctx["session"])
+            if inventory["engine"] == "mysql":
+                # o MySQL só sabe do uso comparando leituras guardadas dos contadores
+                apply_mysql_usage(
+                    inventory, ctx["session"], UsageSnapshots(get_database(), id), ctx["limits"]
+                )
+            else:
+                apply_usage(inventory, ctx["limits"])
         except DbAccessError as exc:
             raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
         rules = [r for r in ctx["rules"] if r["area"] in ("tables", "indexes")]
-        result = run_rules(ctx["session"], rules, language=ctx["language"])
+        result = run_rules(ctx["session"], rules, language=ctx["language"], limits=ctx["limits"])
     return {
         "connection": connection_store().get(id),
         "version": ctx["version"].to_dict(),
@@ -771,6 +1148,7 @@ def inventory_tables_indexes(id: int, password: str | None = None) -> TablesInde
         "language": ctx["language"],
         "read_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
         "inventory": inventory,
+        "limits": ctx["limits"],
         **result,
     }
 
@@ -839,6 +1217,7 @@ class ClientsResult(TypedDict):
     errors: list[RuleError]
     rules_run: int
     duration_ms: int
+    cancelled: bool
 
 
 @registry.command("clients.list")
@@ -854,7 +1233,7 @@ def clients_list(id: int, password: str | None = None) -> ClientsResult:
         for session in clients["sessions"]:
             session["own"] = session["pid"] in own
         rules = [r for r in ctx["rules"] if r["area"] == "clients"]
-        result = run_rules(ctx["session"], rules, language=ctx["language"])
+        result = run_rules(ctx["session"], rules, language=ctx["language"], limits=ctx["limits"])
     return {
         "connection": connection_store().get(id),
         "version": ctx["version"].to_dict(),
@@ -881,6 +1260,7 @@ class AccessLogResult(TypedDict):
     errors: list[RuleError]
     rules_run: int
     duration_ms: int
+    cancelled: bool
 
 
 @registry.command("logs.access")
@@ -892,7 +1272,7 @@ def logs_access(id: int, password: str | None = None) -> AccessLogResult:
         except DbAccessError as exc:
             raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
         rules = [r for r in ctx["rules"] if r["area"] == "logs"]
-        result = run_rules(ctx["session"], rules, language=ctx["language"])
+        result = run_rules(ctx["session"], rules, language=ctx["language"], limits=ctx["limits"])
     return {
         "connection": connection_store().get(id),
         "version": ctx["version"].to_dict(),
@@ -902,6 +1282,237 @@ def logs_access(id: int, password: str | None = None) -> AccessLogResult:
         "access_log": access_log,
         **result,
     }
+
+
+# --- Servidor: limites, conexões e pico -------------------------------------------------
+
+
+class ServerResult(TypedDict):
+    connection: ConnectionRecord
+    version: ServerVersionDict
+    rules: RulesSelection
+    language: str
+    read_at: str
+    server: ServerInfo
+    #: limites do app em uso (Configurações), para a tela mostrar de onde vem o aviso
+    limits: dict[str, float]
+
+
+def _local_peak(connection_id: int) -> LocalPeak | None:
+    found = SampleStore(get_database()).peak_sessions(connection_id)
+    if found is None:
+        return None
+    peak, at, since = found
+    return {"peak": peak, "at": at, "since": since}
+
+
+@contextmanager
+def _server_view(id: int, password: str | None, engine: str) -> Iterator[Session | None]:
+    """PostgreSQL: sessão sem o tempo limite do app, para ler os limites do servidor.
+
+    A sessão de leitura das abas impõe o próprio `statement_timeout`; sem esta, a tela mostraria o
+    do app no lugar do configurado no servidor. Se não abrir, a tela usa a sessão de leitura e
+    marca o valor como o da sessão (`session_override`).
+    """
+    if engine != "postgresql":
+        yield None
+        return
+    session: Session | None = None
+    try:
+        _, item, secret = _saved_connection(connection_store(), id, password)
+        params = replace(connection_params(item, secret, read_only=True), inherit_timeouts=True)
+        session = open_session(params)
+    except (BridgeError, DbAccessError):
+        session = None
+    try:
+        yield session
+    finally:
+        if session is not None:
+            session.close()
+
+
+@registry.command("server.info")
+def server_info(id: int, password: str | None = None) -> ServerResult:
+    """Limites de tempo e de conexões do servidor, uso agora e pico (só leitura)."""
+    with _diagnostic_session(id, password) as ctx:
+        engine = ctx["version"].engine
+        with _server_view(id, password, engine) as server_view:
+            try:
+                info = read_server(
+                    ctx["session"],
+                    local_peak=_local_peak(id) if engine == "postgresql" else None,
+                    warn_percent=int(ctx["limits"].get("connections_warn_pct", 80)),
+                    server_view=server_view,
+                )
+            except DbAccessError as exc:
+                raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    return {
+        "connection": connection_store().get(id),
+        "version": ctx["version"].to_dict(),
+        "rules": ctx["selection"],
+        "language": ctx["language"],
+        "read_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        "server": info,
+        "limits": ctx["limits"],
+    }
+
+
+# --- Usuários e atividade --------------------------------------------------------------
+
+
+class UsersTabResult(TypedDict):
+    connection: ConnectionRecord
+    version: ServerVersionDict
+    rules: RulesSelection
+    language: str
+    read_at: str
+    users: UsersResult
+    limits: dict[str, float]
+
+
+@registry.command("users.list")
+def users_list(id: int, password: str | None = None) -> UsersTabResult:
+    """Contas com atividade nos últimos dias (limite de Configurações) e quantas interações."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            users = read_users(
+                ctx["session"],
+                UserSnapshots(get_database(), id),
+                history_seen=SampleStore(get_database()).users_seen(id),
+                limit_days=int(ctx["limits"].get("user_inactivity_days", 60)),
+            )
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    return {
+        "connection": connection_store().get(id),
+        "version": ctx["version"].to_dict(),
+        "rules": ctx["selection"],
+        "language": ctx["language"],
+        "read_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        "users": users,
+        "limits": ctx["limits"],
+    }
+
+
+@registry.command("users.error_log")
+def users_error_log(
+    id: int, user: str | None = None, thread_id: int | None = None, password: str | None = None
+) -> ErrorLogResult:
+    """Conexões que o servidor derrubou, por usuário ou pelo número da sessão (MySQL 8.0.22+)."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            return read_error_log(ctx["session"], user=user or None, thread_id=thread_id)
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+
+
+@registry.command("users.limits")
+def users_limits(id: int, user: str, host: str = "", password: str | None = None) -> UserLimitsInfo:
+    """Os limites próprios de um usuário (MySQL: da conta `user@host`) ao lado dos do servidor."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            return read_user_limits(ctx["session"], user, host)
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+
+
+@registry.command("users.objects")
+def users_objects(id: int, password: str | None = None) -> ObjectsResult:
+    """Bancos, schemas e tabelas por usuário, com a origem (exato ou aproximado) e o período."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            return read_objects(ctx["session"])
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+
+
+@registry.command("queries.top")
+def queries_top(  # noqa: PLR0913, PLR0917
+    id: int,
+    sort: str = "total_time",
+    limit: int = DEFAULT_LIMIT,
+    table: str | None = None,
+    include_system: bool = False,
+    password: str | None = None,
+) -> HeavyQueriesResult:
+    """As top N consultas mais pesadas (acumulado desde o reset das estatísticas), com filtro."""
+    if sort not in SORTS:
+        raise BridgeError("invalid_params", f"ordenação desconhecida: {sort}")
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            return read_heavy_queries(
+                ctx["session"], sort=sort, limit=limit, table=table, include_system=include_system
+            )
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+
+
+@registry.command("queries.snapshot")
+def queries_snapshot(id: int, password: str | None = None) -> SnapshotInfo:
+    """Guarda no SQLite local uma leitura do ranking (só texto normalizado e contagens)."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            result = collect(ctx["session"])
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    if not result["available"]:
+        raise BridgeError(
+            "queries_unavailable",
+            "Sem pg_stat_statements ou digest ligado não há o que guardar.",
+            {"reason": result["reason"]},
+        )
+    return SnapshotStore(get_database(), id).save(result)
+
+
+@registry.command("queries.snapshots")
+def queries_snapshots(id: int) -> list[SnapshotInfo]:
+    """Os snapshots guardados da conexão, do mais novo para o mais antigo."""
+    return SnapshotStore(get_database(), id).list()
+
+
+@registry.command("queries.snapshot_delete")
+def queries_snapshot_delete(id: int, snapshot_id: int) -> bool:
+    return SnapshotStore(get_database(), id).delete(snapshot_id)
+
+
+@registry.command("queries.compare")
+def queries_compare(  # noqa: PLR0913, PLR0917
+    id: int,
+    from_id: int,
+    to_id: int | None = None,
+    sort: str = "total_time",
+    limit: int = DEFAULT_LIMIT,
+    table: str | None = None,
+    password: str | None = None,
+) -> CompareResult:
+    """O que mais pesou entre um snapshot e outro (ou agora, com `to_id` vazio)."""
+    if sort not in SORTS:
+        raise BridgeError("invalid_params", f"ordenação desconhecida: {sort}")
+    store = SnapshotStore(get_database(), id)
+    before = store.load(from_id)
+    if before is None:
+        raise BridgeError("snapshot_not_found", "Esse snapshot não existe mais.", {"id": from_id})
+    if to_id is not None:
+        after = store.load(to_id)
+        if after is None:
+            raise BridgeError("snapshot_not_found", "Esse snapshot não existe mais.", {"id": to_id})
+        with _connection_errors():
+            engine = connection_store().get(id)["engine"]
+    else:
+        with _diagnostic_session(id, password) as ctx:
+            try:
+                live = collect(ctx["session"])
+            except DbAccessError as exc:
+                raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+        if not live["available"]:
+            raise BridgeError(
+                "queries_unavailable",
+                "Sem pg_stat_statements ou digest ligado não há leitura de agora.",
+                {"reason": live["reason"]},
+            )
+        after = live_point(live)
+        engine = live["engine"]
+    return compare(engine, before, after, to_now=to_id is None, sort=sort, limit=limit, table=table)
 
 
 # --- Relatório por aba ------------------------------------------------------------------
@@ -914,6 +1525,8 @@ class ReportResult(TypedDict):
     title: str
     #: a leitura da aba falhou (ex.: sem permissão) e o relatório diz o que ficou de fora
     partial: bool
+    #: o usuário cancelou durante a leitura: nada foi montado nem deve ser gravado
+    cancelled: bool
 
 
 class ReportSaved(TypedDict):
@@ -926,15 +1539,15 @@ _REPORT_RAISE = {"password_required", ErrorKind.CONNECTION_LOST}
 
 
 def _read_tab(tab: str, id: int, password: str | None) -> dict[str, Any]:
-    if tab == "overview":
-        return dict(diagnostics_run(id, None, password))
-    if tab == "locks":
-        return dict(diagnostics_run(id, "locks", password))
-    if tab == "tables-indexes":
-        return dict(inventory_tables_indexes(id, password))
-    if tab == "clients":
-        return dict(clients_list(id, password))
-    return dict(logs_access(id, password))
+    if tab in ("overview", "locks"):
+        return dict(diagnostics_run(id, None if tab == "overview" else tab, password))
+    readers = {
+        "tables-indexes": inventory_tables_indexes,
+        "clients": clients_list,
+        "server": server_info,
+        "users": users_list,
+    }
+    return dict(readers.get(tab, logs_access)(id, password))
 
 
 @registry.command("report.build")
@@ -951,6 +1564,7 @@ def report_build(id: int, tab: str, password: str | None = None) -> ReportResult
     record = connection_store().get(id)
     result: dict[str, Any] | None = None
     read_error: dict[str, str] | None = None
+    progress.set_stage("read")
     try:
         result = _read_tab(tab, id, password)
     except BridgeError as exc:
@@ -965,6 +1579,24 @@ def report_build(id: int, tab: str, password: str | None = None) -> ReportResult
             except BridgeError as inner:
                 if inner.code in _REPORT_RAISE:
                     raise
+    run = progress.current()
+    if run is not None and run.cancelled:
+        return {
+            "filename": "",
+            "markdown": "",
+            "html": "",
+            "title": "",
+            "partial": False,
+            "cancelled": True,
+        }
+    extra: dict[str, Any] = {}
+    if tab == "users" and result is not None:
+        try:  # o log de erros é um complemento: sem ele o relatório sai só com as contas
+            extra["error_log"] = dict(users_error_log(id, password=password))
+        except BridgeError as exc:
+            if exc.code in _REPORT_RAISE:
+                raise
+    progress.set_stage("format")
     language = str(result["language"]) if result and "language" in result else _report_language()
     built = build_report(
         ReportInput(
@@ -975,10 +1607,11 @@ def report_build(id: int, tab: str, password: str | None = None) -> ReportResult
             result=result,
             read_error=read_error,
             app_version=f"{APP_NAME} {__version__}",
+            extra=extra,
         )
     )
     partial = read_error is not None or bool(result and result.get("errors"))
-    return {**built, "partial": partial}
+    return {**built, "partial": partial, "cancelled": False}
 
 
 def _report_language() -> str:
@@ -1011,13 +1644,28 @@ class InterventionStep(TypedDict):
     duration_ms: int
 
 
+class SettingChange(TypedDict):
+    name: str
+    unit: str
+    before: str | None
+    after: str | None
+    #: PostgreSQL: o valor novo foi gravado, mas só vale depois do reinício
+    pending_restart: bool
+    #: `server` (limite do servidor) ou `user` (limite de um usuário)
+    scope: str
+
+
 class InterventionRun(TypedDict):
     status: str
     result: str
     entry: LogEntry
-    # o que aconteceu no banco, comando a comando (ajuste do teste da)
+    # o que aconteceu no banco, comando a comando
     steps: list[InterventionStep]
     duration_ms: int
+    # o que a manutenção mudou na tabela, antes e depois; None nas outras intervenções
+    maintenance: MaintenanceReport | None
+    # o limite do servidor que a intervenção mudou, antes e depois; None nas outras
+    change: SettingChange | None
 
 
 @contextmanager
@@ -1081,6 +1729,150 @@ def _result_text(rows: list[tuple[Any, ...]]) -> str:
     return "; ".join(", ".join("NULL" if v is None else str(v) for v in row) for row in rows[:20])
 
 
+def _watch_database(
+    record: ConnectionRecord, item: ConnectionInput, password: str, session: Any
+) -> contextlib.AbstractContextManager[None]:
+    """Andamento real do comando que `session` vai rodar, lido do banco por outra sessão."""
+    if progress.current() is None:
+        return contextlib.nullcontext()
+    engine = record["engine"]
+    try:
+        target = dbprogress.backend_id(session, engine)
+    except DbAccessError:
+        return contextlib.nullcontext()
+    params_ro = connection_params(item, password, read_only=True)
+    return dbprogress.watch(engine, lambda: open_session(params_ro), target)
+
+
+def _maintenance_state(
+    record: ConnectionRecord,
+    item: ConnectionInput,
+    password: str,
+    target: tuple[str, str],
+) -> dict[str, str | int | None] | None:
+    """Estado da tabela antes ou depois da manutenção; None se não deu para ler."""
+    try:
+        reader = open_session(connection_params(item, password, read_only=True))
+    except DbAccessError:
+        return None
+    try:
+        return read_maintenance_state(reader, record["engine"], target[0], target[1])
+    finally:
+        reader.close()
+
+
+def _maintenance_report(
+    kind: Kind | None,
+    engine: str,
+    target: tuple[str, str],
+    before: dict[str, str | int | None] | None,
+    read_after: Callable[[], dict[str, str | int | None] | None],
+) -> MaintenanceReport | None:
+    if kind is None:
+        return None
+    return maintenance_compare(kind, engine, target, before, read_after())
+
+
+def _setting_state(
+    record: ConnectionRecord,
+    item: ConnectionInput,
+    password: str,
+    name: str,
+    account: tuple[str, str] | None = None,
+) -> SettingState | None:
+    """Valor do limite agora, por uma sessão só de leitura; None se não deu para ler.
+
+    Com `account` (usuário, host), o valor é o do usuário: texto vazio quando ele não tem o seu e
+    segue o do servidor.
+    """
+    try:
+        params = replace(connection_params(item, password, read_only=True), inherit_timeouts=True)
+        reader = open_session(params)
+    except DbAccessError:
+        return None
+    try:
+        if account is not None:
+            info = read_user_limits(reader, *account)
+            found = next((lim for lim in info["limits"] if lim["name"] == name), None)
+            if found is None:
+                return None
+            return {
+                "value": found["user_value"] or "",
+                "pending_restart": False,
+                "unit": found["unit"],
+            }
+        return read_setting(reader, record["engine"], name)
+    except DbAccessError:
+        return None
+    finally:
+        reader.close()
+
+
+def _setting_change(
+    name: str,
+    before: SettingState | None,
+    read_after: Callable[[], SettingState | None],
+    scope: str = "server",
+) -> SettingChange:
+    after = read_after()
+    # o PostgreSQL recarrega a configuração de forma assíncrona: dá alguns instantes
+    for _ in range(6):
+        if before is None or after is None or after["value"] != before["value"]:
+            break
+        if after["pending_restart"]:
+            break
+        time.sleep(0.25)
+        after = read_after()
+    state = after or before
+    return {
+        "name": name,
+        "unit": state["unit"] if state else "",
+        "before": before["value"] if before else None,
+        "after": after["value"] if after else None,
+        "pending_restart": bool(after and after["pending_restart"]),
+        "scope": scope,
+    }
+
+
+def _observe_changes(  # noqa: PLR0913, PLR0917
+    record: ConnectionRecord,
+    item: ConnectionInput,
+    password: str,
+    setting: str | None,
+    intervention_id: str,
+    params: dict[str, Any] | None,
+    user_setting: str | None = None,
+) -> Callable[[], tuple[MaintenanceReport | None, SettingChange | None]]:
+    """Lê o que a intervenção vai mudar (tabela ou limite do servidor) e devolve quem compara."""
+    kind = MAINTENANCE.get(intervention_id)
+    target = (str((params or {}).get("schema", "")), str((params or {}).get("table", "")))
+    read_state = functools.partial(_maintenance_state, record, item, password, target)
+    state_before = read_state() if kind is not None else None
+    read_now = functools.partial(_setting_state, record, item, password, setting or "")
+    setting_before = read_now() if setting else None
+    account = (
+        (
+            str((params or {}).get("role") or (params or {}).get("user") or ""),
+            str((params or {}).get("host", "")),
+        )
+        if user_setting
+        else None
+    )
+    read_user = functools.partial(
+        _setting_state, record, item, password, user_setting or "", account
+    )
+    user_before = read_user() if user_setting else None
+
+    def compare() -> tuple[MaintenanceReport | None, SettingChange | None]:
+        report = _maintenance_report(kind, record["engine"], target, state_before, read_state)
+        change = _setting_change(setting, setting_before, read_now) if setting else None
+        if user_setting:
+            change = _setting_change(user_setting, user_before, read_user, "user")
+        return report, change
+
+    return compare
+
+
 @registry.command("interventions.run")
 def interventions_run(
     id: int,
@@ -1116,6 +1908,9 @@ def interventions_run(
     except DbAccessError as exc:
         raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
 
+    steps: list[InterventionStep] = []
+    started = time.monotonic()
+
     def entry_for(status: str, result: str) -> NewLogEntry:
         return {
             "connection_id": id,
@@ -1124,14 +1919,21 @@ def interventions_run(
             "sql": sql,
             "status": status,
             "result": result,
+            "duration_ms": int((time.monotonic() - started) * 1000),
         }
 
-    steps: list[InterventionStep] = []
-    started = time.monotonic()
+    tracked = progress.current()
+    stack = contextlib.ExitStack()
+    stack.enter_context(_watch_database(record, item, password, session))
+    compare = _observe_changes(
+        record, item, password, declared.setting, info["id"], params, declared.user_setting
+    )
     try:
         rows: list[tuple[Any, ...]] = []
-        for statement in statements:
+        for number, statement in enumerate(statements, start=1):
             t0 = time.monotonic()
+            if tracked is not None:
+                tracked.begin_command(statement, number, len(statements))
             answer = session.fetch_all(statement)
             rows = answer or rows
             steps.append(
@@ -1155,8 +1957,10 @@ def interventions_run(
             },
         ) from None
     finally:
+        stack.close()
         session.close()
     entry = log.record(entry_for("ok", _result_text(rows)))
+    report, change = compare()
     live = live_connections().get(id)
     if live is not None:
         # a próxima leitura das abas abre outra sessão e já vê o que a intervenção mudou
@@ -1167,13 +1971,96 @@ def interventions_run(
         "entry": entry,
         "steps": steps,
         "duration_ms": int((time.monotonic() - started) * 1000),
+        "maintenance": report,
+        "change": change,
     }
 
 
 @registry.command("interventions.log")
 def interventions_log(id: int | None = None, limit: int = 100) -> list[LogEntry]:
     """Intervenções executadas (mais novas primeiro), de uma conexão ou de todas."""
-    return InterventionLog(get_database()).recent(id, max(1, min(int(limit), 500)))
+    return InterventionLog(get_database()).recent(
+        id, max(1, min(int(limit), 500)), kinds=INTERVENTION_KINDS
+    )
+
+
+# --- Histórico de ações ----------------------------------------------------------------
+
+
+class ActionsList(TypedDict):
+    entries: list[LogEntry]
+    #: quantas ações a tela mostra e por quantos dias elas ficam (Configurações)
+    limit: int
+    keep_days: int
+    limit_range: list[int]
+    keep_days_range: list[int]
+    kinds: list[str]
+    #: total que bate com o filtro (pode passar do que a tela mostra)
+    total: int
+
+
+def _actions_filters(connection_id: int | None, kind: str | None) -> None:
+    _check_connection(connection_id)
+    if kind is not None and kind not in KINDS:
+        raise BridgeError(
+            ErrorCode.INVALID_PARAMS, "Tipo de ação desconhecido.", {"kinds": list(KINDS)}
+        )
+
+
+@registry.command("actions.list")
+def actions_list(connection_id: int | None = None, kind: str | None = None) -> ActionsList:
+    """As últimas ações do usuário no app (padrão 30), com filtro por conexão e por tipo."""
+    _actions_filters(connection_id, kind)
+    prefs = ActionsPrefs(settings_store)
+    history = InterventionLog(get_database())
+    history.prune(prefs.keep_days())
+    return {
+        "entries": history.recent(connection_id, prefs.limit(), kind),
+        "limit": prefs.limit(),
+        "keep_days": prefs.keep_days(),
+        "limit_range": list(LIMIT_RANGE),
+        "keep_days_range": list(KEEP_DAYS_RANGE),
+        "kinds": list(KINDS),
+        "total": history.count(connection_id, kind),
+    }
+
+
+@registry.command("actions.set_settings")
+def actions_set_settings(limit: int | None = None, keep_days: int | None = None) -> ActionsList:
+    """Muda quantas ações a tela mostra e por quantos dias ficam guardadas."""
+    try:
+        ActionsPrefs(settings_store).set(limit, keep_days)
+    except ValueError as exc:
+        raise BridgeError(ErrorCode.INVALID_PARAMS, str(exc)) from None
+    _log_action(
+        "setting:actions",
+        "Histórico de ações: "
+        + ", ".join(
+            f"{name} = {value}"
+            for name, value in (("mostrar", limit), ("guardar (dias)", keep_days))
+            if value is not None
+        ),
+    )
+    return actions_list()
+
+
+class ActionsExport(TypedDict):
+    filename: str
+    markdown: str
+
+
+@registry.command("actions.export")
+def actions_export(connection_id: int | None = None, kind: str | None = None) -> ActionsExport:
+    """A lista de ações (com o mesmo filtro da tela) em Markdown, para salvar com report.save."""
+    _actions_filters(connection_id, kind)
+    entries = InterventionLog(get_database()).recent(
+        connection_id, ActionsPrefs(settings_store).limit(), kind
+    )
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M")
+    return {
+        "filename": f"historico-de-acoes-{stamp}.md",
+        "markdown": export_markdown(entries, _report_language()),
+    }
 
 
 # --- Executar o comando sugerido de um achado ------------------------------------------
@@ -1277,8 +2164,10 @@ def findings_run(
         session = open_session(params)
     except DbAccessError as exc:
         raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    watcher = _watch_database(record, item, password, session)
     try:
-        run = run_statements(cast(CommandSession, session), items, rows)
+        with watcher:
+            run = run_statements(cast(CommandSession, session), items, rows)
     except DbAccessError as exc:
         raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
     finally:
@@ -1314,6 +2203,7 @@ def findings_run(
                 "sql": "\n".join(items),
                 "status": "error" if failed is not None else "ok",
                 "result": text,
+                "duration_ms": run["duration_ms"],
             }
         )
         live = live_connections().get(id)
@@ -1413,6 +2303,23 @@ def editor_run(
         if exc.kind == ErrorKind.CONNECTION_LOST:
             raise _drop_connection(id, exc.detail) from None
         raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    write_sql = {items[i] for i in writes}
+    executed = [r for r in run["results"] if r["sql"] in write_sql]
+    if executed:
+        # escrita do editor entra no histórico de ações (só os comandos que alteram o banco)
+        failed = next((r["error"] for r in executed if r["error"] is not None), None)
+        _log_action(
+            "editor:sql",
+            ";\n".join(items[i] for i in writes),
+            connection=record,
+            status="error" if failed is not None else "ok",
+            result=(
+                f"{failed['code']}: {failed['detail'] or failed['message']}"
+                if failed is not None
+                else "; ".join(f"{r['row_count']} linhas" for r in executed)
+            ),
+            duration_ms=run["duration_ms"],
+        )
     return {**run, "read_only": safe, "max_rows": max_rows}
 
 
@@ -1611,6 +2518,7 @@ def editor_edit_apply(  # noqa: PLR0913, PLR0917
             "result": (
                 f"{error['code']}: {error['detail'] or error['message']}" if error else "ok"
             ),
+            "duration_ms": int((time.monotonic() - started) * 1000),
         }
     )
     live = live_connections().get(id)
@@ -1648,6 +2556,7 @@ def editor_set_settings(max_rows: int) -> EditorSettings:
         raise BridgeError(
             ErrorCode.INVALID_PARAMS, str(exc), {"choices": list(ROW_LIMIT_CHOICES)}
         ) from None
+    _log_action("setting:editor", f"Limite de linhas do editor: {max_rows}")
     return editor_settings()
 
 

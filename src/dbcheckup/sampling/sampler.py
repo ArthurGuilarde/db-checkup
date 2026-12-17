@@ -14,6 +14,9 @@ from dbcheckup.sampling.store import SampleStore, SamplingSettings
 
 log = logging.getLogger(__name__)
 
+# a cada tantas rodadas (30 s => 1 h) roda a compactação e o limite de tamanho
+MAINTENANCE_EVERY = 120
+
 
 class SamplerStatus(TypedDict):
     running: bool
@@ -92,7 +95,10 @@ class Sampler:
             return
         now = self._now()
         self._store.record(self.connection_id, now, clients["sessions"])
+        # retenção a cada rodada (barata); compactação e limite de linhas de tempos em tempos
         self._store.purge(now, settings["retention_days"])
+        if self.samples % MAINTENANCE_EVERY == 0:
+            self._store.maintain(now, settings["retention_days"], settings["max_rows"])
         self.last_sample_at = now
         self.samples += 1
         self.last_error = None

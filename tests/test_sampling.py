@@ -50,6 +50,9 @@ def session(**change: Any) -> ClientSession:
         "xact_seconds": None,
         "connected_seconds": None,
         "wait": "",
+        "trx_rows_modified": None,
+        "trx_rows_locked": None,
+        "trx_tables_locked": None,
         "own": False,
     }
     base.update(change)  # type: ignore[typeddict-item]
@@ -72,8 +75,9 @@ def store() -> SampleStore:
 
 def test_settings_default_to_arthur_decision_and_are_configurable() -> None:
     prefs = SettingsStore()
-    assert get_settings(prefs) == {"interval_seconds": 30, "retention_days": 7}
-    assert set_settings(prefs, interval_seconds=60) == {"interval_seconds": 60, "retention_days": 7}
+    defaults = {"interval_seconds": 30, "retention_days": 7, "max_rows": 500_000}
+    assert get_settings(prefs) == defaults
+    assert set_settings(prefs, interval_seconds=60) == {**defaults, "interval_seconds": 60}
     assert set_settings(prefs, retention_days=30)["retention_days"] == 30
     for bad in ({"interval_seconds": 1}, {"retention_days": 0}, {"retention_days": True}):
         with pytest.raises(ValueError, match="precisa ser inteiro"):
@@ -84,7 +88,11 @@ def test_bad_saved_preference_falls_back_to_default() -> None:
     prefs = SettingsStore()
     prefs.set("sampling.interval_seconds", "rápido")
     prefs.set("sampling.retention_days", 1000)
-    assert get_settings(prefs) == {"interval_seconds": 30, "retention_days": 90}
+    assert get_settings(prefs) == {
+        "interval_seconds": 30,
+        "retention_days": 90,
+        "max_rows": 500_000,
+    }
 
 
 @pytest.mark.parametrize(
@@ -157,6 +165,144 @@ def test_history_is_a_simple_timeline_of_one_client(store: SampleStore) -> None:
     assert second["pids"] == [10, 11]  # o cliente "outro" não entra
 
 
+def test_history_point_says_which_session_gives_the_worst_state_and_the_query(
+    store: SampleStore,
+) -> None:
+    """O ponto agrupado diz de qual sessão (pid) vêm o pior estado e a consulta."""
+    store.record(
+        1,
+        T0,
+        [
+            session(pid=10, query="SELECT lenta", query_seconds=40),
+            session(pid=11, state="idle_in_transaction", query="UPDATE x", query_seconds=2),
+            session(pid=12, state="idle", state_seconds=5),
+        ],
+    )
+    (bucket,) = store.history(1, KEY, since=T0, until=T0 + dt.timedelta(minutes=1))["buckets"]
+    assert bucket["sessions"] == 3
+    assert bucket["worst_pid"] == 11  # parada com transação é o pior estado
+    assert bucket["query_pid"] == 10  # a consulta mostrada é a da sessão mais longa
+    assert bucket["query"] == "SELECT lenta"
+    assert bucket["query_state"] == "active"
+
+
+def test_rollback_is_the_worst_state_and_its_duration_is_kept(store: SampleStore) -> None:
+    """Rollback tem estado próprio, vem antes das outras e
+    o ponto diz quanto o rollback durou (primeira à última leitura seguida mais um intervalo)."""
+    for n in range(4):  # 4 leituras seguidas em rollback = 90 s vistos + 30 s de intervalo
+        store.record(
+            1,
+            T0 + dt.timedelta(seconds=30 * n),
+            [
+                session(pid=10, state="rolling_back", state_seconds=30 * n, query="INSERT INTO t"),
+                session(pid=11, state="idle_in_transaction", query="UPDATE x"),
+            ],
+        )
+    store.record(1, T0 + dt.timedelta(seconds=120), [session(pid=10, state="idle", query="")])
+    history = store.history(1, KEY, since=T0, until=T0 + dt.timedelta(hours=1))
+    first, *_, last = history["buckets"]
+    assert first["state"] == "rolling_back"
+    assert first["worst_pid"] == 10  # a sessão em rollback, não a parada com transação
+    assert (first["rolling_back"], first["idle_in_transaction"]) == (1, 1)
+    assert first["rollback_seconds"] == 120
+    assert last["state"] == "idle"
+    assert last["rollback_seconds"] is None  # o rollback já tinha terminado
+
+
+def test_two_rollbacks_of_one_session_are_measured_apart(store: SampleStore) -> None:
+    """Um rollback que termina e outro que começa depois não se somam."""
+    states = ["rolling_back", "rolling_back", "idle", "rolling_back"]
+    for n, state in enumerate(states):
+        store.record(1, T0 + dt.timedelta(seconds=30 * n), [session(state=state)])
+    history = store.history(1, KEY, since=T0, until=T0 + dt.timedelta(hours=1))
+    assert [b["rollback_seconds"] for b in history["buckets"]] == [60, 60, None, 30]
+
+
+def test_locked_rows_and_tables_are_kept_after_the_transaction_ends(store: SampleStore) -> None:
+    """O histórico guarda só contagens e o ponto diz o maior
+    número de linhas e tabelas travadas e a sessão de onde vem."""
+    store.record(
+        1,
+        T0,
+        [
+            session(
+                pid=10,
+                state="idle_in_transaction",
+                trx_rows_modified=900,
+                trx_rows_locked=120,
+                trx_tables_locked=2,
+            ),
+            session(
+                pid=11,
+                state="idle_in_transaction",
+                trx_rows_modified=5,
+                trx_rows_locked=7,
+                trx_tables_locked=1,
+            ),
+            session(pid=12, state="idle"),
+        ],
+    )
+    store.record(1, T0 + dt.timedelta(seconds=30), [session(pid=10, state="idle", query="")])
+    first, last = store.history(1, KEY, since=T0, until=T0 + dt.timedelta(hours=1))["buckets"]
+    assert (first["max_rows_modified"], first["max_rows_locked"], first["max_tables_locked"]) == (
+        900,
+        120,
+        2,
+    )
+    assert first["locked_pid"] == 10  # a que mais mexeu em linhas
+    assert (last["max_rows_locked"], last["max_tables_locked"], last["locked_pid"]) == (
+        None,
+        None,
+        None,
+    )
+    columns = {r["name"] for r in store.db.query("PRAGMA table_info(client_samples)")}
+    assert {"rows_modified", "rows_locked", "tables_locked"} <= columns
+
+
+def test_postgres_has_only_approximate_tables_locked(store: SampleStore) -> None:
+    """O PostgreSQL não conta linhas; só as tabelas com lock, sem inventar linhas."""
+    store.record(1, T0, [session(state="idle_in_transaction", trx_tables_locked=3)])
+    (bucket,) = store.history(1, KEY, since=T0, until=T0 + dt.timedelta(minutes=1))["buckets"]
+    assert (bucket["max_rows_locked"], bucket["max_tables_locked"]) == (None, 3)
+    (sample,), _ = store.session_samples(1, KEY, since=T0, until=T0 + dt.timedelta(minutes=1))
+    assert (sample["rows_locked"], sample["tables_locked"]) == (None, 3)
+
+
+def test_compaction_keeps_the_reading_that_locked_the_most(store: SampleStore) -> None:
+    """Na compactação, por janela de 10 minutos fica a leitura com mais linhas."""
+    for n, locked in enumerate([10, 5000, 30]):
+        store.record(
+            1,
+            T0 + dt.timedelta(seconds=30 * n),
+            [session(state="idle_in_transaction", state_seconds=999 - n, trx_rows_locked=locked)],
+        )
+    store.compact(T0 + dt.timedelta(days=2))
+    ((kept,),) = [
+        (r["rows_locked"],) for r in store.db.query("SELECT rows_locked FROM client_samples")
+    ]
+    assert kept == 5000
+
+
+def test_session_samples_are_one_row_per_session_and_reading(store: SampleStore) -> None:
+    store.record(1, T0, [session(pid=10), session(pid=11, state="idle", state_seconds=5)])
+    store.record(1, T0 + dt.timedelta(seconds=30), [session(pid=10, query_seconds=33)])
+    until = T0 + dt.timedelta(minutes=1)
+    rows, truncated = store.session_samples(1, KEY, since=T0, until=until)
+    assert truncated is False
+    assert [(r["sampled_at"][11:19], r["pid"], r["state"]) for r in rows] == [
+        ("10:00:30", 10, "active"),
+        ("10:00:00", 10, "active"),
+        ("10:00:00", 11, "idle"),
+    ]
+    assert rows[0]["seconds"] == 33
+    assert rows[0]["query"] == "SELECT 1"
+    assert rows[2]["query"] == ""  # a consulta de sessão parada não é guardada
+    only, _ = store.session_samples(1, KEY, since=T0, until=until, pid=11)
+    assert [r["pid"] for r in only] == [11]
+    point, _ = store.session_samples(1, KEY, since=T0, until=T0 + dt.timedelta(seconds=10))
+    assert {r["sampled_at"][11:19] for r in point} == {"10:00:00"}
+
+
 def test_history_groups_many_samples_into_few_points(store: SampleStore) -> None:
     for i in range(0, 24 * 120):  # 24 h a cada 30 s
         store.record(1, T0 + dt.timedelta(seconds=30 * i), [session(query_seconds=i)])
@@ -195,8 +341,8 @@ class FakeSession:
         self.closed = True
 
 
-PG_ROW = (7, "app", "billing", "10.0.0.5", "shop", "active", "SELECT 1", 3, 3, None, 60, "")
-FAST: SamplingSettings = {"interval_seconds": 0, "retention_days": 7}
+PG_ROW = (7, "app", "billing", "10.0.0.5", "shop", "active", "SELECT 1", 3, 3, None, 60, "", None)
+FAST: SamplingSettings = {"interval_seconds": 0, "retention_days": 7, "max_rows": 500_000}
 
 
 def test_sample_once_records_and_reopens_after_errors(store: SampleStore) -> None:
@@ -289,8 +435,10 @@ def test_settings_commands(api: BridgeApi) -> None:
     assert res == {
         "interval_seconds": 30,
         "retention_days": 7,
+        "max_rows": 500_000,
         "interval_range": [5, 3600],
         "retention_range": [1, 90],
+        "max_rows_range": [10_000, 5_000_000],
     }
     res = api.call("sampling.set_settings", {"interval_seconds": 10, "retention_days": 1})
     assert (res["result"]["interval_seconds"], res["result"]["retention_days"]) == (10, 1)
@@ -310,3 +458,140 @@ def test_history_command(api: BridgeApi) -> None:
     assert api.call("clients.history", {**params, "hours": 3})["error"]["code"] == "invalid_params"
     missing = api.call("clients.history", {**params, "id": 999})
     assert missing["error"]["code"] == "connection_not_found"
+
+
+def test_history_sessions_command(api: BridgeApi) -> None:
+    cid = api.call("connections.create", {"connection": FORM, "password": "p"})["result"]["id"]
+    now = dt.datetime.now(dt.UTC)
+    SampleStore(get_database()).record(
+        cid, now - dt.timedelta(minutes=5), [session(), session(pid=11)]
+    )
+    params = {"id": cid, "user": "app", "application": "billing", "client": "10.0.0.5:4000"}
+    res = api.call("clients.history_sessions", params)
+    assert res["ok"] is True, res
+    assert sorted(r["pid"] for r in res["result"]["rows"]) == [10, 11]
+    one = api.call("clients.history_sessions", {**params, "pid": 11})
+    assert [r["pid"] for r in one["result"]["rows"]] == [11]
+    assert (
+        api.call("clients.history_sessions", {**params, "hours": 3})["error"]["code"]
+        == "invalid_params"
+    )
+    assert (
+        api.call("clients.history_sessions", {**params, "pid": "x"})["error"]["code"]
+        == "invalid_params"
+    )
+    assert (
+        api.call("clients.history_sessions", {**params, "start": "ontem"})["error"]["code"]
+        == "invalid_params"
+    )
+    empty = api.call("clients.history_sessions", {**params, "start": now.isoformat()})
+    assert empty["result"]["rows"] == []
+
+
+# --- tamanho do histórico --------------------------------------------------------------
+
+
+def test_stats_show_rows_size_and_period_per_connection(store: SampleStore) -> None:
+    """Tamanho do histórico por conexão e do arquivo local."""
+    store.record(1, T0 - dt.timedelta(hours=1), [session(), session(pid=11)])
+    store.record(1, T0, [session()])
+    stats = store.stats(1000)
+    assert stats["rows"] == 3
+    (conn,) = stats["connections"]
+    assert conn["rows"] == 3
+    assert conn["estimated_bytes"] > 3 * 80
+    assert conn["oldest"] is not None
+    assert conn["newest"] is not None
+    assert conn["oldest"] < conn["newest"]
+    assert stats["db_bytes"] > 0
+    assert stats["max_rows"] == 1000
+
+
+def test_clear_one_connection_or_all(store: SampleStore) -> None:
+    """Limpar o de uma conexão ou todo."""
+    with store.db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO connections (id, name, engine, host, port, username) "
+            "VALUES (2, 'd', 'mysql', 'h', 3306, 'u')"
+        )
+    store.record(1, T0, [session()])
+    store.record(2, T0, [session(), session(pid=11)])
+    assert store.clear(1) == 1
+    assert (store.count(1), store.count(2)) == (0, 2)
+    assert store.clear() == 2
+    assert store.count() == 0
+
+
+def test_compact_keeps_one_row_per_session_state_and_window(store: SampleStore) -> None:
+    """Além de 24 h agrega em janelas de 10 min, mantendo o pior caso."""
+    old = T0 - dt.timedelta(days=2)
+    # 20 amostras de 30 s = 10 minutos da mesma sessão ativa, durações crescentes
+    for i in range(20):
+        store.record(
+            1, old + dt.timedelta(seconds=30 * i), [session(query_seconds=i, state_seconds=i)]
+        )
+    store.record(1, T0 - dt.timedelta(hours=1), [session()])  # recente: não mexe
+    removed = store.compact(T0)
+    assert removed == 19
+    assert store.count() == 2
+    kept = store.db.query("SELECT seconds FROM client_samples ORDER BY sampled_at")
+    assert kept[0]["seconds"] == 19
+
+
+def test_enforce_limit_drops_the_oldest_rows(store: SampleStore) -> None:
+    """Passou do limite, apaga as mais antigas até 90 %."""
+    for i in range(20):
+        store.record(1, T0 + dt.timedelta(minutes=i), [session()])
+    assert store.enforce_limit(20) == 0
+    assert store.enforce_limit(10) == 11  # sobra 9 (90 % de 10)
+    assert store.count() == 9
+    oldest = store.db.query("SELECT min(sampled_at) AS m FROM client_samples")[0]["m"]
+    assert oldest.startswith("2026-12-15T10:11")
+
+
+def test_maintain_respects_retention_and_vacuums_after_big_cleanups(
+    store: SampleStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retenção continua valendo; VACUUM só depois de limpeza grande."""
+    vacuums: list[int] = []
+    monkeypatch.setattr(store.db, "vacuum", lambda: vacuums.append(1))
+    store.record(1, T0 - dt.timedelta(days=9), [session()])
+    store.record(1, T0, [session()])
+    small = store.maintain(T0, 7, 1000)
+    assert small == {"expired": 1, "compacted": 0, "trimmed": 0, "vacuumed": False}
+    assert vacuums == []
+    monkeypatch.setattr("dbcheckup.sampling.store.VACUUM_AFTER_ROWS", 1)
+    store.record(1, T0 - dt.timedelta(days=9), [session()])
+    assert store.maintain(T0, 7, 1000)["vacuumed"] is True
+    assert vacuums == [1]
+
+
+def test_real_vacuum_runs_outside_a_transaction(store: SampleStore) -> None:
+    """O VACUUM real do SQLite roda e devolve o espaço livre."""
+    for i in range(200):
+        store.record(1, T0 + dt.timedelta(seconds=i), [session(query="x" * 400, state="idle")])
+    store.record(1, T0, [session(query="y" * 400)])
+    store.clear()
+    store.db.vacuum()
+    assert store.db.file_stats()[1] == 0
+
+
+def test_max_rows_is_a_setting_with_range() -> None:
+    """Limite de linhas configurável, com faixa."""
+    settings = SettingsStore()
+    assert set_settings(settings, max_rows=20_000)["max_rows"] == 20_000
+    with pytest.raises(ValueError, match="max_rows"):
+        set_settings(settings, max_rows=5)
+
+
+def test_history_commands(api: BridgeApi) -> None:
+    """Comandos da ponte para ver, limpar e compactar."""
+    cid = api.call("connections.create", {"connection": FORM, "password": "p"})["result"]["id"]
+    SampleStore(get_database()).record(cid, T0, [session(), session(pid=11)])
+    stats = api.call("history.stats")["result"]
+    assert stats["rows"] == 2
+    assert stats["names"][str(cid)] == FORM["name"]
+    compact = api.call("history.compact")["result"]
+    assert compact["vacuumed"] is True
+    cleared = api.call("history.clear", {"connection_id": cid})["result"]
+    assert (cleared["deleted"], cleared["stats"]["rows"]) == (2, 0)

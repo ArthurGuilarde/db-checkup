@@ -70,7 +70,7 @@ def test_password_is_not_in_repr() -> None:
         (parse_postgres_version(170012), "postgresql-17", "exact"),
         (parse_postgres_version(160004), "postgresql-17", "nearest"),
         (parse_mysql_version("8.4.13"), "mysql-8.4", "exact"),
-        (parse_mysql_version("8.0.40"), "mysql-8.4", "nearest"),
+        (parse_mysql_version("8.0.40"), "mysql-8.0", "exact"),
         (parse_mysql_version("10.11.6-MariaDB"), "mysql-8.4", "nearest"),
     ],
 )

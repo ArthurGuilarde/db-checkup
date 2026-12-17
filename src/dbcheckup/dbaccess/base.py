@@ -67,6 +67,8 @@ class ConnectionParams:
     statement_timeout_ms: int = STATEMENT_TIMEOUT_MS
     # somente leitura por padrão (ADR-008): só uma intervenção confirmada abre sessão de escrita
     read_only: bool = True
+    # PostgreSQL: não impõe `statement_timeout` à sessão, para ela ver o valor do servidor
+    inherit_timeouts: bool = False
 
 
 class ServerVersionDict(TypedDict):
@@ -157,7 +159,7 @@ _own: dict[int, tuple[str, int, int]] = {}
 
 
 def remember_own_session(session: object, host: str, port: int, pid: int) -> None:
-    """Anota uma sessão aberta pelo app (: o app não cancela nem encerra as próprias)."""
+    """Anota uma sessão aberta pelo app (o app não cancela nem encerra as próprias)."""
     with _own_lock:
         _own[id(session)] = (host.lower(), port, pid)
 

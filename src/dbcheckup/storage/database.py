@@ -56,6 +56,19 @@ class Database:
         with self._lock:
             return list(self._conn.execute(sql, params).fetchall())
 
+    def vacuum(self) -> None:
+        """Devolve ao disco o espaço livre do arquivo (VACUUM; precisa rodar fora de transação)."""
+        with self._lock:
+            self._conn.execute("VACUUM")
+
+    def file_stats(self) -> tuple[int, int]:
+        """(tamanho do arquivo em bytes, bytes livres que o VACUUM devolveria)."""
+        with self._lock:
+            page = int(self._conn.execute("PRAGMA page_size").fetchone()[0])
+            pages = int(self._conn.execute("PRAGMA page_count").fetchone()[0])
+            free = int(self._conn.execute("PRAGMA freelist_count").fetchone()[0])
+        return pages * page, free * page
+
     def migrate(self, migrations: Sequence[Migration] = MIGRATIONS) -> list[int]:
         """Aplica, em ordem, as migrações acima da versão gravada. Devolve as aplicadas."""
         versions = [m.version for m in migrations]

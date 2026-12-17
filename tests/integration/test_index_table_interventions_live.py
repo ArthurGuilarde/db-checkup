@@ -180,9 +180,32 @@ def test_analyze_and_vacuum_a_postgres_table(pg_db: SampleDatabase) -> None:
         api.call("connections.close", {"id": cid})
 
 
-def test_maintenance_is_postgres_only(mysql_db: SampleDatabase) -> None:
+def test_vacuum_is_postgres_only_and_mysql_has_analyze_and_optimize(
+    mysql_db: SampleDatabase,
+) -> None:
     api = BridgeApi()
     ids = [i["id"] for i in api.call("interventions.list", {"engine": "mysql"})["result"]]
-    assert "mysql.tables.analyze" not in ids
     assert "mysql.tables.vacuum" not in ids
-    assert "mysql.indexes.drop" in ids
+    assert {"mysql.tables.analyze", "mysql.tables.optimize", "mysql.indexes.drop"} <= set(ids)
+
+
+def test_analyze_and_optimize_a_mysql_table(mysql_db: SampleDatabase) -> None:
+    api = BridgeApi()
+    cid = _connection(api, mysql_db)
+    try:
+        for action in ("analyze", "optimize"):
+            res = api.call(
+                "interventions.run",
+                {
+                    "id": cid,
+                    "intervention": f"mysql.tables.{action}",
+                    "params": {"schema": mysql_db.database, "table": "orders"},
+                    "confirmed": True,
+                },
+            )
+            assert res["ok"] is True, res
+            entry = res["result"]["entry"]
+            assert entry["status"] == "ok", entry
+            assert action.upper() in entry["sql"]
+    finally:
+        api.call("connections.close", {"id": cid})

@@ -92,6 +92,7 @@ export function diagnosticsResult(change: Partial<DiagnosticsResult> = {}): Diag
     errors: [],
     rules_run: 1,
     duration_ms: 12,
+    cancelled: false,
     ...change,
   };
 }
@@ -133,22 +134,29 @@ export function tablesIndexesResult(change: Partial<TablesIndexesResult> = {}): 
       engine: "postgresql",
       stats_since: "2026-12-01",
       index_sizes_available: true,
+      table_stats_available: true,
+      stats_since_days: 15,
+      usage_supported: false,
+      usage_note: null,
+      usage_history_days: null,
       truncated: false,
       tables: [
-        { schema: "public", name: "orders", estimated_rows: 20000, data_bytes: 1253376, index_bytes: 2555904, total_bytes: 3842048, full_scan_rows: 0, index_rows: 12, has_primary_key: true, index_count: 5 },
-        { schema: "public", name: "audit_log", estimated_rows: 2000, data_bytes: 106496, index_bytes: 0, total_bytes: 147456, full_scan_rows: 24000, index_rows: 0, has_primary_key: false, index_count: 0 },
-        { schema: "public", name: "customers", estimated_rows: 5000, data_bytes: 475136, index_bytes: 778240, total_bytes: 1286144, full_scan_rows: 0, index_rows: 0, has_primary_key: true, index_count: 3 },
+        { schema: "public", name: "orders", estimated_rows: 20000, data_bytes: 1253376, index_bytes: 2555904, total_bytes: 3842048, full_scan_rows: 0, index_rows: 12, has_primary_key: true, index_count: 5, free_bytes: null, free_pct: null, stats_updated_at: null, stats_age_days: null, last_used_at: null, last_used_days: null, inserts: null, updates: null, deletes: null, usage_status: "unknown", usage_window_days: null },
+        { schema: "public", name: "audit_log", estimated_rows: 2000, data_bytes: 106496, index_bytes: 0, total_bytes: 147456, full_scan_rows: 24000, index_rows: 0, has_primary_key: false, index_count: 0, free_bytes: null, free_pct: null, stats_updated_at: null, stats_age_days: null, last_used_at: null, last_used_days: null, inserts: null, updates: null, deletes: null, usage_status: "unknown", usage_window_days: null },
+        { schema: "public", name: "customers", estimated_rows: 5000, data_bytes: 475136, index_bytes: 778240, total_bytes: 1286144, full_scan_rows: 0, index_rows: 0, has_primary_key: true, index_count: 3, free_bytes: null, free_pct: null, stats_updated_at: null, stats_age_days: null, last_used_at: null, last_used_days: null, inserts: null, updates: null, deletes: null, usage_status: "unknown", usage_window_days: null },
       ],
       indexes: [
-        { schema: "public", table: "orders", name: "orders_pkey", columns: "id", is_primary: true, is_unique: true, bytes: 466944, rows_read: 23, backs_constraint: true, definition: "CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id);" },
-        { schema: "public", table: "orders", name: "idx_orders_customer_dup", columns: "customer_id", is_primary: false, is_unique: false, bytes: 360448, rows_read: 0, backs_constraint: false, definition: "CREATE INDEX idx_orders_customer_dup ON public.orders USING btree (customer_id);" },
-        { schema: "public", table: "customers", name: "idx_customers_created_at", columns: "created_at", is_primary: false, is_unique: false, bytes: 221184, rows_read: 0, backs_constraint: false, definition: "CREATE INDEX idx_customers_created_at ON public.customers USING btree (created_at);" },
+        { schema: "public", table: "orders", name: "orders_pkey", columns: "id", is_primary: true, is_unique: true, bytes: 466944, rows_read: 23, backs_constraint: true, definition: "CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id);", last_used_at: null, last_used_days: null, usage_status: "unknown", usage_window_days: null },
+        { schema: "public", table: "orders", name: "idx_orders_customer_dup", columns: "customer_id", is_primary: false, is_unique: false, bytes: 360448, rows_read: 0, backs_constraint: false, definition: "CREATE INDEX idx_orders_customer_dup ON public.orders USING btree (customer_id);", last_used_at: null, last_used_days: null, usage_status: "unknown", usage_window_days: null },
+        { schema: "public", table: "customers", name: "idx_customers_created_at", columns: "created_at", is_primary: false, is_unique: false, bytes: 221184, rows_read: 0, backs_constraint: false, definition: "CREATE INDEX idx_customers_created_at ON public.customers USING btree (created_at);", last_used_at: null, last_used_days: null, usage_status: "unknown", usage_window_days: null },
       ],
     },
+    limits: {},
     findings: [duplicate, finding(), unused],
     errors: [],
     rules_run: 7,
     duration_ms: 30,
+    cancelled: false,
     ...change,
   };
 }
@@ -168,6 +176,9 @@ export function clientSession(change: Partial<ClientSession> = {}): ClientSessio
     xact_seconds: 3,
     connected_seconds: 600,
     wait: "",
+    trx_rows_modified: null,
+    trx_rows_locked: null,
+    trx_tables_locked: null,
     own: false,
     ...change,
   };
@@ -229,6 +240,7 @@ export function clientsResult(change: Partial<ClientsResult> = {}): ClientsResul
     errors: [],
     rules_run: 2,
     duration_ms: 9,
+    cancelled: false,
     ...change,
   };
 }

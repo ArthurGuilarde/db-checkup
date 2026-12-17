@@ -1,0 +1,60 @@
+{
+  "id": "mysql.clients.rolling_back",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "clients",
+  "title": {
+    "pt": "Transação sendo desfeita (rollback)",
+    "en": "Transaction being rolled back"
+  },
+  "technical_term": "information_schema.INNODB_TRX (trx_state = ROLLING BACK)",
+  "query": {
+    "sql": "SELECT t.processlist_id AS pid, COALESCE(CONVERT(t.processlist_user USING utf8mb4), '—') AS user_name, COALESCE(CONVERT(pa.attr_value USING utf8mb4), '—') AS app, COALESCE(CONVERT(t.processlist_host USING utf8mb4), '—') AS client_addr, COALESCE(CONVERT(t.processlist_db USING utf8mb4), '—') AS database_name, t.processlist_command AS state, LEFT(COALESCE((SELECT es.sql_text FROM performance_schema.events_statements_current es WHERE es.thread_id = t.thread_id ORDER BY es.event_id DESC LIMIT 1), ''), 2000) AS query, CASE WHEN t.processlist_command = 'Sleep' THEN COALESCE( LEAST(t.processlist_time, GREATEST(ROUND( (SELECT CAST(g.variable_value AS DECIMAL(20, 3)) FROM performance_schema.global_status g WHERE g.variable_name = 'Uptime') - (SELECT es.timer_end FROM performance_schema.events_statements_current es WHERE es.thread_id = t.thread_id ORDER BY es.event_id DESC LIMIT 1) / 1e12 ), 0)), t.processlist_time, 0) ELSE COALESCE(t.processlist_time, 0) END AS idle_seconds, COALESCE(TIMESTAMPDIFF(SECOND, x.trx_started, NOW()), 0) AS xact_seconds, x.trx_rows_modified AS rows_modified, x.trx_rows_locked AS rows_locked FROM information_schema.innodb_trx x JOIN performance_schema.threads t ON t.processlist_id = x.trx_mysql_thread_id LEFT JOIN performance_schema.session_connect_attrs pa ON pa.processlist_id = t.processlist_id AND pa.attr_name = 'program_name' WHERE x.trx_state = 'ROLLING BACK' AND t.processlist_id <> CONNECTION_ID() ORDER BY idle_seconds DESC, pid",
+    "columns": [
+      "pid",
+      "user_name",
+      "app",
+      "client_addr",
+      "database_name",
+      "state",
+      "query",
+      "idle_seconds",
+      "xact_seconds",
+      "rows_modified",
+      "rows_locked"
+    ]
+  },
+  "finding": {
+    "object": "{pid} · {user_name}@{client_addr} · {app}"
+  },
+  "severity": "info",
+  "explanation": {
+    "pt": "A sessão {pid} ({user_name}, {app}, de {client_addr}, banco {database_name}) está com a transação sendo desfeita (rollback) há {xact_seconds} s: {rows_modified} linhas alteradas para desfazer e {rows_locked} linhas ainda travadas. O servidor está trabalhando para voltar tudo ao que era; isso pode demorar tanto quanto a transação levou para alterar. Última consulta: {query}",
+    "en": "Session {pid} ({user_name}, {app}, from {client_addr}, database {database_name}) has a transaction being rolled back for {xact_seconds} s: {rows_modified} modified rows to undo and {rows_locked} rows still locked. The server is working to restore everything; this can take as long as the transaction took to change the data. Last query: {query}"
+  },
+  "suggestion": {
+    "pt": "Deixe o rollback terminar: não há COMMIT a fazer e encerrar a sessão de novo não acelera nada (o servidor continua desfazendo). Acompanhe pelo comando sugerido. Se outras sessões estiverem esperando pelas linhas travadas, elas liberam quando o rollback acabar.",
+    "en": "Let the rollback finish: there is no COMMIT to run and killing the session again does not speed it up (the server keeps undoing). Follow it with the suggested command. If other sessions wait for the locked rows, they are released when the rollback ends."
+  },
+  "suggested_sql": {
+    "sql": "SELECT trx_mysql_thread_id, trx_state, trx_rows_modified, trx_rows_locked FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = {pid};",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-threads-table.html",
+      "title": "MySQL 8.4: The threads Table"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/information-schema-innodb-trx-table.html",
+      "title": "MySQL 8.4: The INFORMATION_SCHEMA INNODB_TRX Table"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_wait_timeout",
+      "title": "MySQL 8.4: wait_timeout"
+    }
+  ]
+}

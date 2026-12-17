@@ -1,0 +1,405 @@
+"""Leitor das consultas mais pesadas: `pg_stat_statements` e o digest do `performance_schema`."""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import re
+from typing import Any, Literal, TypedDict
+
+from dbcheckup.dbaccess import DbAccessError, ErrorKind, Session
+from dbcheckup.server import NotReadOnlyError, extract_tables
+
+DEFAULT_LIMIT = 20
+MAX_LIMIT = 200
+#: quantas linhas o servidor ordena e entrega antes do filtro por tabela e do corte
+MAX_CANDIDATES = 3000
+
+Sort = Literal["total_time", "mean_time", "calls", "rows_read"]
+SORTS: tuple[str, ...] = ("total_time", "mean_time", "calls", "rows_read")
+
+PG_HOWTO = (
+    "shared_preload_libraries = 'pg_stat_statements' (precisa reiniciar o servidor) "
+    "e CREATE EXTENSION pg_stat_statements; no banco"
+)
+PG_CREATE_INTERVENTION = "postgresql.pgss.create_extension"
+MYSQL_HOWTO = (
+    "UPDATE performance_schema.setup_consumers SET ENABLED = 'YES' WHERE NAME = 'statements_digest'"
+)
+MYSQL_DIGEST_INTERVENTION = "mysql.perf.enable_statements_digest"
+
+_PG_SYSTEM_TEXT = re.compile(
+    r"pg_stat_statements|pg_catalog|information_schema|\bpg_(?:stat_\w+|settings|class|roles"
+    r"|database|namespace|attribute|index|locks|extension|type|proc)\b",
+    re.IGNORECASE,
+)
+_MY_SYSTEM_TEXT = re.compile(
+    r"performance_schema|information_schema|\bmysql\.\w+|\bsys\.\w+", re.IGNORECASE
+)
+_MY_SYSTEM_SCHEMAS = {"mysql", "sys", "information_schema", "performance_schema"}
+_HIDDEN_TEXT = "<insufficient privilege>"
+_DIGEST_TRUNCATED = 1024  # `max_digest_length` padrão: acima disso o texto vem cortado
+
+
+class TableRef(TypedDict):
+    schema: str
+    name: str
+
+
+class HeavyQuery(TypedDict):
+    rank: int
+    #: identifica a consulta normalizada (banco ou schema, usuário e texto): chave dos snapshots
+    key: str
+    #: banco (PostgreSQL) ou schema (MySQL) onde rodou; "" quando o servidor não diz
+    schema: str
+    #: só o PostgreSQL separa por usuário
+    user: str | None
+    #: texto normalizado completo (sem valores), como o servidor guarda
+    sql: str
+    #: MySQL: um exemplo com valores reais, pode conter dados de clientes
+    sample_sql: str | None
+    calls: int
+    total_ms: float
+    mean_ms: float
+    max_ms: float
+    #: linhas devolvidas (PostgreSQL) ou enviadas (MySQL)
+    rows: int
+    #: MySQL: linhas examinadas; PostgreSQL: blocos de buffer lidos (aproximado)
+    rows_read: int
+    #: execuções sem índice (MySQL; None no PostgreSQL)
+    no_index_calls: int | None
+    tables: list[TableRef]
+    #: o texto veio cortado pelo servidor
+    truncated: bool
+    first_seen: str | None
+    last_seen: str | None
+
+
+class HeavyQueriesResult(TypedDict):
+    engine: str
+    available: bool
+    #: pgss_missing | pgss_needs_restart | pgss_unreadable | digest_off | permission_denied
+    #: | not_available
+    reason: str | None
+    howto: str | None
+    #: id da intervenção que liga a fonte, quando o app consegue
+    intervention: str | None
+    #: início do acumulado (ISO 8601 UTC) e momento da leitura
+    since: str | None
+    until: str
+    sort: str
+    limit: int
+    table: str | None
+    include_system: bool
+    #: sempre True: os contadores são acumulados, não por horário
+    accumulated: bool
+    #: o que `rows_read` conta: rows_examined (MySQL) ou blocks (PostgreSQL, aproximado)
+    rows_read_kind: str
+    #: quantas linhas o servidor entregou antes dos filtros e do corte
+    candidates: int
+    #: quantas passaram nos filtros (antes do corte em `limit`)
+    matched: int
+    #: consultas cujo texto o usuário não pode ver (PostgreSQL)
+    hidden: int
+    queries: list[HeavyQuery]
+
+
+def _iso(moment: dt.datetime | None) -> str | None:
+    return moment.astimezone(dt.UTC).isoformat(timespec="seconds") if moment else None
+
+
+def _text(value: Any) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return "" if value is None else str(value)
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float(value: Any) -> float:
+    try:
+        return round(float(value or 0), 3)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _key(engine: str, schema: str, user: str | None, sql: str) -> str:
+    raw = "\x00".join((engine, schema, user or "", sql))
+    return hashlib.sha1(raw.encode("utf-8"), usedforsecurity=False).hexdigest()[:20]
+
+
+def parse_table_filter(value: str | None) -> tuple[str, str] | None:
+    """`shop.orders` -> ("shop", "orders"); `orders` -> ("", "orders"); vazio -> None."""
+    text = (value or "").strip().strip('`"')
+    if not text:
+        return None
+    if "." in text:
+        schema, _, name = text.rpartition(".")
+        return schema.strip('`"'), name.strip('`"')
+    return "", text
+
+
+def _matches(tables: list[TableRef], wanted: tuple[str, str]) -> bool:
+    schema, name = wanted
+    for found in tables:
+        if found["name"].lower() != name.lower():
+            continue
+        if not schema or not found["schema"] or found["schema"].lower() == schema.lower():
+            return True
+    return False
+
+
+def _tables(sql: str) -> list[TableRef]:
+    seen: list[TableRef] = []
+    for schema, name in extract_tables(sql):
+        ref: TableRef = {"schema": schema, "name": name}
+        if ref not in seen:
+            seen.append(ref)
+    return seen
+
+
+def _empty(  # noqa: PLR0913, PLR0917
+    engine: str,
+    now: dt.datetime,
+    params: dict[str, Any],
+    reason: str,
+    howto: str | None = None,
+    intervention: str | None = None,
+) -> HeavyQueriesResult:
+    return {
+        "engine": engine,
+        "available": False,
+        "reason": reason,
+        "howto": howto,
+        "intervention": intervention,
+        "since": None,
+        "until": _iso(now) or "",
+        "sort": params["sort"],
+        "limit": params["limit"],
+        "table": params["table"],
+        "include_system": params["include_system"],
+        "accumulated": True,
+        "rows_read_kind": "blocks" if engine == "postgresql" else "rows_examined",
+        "candidates": 0,
+        "matched": 0,
+        "hidden": 0,
+        "queries": [],
+    }
+
+
+def _finish(
+    result: HeavyQueriesResult, items: list[HeavyQuery], wanted: tuple[str, str] | None
+) -> HeavyQueriesResult:
+    if wanted:
+        items = [q for q in items if _matches(q["tables"], wanted)]
+    result["matched"] = len(items)
+    top = items[: result["limit"]]
+    for rank, item in enumerate(top, 1):
+        item["rank"] = rank
+    result["queries"] = top
+    return result
+
+
+# --- PostgreSQL ----------------------------------------------------------------------------------
+
+_PG_EXTENSION = "SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'pg_stat_statements'"
+_PG_PRELOADED = (
+    "SELECT 1 WHERE position('pg_stat_statements' in "
+    "coalesce(current_setting('shared_preload_libraries', true), '')) > 0"
+)
+_PG_RESET = "SELECT stats_reset FROM pg_stat_statements_info"
+
+
+def _pg_statement_sql(major: int, sort: str) -> str:
+    if major >= 13:  # noqa: PLR2004
+        total, mean, high = "total_exec_time", "mean_exec_time", "max_exec_time"
+    else:
+        total, mean, high = "total_time", "mean_time", "max_time"
+    order = {
+        "total_time": f"s.{total}",
+        "mean_time": f"s.{mean}",
+        "calls": "s.calls",
+        "rows_read": "(s.shared_blks_hit + s.shared_blks_read)",
+    }[sort]
+    return f"""
+SELECT r.rolname, coalesce(d.datname, ''), s.query, s.calls, s.{total}, s.{mean}, s.{high},
+       s.rows, s.shared_blks_hit + s.shared_blks_read
+FROM pg_stat_statements s
+JOIN pg_catalog.pg_roles r ON r.oid = s.userid
+LEFT JOIN pg_catalog.pg_database d ON d.oid = s.dbid
+ORDER BY {order} DESC NULLS LAST, s.calls DESC LIMIT {MAX_CANDIDATES}
+"""
+
+
+def _read_postgres(
+    session: Session, now: dt.datetime, params: dict[str, Any]
+) -> HeavyQueriesResult:
+    if not session.fetch_all(_PG_EXTENSION):
+        if session.fetch_all(_PG_PRELOADED):
+            return _empty("postgresql", now, params, "pgss_missing", None, PG_CREATE_INTERVENTION)
+        return _empty("postgresql", now, params, "pgss_needs_restart", PG_HOWTO)
+    try:
+        rows = session.fetch_all(_pg_statement_sql(session.server_version.major, params["sort"]))
+    except DbAccessError as exc:
+        if exc.kind in (ErrorKind.PERMISSION_DENIED, ErrorKind.QUERY_FAILED):
+            return _empty("postgresql", now, params, "pgss_unreadable", PG_HOWTO)
+        raise
+    result = _empty("postgresql", now, params, "")
+    result["available"], result["reason"] = True, None
+    try:
+        reset = session.fetch_all(_PG_RESET)
+        if reset and reset[0][0] is not None:
+            result["since"] = _iso(reset[0][0])
+    except DbAccessError:
+        pass  # antes do PostgreSQL 14 não há data do reset
+    result["candidates"] = len(rows)
+    items: list[HeavyQuery] = []
+    for role, database, query, calls, total, mean, high, returned, blocks in rows:
+        sql = _text(query)
+        if sql == _HIDDEN_TEXT:
+            result["hidden"] += 1
+            continue
+        if not params["include_system"] and _PG_SYSTEM_TEXT.search(sql):
+            continue
+        user, schema = _text(role), _text(database)
+        items.append(
+            {
+                "rank": 0,
+                "key": _key("postgresql", schema, user, sql),
+                "schema": schema,
+                "user": user,
+                "sql": sql,
+                "sample_sql": None,
+                "calls": _int(calls),
+                "total_ms": _float(total),
+                "mean_ms": _float(mean),
+                "max_ms": _float(high),
+                "rows": _int(returned),
+                "rows_read": _int(blocks),
+                "no_index_calls": None,
+                "tables": _tables(sql),
+                "truncated": False,
+                "first_seen": None,
+                "last_seen": None,
+            }
+        )
+    return _finish(result, items, params["wanted"])
+
+
+# --- MySQL ---------------------------------------------------------------------------------------
+
+_MY_CONSUMER = (
+    "SELECT ENABLED FROM performance_schema.setup_consumers WHERE NAME = 'statements_digest'"
+)
+_MY_ORDER = {
+    "total_time": "SUM_TIMER_WAIT",
+    "mean_time": "AVG_TIMER_WAIT",
+    "calls": "COUNT_STAR",
+    "rows_read": "SUM_ROWS_EXAMINED",
+}
+
+
+def _mysql_digest_sql(sort: str) -> str:
+    return f"""
+SELECT SCHEMA_NAME, DIGEST_TEXT, QUERY_SAMPLE_TEXT, COUNT_STAR, SUM_TIMER_WAIT, AVG_TIMER_WAIT,
+       MAX_TIMER_WAIT, SUM_ROWS_SENT, SUM_ROWS_EXAMINED, SUM_NO_INDEX_USED,
+       UNIX_TIMESTAMP(FIRST_SEEN), UNIX_TIMESTAMP(LAST_SEEN)
+FROM performance_schema.events_statements_summary_by_digest
+WHERE DIGEST_TEXT IS NOT NULL
+ORDER BY {_MY_ORDER[sort]} DESC, COUNT_STAR DESC LIMIT {MAX_CANDIDATES}
+"""
+
+
+def _ms(picoseconds: Any) -> float:
+    return _float(_int(picoseconds) / 1e9)
+
+
+def _read_mysql(session: Session, now: dt.datetime, params: dict[str, Any]) -> HeavyQueriesResult:
+    try:
+        rows = session.fetch_all(_mysql_digest_sql(params["sort"]))
+        consumer = session.fetch_all(_MY_CONSUMER)
+    except DbAccessError as exc:
+        if exc.kind == ErrorKind.PERMISSION_DENIED:
+            return _empty("mysql", now, params, "permission_denied")
+        if exc.kind == ErrorKind.QUERY_FAILED:
+            return _empty("mysql", now, params, "not_available")
+        raise
+    digest_off = not consumer or str(consumer[0][0]).upper() != "YES"
+    if digest_off and not rows:
+        return _empty("mysql", now, params, "digest_off", MYSQL_HOWTO, MYSQL_DIGEST_INTERVENTION)
+    result = _empty("mysql", now, params, "")
+    result["available"] = True
+    result["reason"] = "digest_off" if digest_off else None
+    if digest_off:
+        result["howto"], result["intervention"] = MYSQL_HOWTO, MYSQL_DIGEST_INTERVENTION
+    result["candidates"] = len(rows)
+    first: dt.datetime | None = None
+    items: list[HeavyQuery] = []
+    for row in rows:
+        schema_name, digest, sample, calls, total, mean, high, sent, examined, no_index, *seen = row
+        sql, schema = _text(digest), _text(schema_name)
+        moments = [
+            dt.datetime.fromtimestamp(float(s), dt.UTC) if s is not None else None for s in seen
+        ]
+        if moments[0] is not None:
+            first = moments[0] if first is None else min(first, moments[0])
+        if not params["include_system"] and (
+            schema.lower() in _MY_SYSTEM_SCHEMAS or _MY_SYSTEM_TEXT.search(sql)
+        ):
+            continue
+        items.append(
+            {
+                "rank": 0,
+                "key": _key("mysql", schema, None, sql),
+                "schema": schema,
+                "user": None,
+                "sql": sql,
+                "sample_sql": _text(sample) or None,
+                "calls": _int(calls),
+                "total_ms": _ms(total),
+                "mean_ms": _ms(mean),
+                "max_ms": _ms(high),
+                "rows": _int(sent),
+                "rows_read": _int(examined),
+                "no_index_calls": _int(no_index),
+                "tables": _tables(sql),
+                "truncated": len(sql) >= _DIGEST_TRUNCATED,
+                "first_seen": _iso(moments[0]),
+                "last_seen": _iso(moments[1]),
+            }
+        )
+    result["since"] = _iso(first)
+    return _finish(result, items, params["wanted"])
+
+
+def read_heavy_queries(  # noqa: PLR0913
+    session: Session,
+    *,
+    sort: str = "total_time",
+    limit: int = DEFAULT_LIMIT,
+    table: str | None = None,
+    include_system: bool = False,
+    now: dt.datetime | None = None,
+) -> HeavyQueriesResult:
+    """As top `limit` consultas por `sort`, de todo o servidor ou só as que citam `table`."""
+    if not session.read_only:
+        raise NotReadOnlyError("A leitura das consultas pesadas só roda em sessão somente leitura.")
+    if sort not in SORTS:
+        raise ValueError(f"ordenação desconhecida: {sort}")
+    wanted = parse_table_filter(table)
+    params: dict[str, Any] = {
+        "sort": sort,
+        "limit": max(1, min(int(limit), MAX_LIMIT)),
+        "table": table.strip() if table and table.strip() else None,
+        "include_system": include_system,
+        "wanted": wanted,
+    }
+    now = now or dt.datetime.now(dt.UTC)
+    if session.server_version.engine == "mysql":
+        return _read_mysql(session, now, params)
+    return _read_postgres(session, now, params)

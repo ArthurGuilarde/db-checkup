@@ -119,6 +119,22 @@ class MySqlSession:
             row = cursor.fetchone()
         return row[0] if row else None
 
+    def set_statement_timeout(self, timeout_ms: int) -> None:
+        """Tempo limite das próximas consultas desta sessão.
+
+        O limite do servidor (`MAX_EXECUTION_TIME`) só vale para SELECT, que é o que as regras
+        rodam; o do lado do cliente sobe junto para a conexão não cair antes do servidor.
+        """
+        if self._version.product == "mysql":
+            self._execute(f"SET SESSION MAX_EXECUTION_TIME = {int(timeout_ms)}")
+        seconds = max(1, int(timeout_ms) // 1000) + 5
+        conn: Any = self._conn
+        conn._read_timeout = seconds
+        conn._write_timeout = seconds
+        sock = getattr(conn, "_sock", None)
+        if sock is not None:
+            sock.settimeout(seconds)
+
     def _execute(self, sql: str) -> None:
         with self._conn.cursor() as cursor:
             cursor.execute(sql)

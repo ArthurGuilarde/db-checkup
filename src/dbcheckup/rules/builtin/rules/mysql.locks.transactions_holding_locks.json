@@ -1,0 +1,134 @@
+{
+  "id": "mysql.locks.transactions_holding_locks",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "locks",
+  "title": {
+    "pt": "Transação segurando locks",
+    "en": "Transaction holding locks"
+  },
+  "technical_term": "information_schema.INNODB_TRX",
+  "query": {
+    "sql": "SELECT t.trx_mysql_thread_id AS holder_pid, COALESCE(CONVERT(th.processlist_user USING utf8mb4), '—') AS holder_user, COALESCE(CONVERT(pa.attr_value USING utf8mb4), '—') AS holder_app, LEFT(COALESCE((SELECT es.sql_text FROM performance_schema.events_statements_current es WHERE es.thread_id = th.thread_id ORDER BY es.event_id DESC LIMIT 1), t.trx_query, ''), 2000) AS holder_query, t.trx_state AS holder_state, t.trx_rows_locked AS rows_locked, t.trx_tables_locked AS tables_locked, t.trx_rows_modified AS rows_modified, GREATEST(0, TIMESTAMPDIFF(SECOND, t.trx_started, NOW())) AS xact_seconds, (SELECT COUNT(DISTINCT w.requesting_engine_transaction_id) FROM performance_schema.data_lock_waits w WHERE CAST(w.blocking_engine_transaction_id AS CHAR) = CAST(t.trx_id AS CHAR)) AS waiters FROM information_schema.innodb_trx t LEFT JOIN performance_schema.threads th ON th.processlist_id = t.trx_mysql_thread_id LEFT JOIN performance_schema.session_connect_attrs pa ON pa.processlist_id = t.trx_mysql_thread_id AND pa.attr_name = 'program_name' WHERE t.trx_mysql_thread_id <> CONNECTION_ID() ORDER BY t.trx_rows_locked DESC, xact_seconds DESC LIMIT 20",
+    "columns": [
+      "holder_pid",
+      "holder_user",
+      "holder_app",
+      "holder_query",
+      "holder_state",
+      "rows_locked",
+      "tables_locked",
+      "rows_modified",
+      "xact_seconds",
+      "waiters"
+    ]
+  },
+  "finding": {
+    "object": "{holder_pid} · {holder_user} · {holder_app}",
+    "conditions": [
+      {
+        "column": "rows_locked",
+        "op": "gte",
+        "param": "lock_holder_min_rows"
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "rows_locked",
+          "op": "gte",
+          "param": "lock_holder_critical_rows"
+        }
+      ],
+      "severity": "critical"
+    },
+    {
+      "conditions": [
+        {
+          "column": "xact_seconds",
+          "op": "gte",
+          "param": "lock_holder_age_critical_seconds"
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "lock_holder_min_rows",
+      "label": {
+        "pt": "Transação segurando locks: listar a partir de (linhas travadas)",
+        "en": "Transaction holding locks: list from (rows locked)"
+      },
+      "explanation": {
+        "pt": "Só aparecem transações com pelo menos esta quantidade de linhas travadas.",
+        "en": "Only transactions with at least this many rows locked are listed."
+      },
+      "group": "locks",
+      "unit": "rows",
+      "default": 1000,
+      "min": 1,
+      "max": 1000000000
+    },
+    {
+      "id": "lock_holder_critical_rows",
+      "label": {
+        "pt": "Transação segurando locks: crítico a partir de (linhas travadas)",
+        "en": "Transaction holding locks: critical from (rows locked)"
+      },
+      "explanation": {
+        "pt": "A partir desta quantidade de linhas travadas a severidade sobe para crítica.",
+        "en": "From this many rows locked the severity becomes critical."
+      },
+      "group": "locks",
+      "unit": "rows",
+      "default": 100000,
+      "min": 1,
+      "max": 1000000000
+    },
+    {
+      "id": "lock_holder_age_critical_seconds",
+      "label": {
+        "pt": "Transação segurando locks: crítico a partir de (s)",
+        "en": "Transaction holding locks: critical from (s)"
+      },
+      "explanation": {
+        "pt": "Uma transação que segura locks aberta há mais tempo que isso vira crítica.",
+        "en": "A transaction holding locks that has been open longer than this becomes critical."
+      },
+      "group": "locks",
+      "unit": "s",
+      "default": 3600,
+      "min": 1,
+      "max": 604800
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {holder_pid} ({holder_user}, {holder_app}) tem uma transação aberta há {xact_seconds} s, no estado {holder_state}, com {rows_locked} linhas travadas em {tables_locked} tabelas ({rows_modified} linhas modificadas). {waiters} transações esperam por ela agora. Mesmo sem ninguém esperando, ela pode travar quem tentar mexer nessas linhas a qualquer momento. Em ROLLING BACK o desfazer já está em andamento e não deve ser interrompido.",
+    "en": "Session {holder_pid} ({holder_user}, {holder_app}) has a transaction open for {xact_seconds} s, in state {holder_state}, with {rows_locked} rows locked on {tables_locked} tables ({rows_modified} rows modified). {waiters} transactions are waiting for it right now. Even with nobody waiting, it can block anyone who touches those rows at any moment. In ROLLING BACK the undo is already in progress and must not be interrupted."
+  },
+  "suggestion": {
+    "pt": "Veja o que a sessão {holder_pid} está fazendo. Se for um processo em lote (RPA, carga), faça COMMIT em blocos menores. Última consulta: {holder_query}",
+    "en": "Check what session {holder_pid} is doing. If it is a batch process (RPA, load), COMMIT in smaller chunks. Last query: {holder_query}"
+  },
+  "suggested_sql": {
+    "sql": "SELECT * FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = {holder_pid};",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/information-schema-innodb-trx-table.html",
+      "title": "MySQL 8.4: INFORMATION_SCHEMA INNODB_TRX"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-data-locks-table.html",
+      "title": "MySQL 8.4: data_locks"
+    }
+  ]
+}

@@ -1,8 +1,11 @@
 import { CircleCheck, Lock, RefreshCw } from "lucide";
 import type { BridgeClient } from "../bridge/client";
 import type { ConnectionRecord, DiagnosticsResult, Finding } from "../bridge/commands";
+import type { InspectionItem } from "../components/inspection";
 import { el } from "../components/dom";
-import { createFinding } from "../components/finding";
+import { rowSelection } from "../components/row-select";
+import { columnTools } from "../components/column-tools";
+import { createFinding, severityBadge } from "../components/finding";
 import { icon } from "../components/icons";
 import { sessionActions } from "../components/session-actions";
 import { fillTemplate, techName } from "../components/tech";
@@ -85,6 +88,128 @@ export function buildLockTree(findings: Finding[]): LockNode[] {
   return roots.sort((a, b) => longest(b) - longest(a));
 }
 
+/** Transação aberta que segura locks, com ou sem gente esperando por ela. */
+export function lockHolders(findings: Finding[]): Finding[] {
+  return findings
+    .filter((f) => f.area === "locks" && f.values.holder_pid !== undefined)
+    .sort((a, b) => Number(b.values.rows_locked ?? b.values.locks_held ?? 0) - Number(a.values.rows_locked ?? a.values.locks_held ?? 0));
+}
+
+function holderCell(text: string, className?: string): HTMLElement {
+  const cell = el("td", className);
+  cell.textContent = text;
+  return cell;
+}
+
+const holderColumns = columnTools("lock-holders");
+
+function holdersSection(
+  findings: Finding[],
+  actions?: BlockerActions,
+  inspect?: LocksDeps["inspect"],
+): HTMLElement | null {
+  const holders = lockHolders(findings);
+  if (!holders.length) return null;
+  const mysql = holders.some((f) => f.values.rows_locked !== undefined);
+  const head = el(
+    "tr",
+    undefined,
+    ...(
+      [
+        "locks.colSession",
+        "locks.colUser",
+        "locks.colApp",
+        "locks.colState",
+        "locks.colAge",
+        mysql ? "locks.colRows" : "locks.colLocks",
+        "locks.colTables",
+        "locks.colWaiters",
+        "locks.colLastQuery",
+      ] as const
+    ).map((key) => bindText(el("th"), key)),
+    el("th"),
+  );
+  const rows = holders.map((f) => {
+    const v = f.values;
+    const rolling = (v.holder_state ?? "").toUpperCase() === "ROLLING BACK";
+    const waiters = Number(v.waiters ?? 0);
+    const query = v.holder_query ?? "";
+    const queryCell = el("td", "holder-query");
+    queryCell.title = query;
+    queryCell.append(techName(query.split("\n")[0]?.slice(0, 90) ?? ""));
+    const last = el("td", "holder-actions");
+    if (waiters > 0) {
+      const link = bindText(el("button", "btn btn-small"), "locks.seeWaiters");
+      link.type = "button";
+      link.dataset.action = "see-waiters";
+      link.addEventListener("click", () => {
+        const node = document.querySelector(`.lock-node[data-pid="${v.holder_pid}"]`);
+        node?.scrollIntoView({ block: "center" });
+      });
+      last.append(link);
+    }
+    if (rolling) {
+      const note = bindText(el("span", "muted holder-rolling"), "locks.rollingBack");
+      last.append(note);
+    } else if (actions && /^\d+$/.test(v.holder_pid ?? "")) {
+      last.append(actions(Number(v.holder_pid)));
+    }
+    const row = el(
+      "tr",
+      `holder-row holder-${f.severity}`,
+      el("td", undefined, severityBadge(f.severity), " ", techName(v.holder_pid ?? "?")),
+      holderCell(v.holder_user ?? "—"),
+      holderCell(v.holder_app ?? "—"),
+      holderCell(v.holder_state ?? "—", rolling ? "holder-state-rolling" : undefined),
+      holderCell(t("locks.ageSeconds", { seconds: v.xact_seconds ?? "0" })),
+      holderCell(v.rows_locked ?? v.locks_held ?? "—"),
+      holderCell(v.tables_locked ?? "—"),
+      holderCell(String(waiters)),
+      queryCell,
+      last,
+    );
+    row.dataset.pid = v.holder_pid ?? "";
+    return row;
+  });
+  const holderTable = el("table", "ti-table holder-table", el("thead", undefined, head), el("tbody", undefined, ...rows));
+  holderColumns.apply(holderTable);
+  // clicar na linha abre os detalhes da transação e a ação de encerrar na Inspeção
+  rowSelection(
+    (tr) => tr.dataset.pid,
+    (key) => {
+      const found = key === null ? undefined : holders.find((f) => f.values.holder_pid === key);
+      if (!found) {
+        inspect?.(null);
+        return;
+      }
+      const v = found.values;
+      const rolling = (v.holder_state ?? "").toUpperCase() === "ROLLING BACK";
+      inspect?.(() => ({
+        kind: "holder",
+        title: `${t("locks.colSession")} ${v.holder_pid} · ${v.holder_user ?? "—"}`,
+        fields: [
+          { label: t("locks.colApp"), value: v.holder_app ?? "—" },
+          { label: t("locks.colState"), value: v.holder_state ?? "—" },
+          { label: t("locks.colAge"), value: t("locks.ageSeconds", { seconds: v.xact_seconds ?? "0" }) },
+          { label: t(v.rows_locked !== undefined ? "locks.colRows" : "locks.colLocks"), value: v.rows_locked ?? v.locks_held ?? "—" },
+          { label: t("locks.colTables"), value: v.tables_locked ?? "—" },
+          { label: t("locks.colWaiters"), value: v.waiters ?? "0" },
+        ],
+        query: v.holder_query ? { label: t("locks.colLastQuery"), sql: v.holder_query } : undefined,
+        findings: [found],
+        actions: !rolling && actions && /^\d+$/.test(v.holder_pid ?? "") ? actions(Number(v.holder_pid)) : null,
+      }));
+    },
+  ).attach(holderTable);
+  return el(
+    "section",
+    "lock-holders",
+    bindText(el("h3"), "locks.holdersTitle"),
+    bindText(el("p", "muted"), "locks.holdersIntro"),
+    el("div", "grid-scroll", holderTable),
+  );
+}
+
 function sessionLine(session: LockSession, role: "blocker" | "blocked"): HTMLElement {
   const line = el("div", `lock-session lock-${role}`);
   bind(line, (node) => {
@@ -153,6 +278,8 @@ export interface LocksDeps {
   connection: (id: number) => ConnectionRecord | undefined;
   askPassword: (record: ConnectionRecord) => Promise<string | null>;
   now?: () => Date;
+  /** Mostra o item selecionado na Inspeção; null limpa. */
+  inspect?: (build: (() => InspectionItem) | null) => void;
 }
 
 export interface LocksView {
@@ -236,6 +363,7 @@ export function createLocksView(client: BridgeClient, deps: LocksDeps): LocksVie
       );
     }
     const tree = buildLockTree(result.findings);
+    const holders = holdersSection(result.findings, (pid) => sessionActions(client, actionDeps, pid), deps.inspect);
     if (tree.length) {
       const waiting = new Set(result.findings.map((f) => f.values.blocked_pid)).size;
       const summary = bind(el("p", "lock-summary"), (node) => {
@@ -243,7 +371,9 @@ export function createLocksView(client: BridgeClient, deps: LocksDeps): LocksVie
       });
       const actions: BlockerActions = (pid) => sessionActions(client, actionDeps, pid);
       parts.push(summary, el("ul", "lock-tree", ...tree.map((node) => renderNode(node, actions))));
-    } else if (!result.errors.length) {
+    }
+    if (holders) parts.push(holders);
+    if (!tree.length && !holders && !result.errors.length) {
       parts.push(
         result.rules_run
           ? el("p", "diag-empty lock-none", icon(CircleCheck), bindText(el("span"), "locks.none"))

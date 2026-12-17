@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { InterventionPreview } from "../bridge/commands";
+import type { InterventionPreview, InterventionRun } from "../bridge/commands";
 import { setLanguage } from "../i18n";
 import { diagnosticsResult } from "../test/fixtures";
 import { fakeClient, type Handler } from "../test/helpers";
-import { interventionDetails, runIntervention } from "./intervention";
+import { doneReport, interventionDetails, runIntervention } from "./intervention";
 
 const record = diagnosticsResult().connection;
 const SQL = "SELECT pg_cancel_backend(91)";
@@ -180,5 +180,70 @@ describe("interventionDetails", () => {
     expect(node.textContent).not.toContain("Efeito esperado");
     setLanguage("pt");
     expect(interventionDetails(preview()).textContent).toContain("Efeito esperado");
+  });
+});
+
+describe("relatório pós-manutenção", () => {
+  it("o diálogo de uma manutenção traz o antes e o depois da tabela; as outras intervenções não", () => {
+    const run = {
+      status: "ok" as const,
+      result: "ok",
+      entry: { ...entry, kind: "intervention" as const, duration_ms: 5 },
+      steps: [],
+      duration_ms: 5,
+    };
+    expect(doneReport(preview(), run).querySelector(".maintenance-report")).toBeNull();
+    const withReport = doneReport(preview(), {
+      ...run,
+      maintenance: {
+        kind: "vacuum" as const,
+        engine: "postgresql",
+        schema: "public",
+        table: "orders",
+        available: true,
+        changed: 1,
+        changes: [{ field: "n_dead_tup", before: 2500, after: 0, changed: true }],
+      },
+    });
+    const box = withReport.querySelector(".maintenance-report");
+    expect(box?.querySelector(".maintenance-does")?.textContent).toContain("VACUUM");
+    expect(box?.querySelector('tr[data-field="n_dead_tup"] .maintenance-after')?.textContent).toBe("0");
+  });
+
+  it("mostra o limite antes e depois e avisa quando só vale depois do reinício", () => {
+    const run = (change: NonNullable<InterventionRun["change"]>): InterventionRun => ({
+      status: "ok",
+      result: "ok",
+      entry: {} as InterventionRun["entry"],
+      steps: [],
+      duration_ms: 4,
+      change,
+    });
+    const done = doneReport(preview(), run({ name: "wait_timeout", unit: "s", before: "28800", after: "600", pending_restart: false, scope: "server" }));
+    expect(done.querySelector(".change-before")?.textContent).toBe("wait_timeout = 8 h");
+    expect(done.querySelector(".change-after")?.textContent).toBe("wait_timeout = 10 min");
+    expect(done.querySelector(".intervention-change .rules-warning")).toBeNull();
+    const pending = doneReport(preview(), run({ name: "max_connections", unit: "count", before: "100", after: "100", pending_restart: true, scope: "server" }));
+    expect(pending.querySelector<HTMLElement>(".intervention-change")?.dataset.pending).toBe("true");
+    expect(pending.querySelector(".intervention-change .rules-warning")?.textContent).toContain("só vale depois de reiniciar");
+    const same = doneReport(preview(), run({ name: "statement_timeout", unit: "ms", before: "0", after: "0", pending_restart: false, scope: "server" }));
+    expect(same.querySelector(".intervention-change .muted")?.textContent).toContain("o mesmo de antes");
+    expect(same.querySelector(".change-after")?.textContent).toBe("statement_timeout = sem limite");
+  });
+
+  it("limite de usuário sem valor próprio mostra que segue o do servidor", () => {
+    const run = (change: NonNullable<InterventionRun["change"]>): InterventionRun => ({
+      status: "ok",
+      result: "ok",
+      entry: {} as InterventionRun["entry"],
+      steps: [],
+      duration_ms: 4,
+      change,
+    });
+    const own = doneReport(preview(), run({ name: "statement_timeout", unit: "ms", before: "", after: "5000", pending_restart: false, scope: "user" }));
+    expect(own.querySelector(".change-before")?.textContent).toBe("statement_timeout = segue o do servidor");
+    expect(own.querySelector(".change-after")?.textContent).toBe("statement_timeout = 5 s");
+    const back = doneReport(preview(), run({ name: "statement_timeout", unit: "ms", before: "5000", after: "", pending_restart: false, scope: "user" }));
+    expect(back.querySelector(".change-after")?.textContent).toBe("statement_timeout = segue o do servidor");
   });
 });

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any
 
 import pytest
@@ -15,8 +16,8 @@ from dbcheckup.dbaccess import (
     parse_mysql_version,
     parse_postgres_version,
 )
-from dbcheckup.inventory import MAX_TABLES, read_inventory
-from dbcheckup.inventory.reader import NotReadOnlyError, mysql_index_definitions
+from dbcheckup.inventory import MAX_TABLES, apply_usage, classify_usage, read_inventory
+from dbcheckup.inventory.reader import NotReadOnlyError, _pg_tables_sql, mysql_index_definitions
 
 
 class ScriptedSession:
@@ -99,6 +100,17 @@ def test_postgres_inventory() -> None:
             "index_rows": 7,
             "has_primary_key": True,
             "index_count": 4,
+            "free_bytes": None,
+            "free_pct": None,
+            "stats_updated_at": None,
+            "stats_age_days": None,
+            "last_used_at": None,
+            "last_used_days": None,
+            "inserts": None,
+            "updates": None,
+            "deletes": None,
+            "usage_status": "unknown",
+            "usage_window_days": None,
         }
     ]
     assert inventory["indexes"][0]["bytes"] == 360448
@@ -121,7 +133,21 @@ def test_large_databases_are_cut_and_flagged() -> None:
     assert inventory["truncated"] is True
 
 
-MY_TABLE = ("shop", "orders", 20000, 1_589_248, 5_242_880, 6_832_128, 0, 12, 1, 5)
+# as duas últimas colunas: DATA_FREE e engine
+MY_TABLE = (
+    "shop",
+    "orders",
+    20000,
+    1_589_248,
+    5_242_880,
+    6_832_128,
+    0,
+    12,
+    1,
+    5,
+    2_097_152,
+    "InnoDB",
+)
 MY_INDEXES = [
     ("shop", "orders", "PRIMARY", "id", 1, 1, 12),
     ("shop", "orders", "idx_orders_status", "status", 0, 0, 0),
@@ -134,10 +160,17 @@ MY_INDEX_COLUMNS = [
 ]
 
 
-def mysql_session(sizes: list[tuple[Any, ...]] | Exception) -> ScriptedSession:
+MY_TABLE_STATS = [("shop", "orders", "2026-11-01T03:00:00", 45)]
+
+
+def mysql_session(
+    sizes: list[tuple[Any, ...]] | Exception,
+    table_stats: list[tuple[Any, ...]] | Exception | None = None,
+) -> ScriptedSession:
     return ScriptedSession(
         {
             "information_schema.tables": [MY_TABLE],
+            "innodb_table_stats": MY_TABLE_STATS if table_stats is None else table_stats,
             "innodb_index_stats": sizes,
             # a consulta das colunas (definição) vem antes: ela também lê statistics
             "s.expression": MY_INDEX_COLUMNS,
@@ -169,6 +202,40 @@ def test_mysql_without_permission_lists_indexes_without_size() -> None:
     assert inventory["index_sizes_available"] is False
     assert [i["bytes"] for i in inventory["indexes"]] == [None, None]
     assert len(inventory["indexes"]) == 2
+
+
+def test_mysql_table_maintenance_columns() -> None:
+    inventory = read_inventory(mysql_session([]))
+    table = inventory["tables"][0]
+    assert table["free_bytes"] == 2_097_152
+    # 2 MiB livres de 6,5 MiB de dados e índices mais os 2 MiB livres
+    assert table["free_pct"] == 23.5
+    assert table["stats_updated_at"] == "2026-11-01T03:00:00"
+    assert table["stats_age_days"] == 45
+    assert inventory["table_stats_available"] is True
+
+
+def test_mysql_without_permission_on_table_stats_keeps_the_rest() -> None:
+    denied = DbAccessError(ErrorKind.PERMISSION_DENIED, "SELECT command denied")
+    inventory = read_inventory(mysql_session([], denied))
+    table = inventory["tables"][0]
+    assert inventory["table_stats_available"] is False
+    assert table["stats_updated_at"] is None
+    assert table["stats_age_days"] is None
+    assert table["free_bytes"] == 2_097_152
+
+
+def test_mysql_table_without_innodb_stats_has_no_date() -> None:
+    inventory = read_inventory(mysql_session([], []))
+    assert inventory["tables"][0]["stats_updated_at"] is None
+    assert inventory["table_stats_available"] is True
+
+
+def test_postgres_has_no_mysql_maintenance_columns() -> None:
+    table = read_inventory(pg_session())["tables"][0]
+    assert table["free_bytes"] is None
+    assert table["free_pct"] is None
+    assert table["stats_updated_at"] is None
 
 
 def test_mysql_other_errors_are_not_hidden() -> None:
@@ -255,3 +322,95 @@ def test_mysql_primary_and_unique_back_constraints() -> None:
     assert inventory["indexes"][1]["definition"] == (
         "CREATE INDEX `idx_orders_status` ON `shop`.`orders` (`status`);"
     )
+
+
+# --- uso recente ------------------------------------------------------------------------
+
+
+def _days_ago(n: int) -> str:
+    return (dt.date.today() - dt.timedelta(days=n)).isoformat()
+
+
+def test_classify_usage_thresholds() -> None:
+    """Ativa até 30 dias, parada até o limite, inativa acima dele."""
+    assert classify_usage(0, 400) == "active"
+    assert classify_usage(30, 400) == "active"
+    assert classify_usage(31, 400) == "idle"
+    assert classify_usage(60, 400) == "idle"
+    assert classify_usage(61, 400) == "inactive"
+    # os limites vêm do usuário
+    assert classify_usage(61, 400, inactivity_days=90) == "idle"
+    assert classify_usage(10, 400, active_days=5) == "idle"
+
+
+def test_classify_usage_without_any_recorded_use() -> None:
+    """Sem uso desde um reset recente não dá para afirmar inatividade."""
+    assert classify_usage(None, 10) == "insufficient"
+    assert classify_usage(None, 59) == "insufficient"
+    assert classify_usage(None, 60) == "inactive"
+    assert classify_usage(None, 400) == "inactive"
+    assert classify_usage(None, None) == "unknown"
+
+
+def pg_usage_session(since: str) -> ScriptedSession:
+    table = (*PG_TABLE, None, None, None, None, 10, 5, 1)  # nunca usada
+    head = ("public", "customers", 10, 1, 1, 2, 0, 0, True, 1, None, None)
+    used = (*head, "2026-12-10 10:00", 6, 100, 20, 3)
+    idx_old = (*PG_INDEX, "2026-09-01 08:00", 106)
+    return pg_session(
+        **{
+            "pg_stat_user_tables": [table, used],
+            "pg_stat_user_indexes": [idx_old],
+            "pg_stat_database": [(since,)],
+        }
+    )
+
+
+def test_postgres_usage_columns_and_status() -> None:
+    """Data do último uso, contagens e selo por tabela e índice."""
+    inventory = apply_usage(read_inventory(pg_usage_session(_days_ago(400))), {})
+    assert inventory["usage_supported"] is True
+    assert inventory["stats_since_days"] == 400
+    never, recent = inventory["tables"]
+    assert (never["last_used_at"], never["usage_status"]) == (None, "inactive")
+    assert never["inserts"] == 10
+    assert (recent["last_used_at"], recent["last_used_days"]) == ("2026-12-10 10:00", 6)
+    assert (recent["inserts"], recent["updates"], recent["deletes"]) == (100, 20, 3)
+    assert recent["usage_status"] == "active"
+    index = inventory["indexes"][0]
+    assert (index["last_used_days"], index["usage_status"]) == (106, "inactive")
+
+
+def test_postgres_recent_reset_gives_insufficient_data() -> None:
+    inventory = apply_usage(read_inventory(pg_usage_session(_days_ago(5))), {})
+    never = inventory["tables"][0]
+    assert never["usage_status"] == "insufficient"
+
+
+def test_user_limits_change_the_status() -> None:
+    inventory = read_inventory(pg_usage_session(_days_ago(400)))
+    apply_usage(inventory, {"inactivity_days": 200})
+    assert inventory["indexes"][0]["usage_status"] == "idle"
+
+
+def test_postgres_before_16_asks_without_last_use_columns() -> None:
+    seen: list[str] = []
+
+    class Spy(ScriptedSession):
+        def fetch_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+            seen.append(sql)
+            return super().fetch_all(sql, params)
+
+    session = Spy(
+        {
+            "pg_stat_user_tables": [PG_TABLE],
+            "pg_stat_user_indexes": [PG_INDEX],
+            "pg_stat_database": [("2026-12-01",)],
+        },
+        version=parse_postgres_version(150004),
+    )
+    inventory = apply_usage(read_inventory(session), {})
+    assert inventory["usage_supported"] is False
+    assert not any("last_seq_scan" in sql or "last_idx_scan" in sql for sql in seen)
+    assert {i["usage_status"] for i in (*inventory["tables"], *inventory["indexes"])} == {"unknown"}
+    assert "greatest(s.last_seq_scan, s.last_idx_scan)" in _pg_tables_sql(True)

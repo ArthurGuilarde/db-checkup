@@ -23,6 +23,8 @@ from dbcheckup.rules.catalog import (
 )
 from dbcheckup.rules.package import InvalidPackageError, builtin_dir, read_package_dir
 
+BUILTIN_VERSION = read_package_dir(builtin_dir())["manifest"]["version"]
+
 
 @pytest.fixture(autouse=True)
 def fresh_catalog() -> Iterator[None]:
@@ -70,7 +72,7 @@ def test_exact_selection_lists_rules() -> None:
     selection = load_catalog().select(parse_postgres_version(170012))
     assert selection["status"] == "exact"
     assert selection["target"] == "17"
-    assert selection["package_version"] == "1.0.0"
+    assert selection["package_version"] == BUILTIN_VERSION
     assert selection["rule_count"] >= 1
 
 
@@ -153,7 +155,7 @@ def test_load_package_bytes_validates_and_hashes() -> None:
 def test_bridge_rules_status() -> None:
     res = BridgeApi().call("rules.status", {})
     assert res["ok"] is True
-    assert res["result"]["active"]["version"] == "1.0.0"
+    assert res["result"]["active"]["version"] == BUILTIN_VERSION
     assert res["result"]["imported"] is None
     assert res["result"]["errors"] == []
 
@@ -170,9 +172,10 @@ def test_bridge_rules_compare_lists_actions_per_engine_and_version() -> None:
     res = BridgeApi().call("rules.compare", {})
     assert res["ok"] is True
     data = res["result"]
-    assert data["package_version"] == "1.0.0"
+    assert data["package_version"] == BUILTIN_VERSION
     assert {(s["engine"], s["target"]) for s in data["sides"]} == {
         ("postgresql", "17"),
+        ("mysql", "8.0"),
         ("mysql", "8.4"),
     }
     actions = {a["id"]: a for a in data["actions"]}
@@ -188,7 +191,7 @@ def test_bridge_rules_compare_lists_actions_per_engine_and_version() -> None:
     assert only_pg["sides"]["mysql-8.4"] is None
     # cada regra do pacote aparece em alguma ação
     ids = {e["rule_id"] for a in data["actions"] for e in a["sides"].values() if e}
-    assert len(ids) == 24
+    assert len(ids) == 28
 
 
 def test_bridge_rules_compare_without_package(

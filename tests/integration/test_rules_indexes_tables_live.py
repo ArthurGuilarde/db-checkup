@@ -115,7 +115,14 @@ def test_postgres_foreign_key_without_index(pg_db: SampleDatabase) -> None:
 def _without_limits(rule: dict[str, Any]) -> dict[str, Any]:
     zeroed = copy.deepcopy(rule)
     for condition in zeroed["finding"].get("conditions", []):
-        if condition["op"] == "gte":
+        if condition["op"] != "gte":
+            continue
+        if "param" in condition:
+            # o limite da regra passa a valer 0 (padrão do parâmetro)
+            for param in zeroed["params"]:
+                if param["id"] == condition["param"]:
+                    param.update(default=0, min=0)
+        else:
             condition["value"] = 0
     return zeroed
 

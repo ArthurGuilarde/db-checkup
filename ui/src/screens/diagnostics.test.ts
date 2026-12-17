@@ -67,14 +67,22 @@ describe("tela de diagnóstico", () => {
 });
 
 describe("abas", () => {
-  it("abre na visão geral; a aba de índices e tabelas lê sozinha na primeira vez", async () => {
+  it("abre no Inventário, que lê sozinho na primeira vez; Achados é a última aba", async () => {
     const { layout, screen, calls } = setup({
       "inventory.tables_indexes": () => ({ ok: true, result: tablesIndexesResult() }),
     });
     screen.show();
-    expect(layout.main.querySelector('[data-tab="overview"]')?.getAttribute("aria-selected")).toBe("true");
-    expect(calls.filter(([c]) => c === "inventory.tables_indexes")).toHaveLength(0);
-    layout.main.querySelector<HTMLElement>('[data-tab="tables-indexes"]')?.click();
+    expect([...layout.main.querySelectorAll(".diag-tab")].map((b) => b.textContent)).toEqual([
+      "Inventário",
+      "Clientes",
+      "Logs de acesso",
+      "Bloqueios",
+      "Servidor",
+      "Usuários",
+      "Consultas",
+      "Achados",
+    ]);
+    expect(layout.main.querySelector('[data-tab="tables-indexes"]')?.getAttribute("aria-selected")).toBe("true");
     await vi.waitFor(() => expect(layout.main.querySelector(".ti-table")).not.toBeNull());
     expect(layout.main.querySelector<HTMLElement>('[data-action="run-diagnostics"]')?.closest<HTMLElement>(".diag-panel")?.hidden).toBe(true);
     // voltar à aba não lê de novo
@@ -91,10 +99,8 @@ describe("abas", () => {
     );
     screen.show(2, "tables-indexes");
     await vi.waitFor(() => expect(calls).toContainEqual(["inventory.tables_indexes", { id: 2 }]));
-    const select = layout.main.querySelector<HTMLSelectElement>('select[name="connection"]');
-    if (!select) throw new Error("sem conexão");
-    select.value = "1";
-    select.dispatchEvent(new Event("change"));
+    layout.setActiveNav("diagnostics");
+    layout.active.set(1);
     await vi.waitFor(() => expect(calls).toContainEqual(["inventory.tables_indexes", { id: 1 }]));
   });
 });
@@ -174,5 +180,89 @@ describe("resultado", () => {
       diagnosticsResult({ rules: { ...exactRules, status: "nearest", detected: "16" }, findings: [finding()] }),
     );
     expect(node.querySelector(".rules-warning")).not.toBeNull();
+  });
+});
+
+describe("abas claras: achados × inventário", () => {
+  const handlers = {
+    "diagnostics.run": () => ({ ok: true, result: diagnosticsResult() }),
+    "inventory.tables_indexes": () => ({ ok: true, result: tablesIndexesResult() }),
+  };
+
+  it("cada aba tem um subtítulo que diz o que mostra", async () => {
+    const { layout, screen } = setup(handlers);
+    screen.show();
+    const panels = layout.main.querySelectorAll<HTMLElement>(".diag-panel");
+    expect(panels[0]?.querySelector(".diag-scope")?.textContent).toContain("só aparecem os problemas");
+    expect(panels[1]?.querySelector(".diag-scope")?.textContent).toContain("inventário completo");
+  });
+
+  it("do achado leva ao mesmo objeto no inventário", async () => {
+    const { layout, screen } = setup(handlers);
+    screen.show();
+    layout.main.querySelector<HTMLButtonElement>('[data-action="run-diagnostics"]')?.click();
+    await vi.waitFor(() => expect(layout.main.querySelector(".finding")).not.toBeNull());
+    layout.main.querySelector<HTMLButtonElement>('[data-action="open-inventory"]')?.click();
+    await vi.waitFor(() => expect(screen.tablesIndexes()?.result()).not.toBeNull());
+    expect(layout.main.querySelector('[data-tab="tables-indexes"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(layout.main.querySelector(".ti-focus-label")?.textContent).toContain("public.audit_log");
+  });
+
+  it("do inventário leva de volta aos achados da mesma tabela", async () => {
+    const { layout, screen } = setup(handlers);
+    screen.show();
+    layout.main.querySelector<HTMLButtonElement>('[data-action="run-diagnostics"]')?.click();
+    await vi.waitFor(() => expect(layout.main.querySelector(".finding")).not.toBeNull());
+    layout.main.querySelector<HTMLButtonElement>('[data-action="open-inventory"]')?.click();
+    await vi.waitFor(() => expect(screen.tablesIndexes()?.result()).not.toBeNull());
+    layout.main.querySelector<HTMLButtonElement>('[data-action="focus-findings"]')?.click();
+    expect(layout.main.querySelector('[data-tab="overview"]')?.getAttribute("aria-selected")).toBe("true");
+    const card = layout.main.querySelector(".diag-output .finding");
+    expect(card?.classList.contains("finding-flash")).toBe(true);
+    expect(card?.classList.contains("finding-open")).toBe(true);
+  });
+});
+
+describe("conexão ativa global nas telas", () => {
+  const second = { ...record, id: 2, name: "Outro banco" } as ConnectionRecord;
+  const handlers = { "diagnostics.run": () => ({ ok: true, result: diagnosticsResult() }) };
+
+  it("abre na conexão ativa global, não na primeira da lista", () => {
+    window.localStorage.clear();
+    const { layout, screen } = setup(handlers, [record, second]);
+    layout.active.describe([record, second]);
+    layout.active.set(2);
+    screen.show();
+    expect((layout.main.querySelector('[data-connection]') as HTMLElement).dataset.connection).toBe("2");
+  });
+
+  it("trocar a ativa pela barra lateral refaz a tela no banco novo", () => {
+    window.localStorage.clear();
+    const { layout, screen } = setup(handlers, [record, second]);
+    layout.active.describe([record, second]);
+    layout.setActiveNav("diagnostics");
+    screen.show(1);
+    expect(layout.active.id()).toBe(1);
+    layout.active.set(2);
+    expect((layout.main.querySelector('[data-connection]') as HTMLElement).dataset.connection).toBe("2");
+  });
+
+  it("a tela não tem menu de conexão: o banco é o da barra lateral", () => {
+    window.localStorage.clear();
+    const { layout, screen } = setup(handlers, [record, second]);
+    layout.active.describe([record, second]);
+    screen.show(1);
+    expect(layout.main.querySelector('select[name="connection"]')).toBeNull();
+  });
+
+  it("fora da tela de Diagnóstico a troca não monta a tela por cima da atual", () => {
+    window.localStorage.clear();
+    const { layout, screen } = setup(handlers, [record, second]);
+    layout.active.describe([record, second]);
+    screen.show(1);
+    layout.setActiveNav("settings");
+    layout.main.replaceChildren(document.createElement("p"));
+    layout.active.set(2);
+    expect(layout.main.querySelector(".diag-card")).toBeNull();
   });
 });

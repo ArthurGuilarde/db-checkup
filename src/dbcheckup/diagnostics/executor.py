@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import datetime as dt
 import logging
 import time
@@ -17,6 +19,8 @@ from decimal import Decimal
 from typing import Any, TypedDict
 
 from dbcheckup.dbaccess import DbAccessError, ErrorKind, Session
+from dbcheckup.dbaccess.base import STATEMENT_TIMEOUT_MS
+from dbcheckup.diagnostics import progress
 from dbcheckup.rules.package import PLACEHOLDER_RE
 
 log = logging.getLogger(__name__)
@@ -59,6 +63,8 @@ class Finding(TypedDict):
     suggested_sql: str | None
     suggested_sql_kind: str | None
     docs: list[DocLink]
+    # limites ajustáveis que a regra usou (id -> valor na unidade do usuário)
+    limits: dict[str, float]
 
 
 class RuleError(TypedDict):
@@ -74,6 +80,8 @@ class RunResult(TypedDict):
     errors: list[RuleError]
     rules_run: int
     duration_ms: int
+    # a interface cancelou no meio: só as regras já rodadas entram
+    cancelled: bool
 
 
 class NotReadOnlyError(Exception):
@@ -174,7 +182,70 @@ def severity_of(rule: Mapping[str, Any], row: Mapping[str, Any]) -> str:
     return str(rule["severity"])
 
 
-def _finding(rule: Mapping[str, Any], row: Mapping[str, Any], language: str) -> Finding:
+def resolve_limits(
+    rule: Mapping[str, Any], limits: Mapping[str, float] | None
+) -> tuple[dict[str, Any], dict[str, float]]:
+    """Troca `param` das condições pelo valor do limite.
+
+    O valor do usuário vem de `limits` (id -> valor na unidade dele) e vale `factor` vezes na
+    unidade da coluna comparada. Sem valor do usuário, vale o padrão declarado em `params`.
+    Devolve a regra com `value` nas condições e os limites usados (na unidade do usuário).
+    """
+    params = {p["id"]: p for p in rule.get("params", [])}
+    used: dict[str, float] = {}
+    out = copy.deepcopy(dict(rule))
+
+    def fix(conditions: list[dict[str, Any]]) -> None:
+        for cond in conditions:
+            pid = cond.pop("param", None)
+            if pid is None:
+                continue
+            param = params[pid]
+            user_value = float((limits or {}).get(pid, param["default"]))
+            used[pid] = user_value
+            cond["value"] = user_value * float(param.get("factor", 1))
+
+    fix(out["finding"].get("conditions", []))
+    for item in out.get("severity_rules", []):
+        fix(item["conditions"])
+    return out, used
+
+
+# versões do MySQL cuja documentação oficial existe no mesmo formato de endereço
+_MYSQL_DOC_VERSIONS = ("8.0", "8.4")
+
+
+def doc_links(rule: Mapping[str, Any], mysql_version: str | None) -> list[DocLink]:
+    """Links da regra; no MySQL apontam para a documentação da versão conectada.
+
+    O pacote traz os links da 8.4. Conectado num 8.0, a regra que vale nas duas versões troca
+    `/refman/8.4/` por `/refman/8.0/` (e `MySQL 8.4:` no título); regra só da 8.4 mantém os seus.
+    """
+    links: list[DocLink] = [
+        {"url": d["url"], "title": d.get("title", d["url"])} for d in rule["docs"]
+    ]
+    if rule["engine"] != "mysql" or mysql_version not in _MYSQL_DOC_VERSIONS:
+        return links
+    versions = rule.get("versions", {})
+    low = versions.get("min", "8.0")
+    if mysql_version == "8.4" or tuple(map(int, low.split("."))) > (8, 0):
+        return links
+    return [
+        {
+            "url": d["url"].replace("/refman/8.4/", f"/refman/{mysql_version}/"),
+            "title": d["title"].replace("MySQL 8.4:", f"MySQL {mysql_version}:"),
+        }
+        for d in links
+    ]
+
+
+def _finding(
+    rule: Mapping[str, Any],
+    row: Mapping[str, Any],
+    language: str,
+    limits: Mapping[str, float] | None = None,
+    mysql_version: str | None = None,
+) -> Finding:
     values = {k: format_value(v) for k, v in row.items()}
     explanation = rule["explanation"][language]
     suggestion = rule["suggestion"][language]
@@ -201,7 +272,8 @@ def _finding(rule: Mapping[str, Any], row: Mapping[str, Any], language: str) -> 
         },
         "suggested_sql": fill(sql["sql"], values, rule["engine"]) if sql else None,
         "suggested_sql_kind": sql["kind"] if sql else None,
-        "docs": [{"url": d["url"], "title": d.get("title", d["url"])} for d in rule["docs"]],
+        "docs": doc_links(rule, mysql_version),
+        "limits": dict(limits or {}),
     }
 
 
@@ -213,8 +285,19 @@ class RuleFailedError(Exception):
         self.detail = detail
 
 
-def run_rule(session: Session, rule: Mapping[str, Any], language: str) -> list[Finding]:
-    """Roda uma regra. Levanta `DbAccessError` ou `RuleFailedError` (com código)."""
+def run_rule(
+    session: Session,
+    rule: Mapping[str, Any],
+    language: str,
+    limits: Mapping[str, float] | None = None,
+) -> list[Finding]:
+    """Roda uma regra. Levanta `DbAccessError` ou `RuleFailedError` (com código).
+
+    `limits` são os limites do usuário (id -> valor); o que faltar usa o padrão da regra.
+    """
+    rule, used = resolve_limits(rule, limits)
+    version = session.server_version
+    mysql_version = f"{version.major}.{version.minor}" if version.product == "mysql" else None
     result = session.query(rule["query"]["sql"])
     missing = [c for c in rule["query"]["columns"] if c not in result.columns]
     if missing:
@@ -228,7 +311,7 @@ def run_rule(session: Session, rule: Mapping[str, Any], language: str) -> list[F
     try:
         for row in result.dicts():
             if all_match(row, conditions):
-                findings.append(_finding(rule, row, language))
+                findings.append(_finding(rule, row, language, used, mysql_version))
                 if len(findings) >= MAX_FINDINGS_PER_RULE:
                     break
     except (KeyError, TypeError, ValueError) as exc:
@@ -241,18 +324,50 @@ def run_rule(session: Session, rule: Mapping[str, Any], language: str) -> list[F
 
 
 def run_rules(
-    session: Session, rules: Iterable[Mapping[str, Any]], *, language: str = "pt"
+    session: Session,
+    rules: Iterable[Mapping[str, Any]],
+    *,
+    language: str = "pt",
+    limits: Mapping[str, float] | None = None,
 ) -> RunResult:
     """Roda as regras em ordem. Cada falha vira um item de `errors`; as demais seguem."""
     if not session.read_only:
         raise NotReadOnlyError("Diagnóstico só roda em sessão somente leitura.")
     lang = language if language in ("pt", "en") else "pt"
     start = time.monotonic()
+    rule_list = list(rules)
+    # tempo limite de cada regra; depois do diagnóstico a sessão volta ao padrão
+    timeout_s = (limits or {}).get("rule_timeout_s")
+    set_timeout = getattr(session, "set_statement_timeout", None)
+    if timeout_s and set_timeout:
+        set_timeout(int(timeout_s * 1000))
+    try:
+        return _run_all(session, rule_list, lang, limits, start)
+    finally:
+        if timeout_s and set_timeout:
+            with contextlib.suppress(Exception):
+                set_timeout(STATEMENT_TIMEOUT_MS)
+
+
+def _run_all(
+    session: Session,
+    rule_list: list[Mapping[str, Any]],
+    lang: str,
+    limits: Mapping[str, float] | None,
+    start: float,
+) -> RunResult:
     findings: list[Finding] = []
     errors: list[RuleError] = []
     count = 0
-    for rule in rules:
+    watcher = progress.current()
+    if watcher:
+        watcher.start_rules(len(rule_list))
+    for rule in rule_list:
+        if watcher and watcher.cancelled:
+            break
         count += 1
+        if watcher:
+            watcher.begin_rule(rule)
 
         def error(code: str, message: str, detail: str, rule: Mapping[str, Any] = rule) -> None:
             errors.append(
@@ -266,7 +381,7 @@ def run_rules(
             )
 
         try:
-            findings.extend(run_rule(session, rule, lang))
+            findings.extend(run_rule(session, rule, lang, limits))
         except DbAccessError as exc:
             if exc.kind == ErrorKind.CONNECTION_LOST:
                 # sem sessão, as próximas regras também falhariam: quem chamou trata a queda
@@ -277,10 +392,13 @@ def run_rules(
         except Exception as exc:
             log.exception("regra %s falhou", rule["id"])
             error(RuleErrorCode.FAILED, "A regra falhou.", f"{type(exc).__name__}: {exc}")
+        if watcher:
+            watcher.end_rule()
     findings.sort(key=lambda f: (SEVERITY_ORDER.get(f["severity"], 9), f["rule_id"], f["object"]))
     return {
         "findings": findings,
         "errors": errors,
         "rules_run": count,
         "duration_ms": int((time.monotonic() - start) * 1000),
+        "cancelled": bool(watcher and watcher.cancelled),
     }

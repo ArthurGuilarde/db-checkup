@@ -1,3 +1,4 @@
+import type { InspectionItem } from "../components/inspection";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionRecord } from "../bridge/commands";
 import { setLanguage } from "../i18n";
@@ -134,6 +135,130 @@ describe("tela de índices e tabelas", () => {
     expect(calls).toHaveLength(2);
   });
 
+  const need = <T>(value: T | undefined): T => {
+    if (value === undefined) throw new Error("item esperado não existe");
+    return value;
+  };
+
+  it("MySQL: mostra espaço livre e idade das estatísticas, com selo conforme os limites", async () => {
+    const base = tablesIndexesResult();
+    const result = tablesIndexesResult({
+      inventory: {
+        ...base.inventory,
+        engine: "mysql",
+        tables: [
+          { ...need(base.inventory.tables[0]), name: "orders", free_bytes: 300 * 1_048_576, free_pct: 25, stats_updated_at: "2026-10-01T03:00:00", stats_age_days: 76 },
+          { ...need(base.inventory.tables[1]), name: "audit_log", free_bytes: 1_048_576, free_pct: 2, stats_updated_at: "2026-12-14T03:00:00", stats_age_days: 2 },
+          { ...need(base.inventory.tables[2]), name: "customers", free_bytes: 0, free_pct: 0, stats_updated_at: null, stats_age_days: null },
+        ],
+      },
+      limits: { fragmentation_min_mb: 100, fragmentation_min_pct: 20, stale_stats_days: 30 },
+    });
+    const { view } = setup({ "inventory.tables_indexes": () => ({ ok: true, result }) });
+    await view.refresh();
+    const header = [...view.root.querySelectorAll(".ti-table thead th")].map((th) => th.textContent ?? "");
+    expect(header.some((h) => h.includes("Espaço livre"))).toBe(true);
+    expect(header.some((h) => h.includes("Estatísticas"))).toBe(true);
+    const byName = Object.fromEntries(rows(view).map((r) => [r[0], r]));
+    const orders = need(byName["public.orders"]).join("|");
+    expect(orders).toContain("300 MB (25%)");
+    expect(orders).toContain("Fragmentada");
+    expect(orders).toContain("há 76 dias");
+    expect(orders).toContain("Estatísticas antigas");
+    const audit = need(byName["public.audit_log"]).join("|");
+    expect(audit).not.toContain("Fragmentada");
+    expect(audit).not.toContain("Estatísticas antigas");
+    expect(need(byName["public.customers"]).join("|")).toContain("sem data");
+    // o limite vem de Configurações: com 400 MB de mínimo a tabela deixa de ser fragmentada
+    const strict = tablesIndexesResult({ inventory: result.inventory, limits: { ...result.limits, fragmentation_min_mb: 400 } });
+    const second = setup({ "inventory.tables_indexes": () => ({ ok: true, result: strict }) });
+    await second.view.refresh();
+    expect(second.view.root.textContent).not.toContain("Fragmentada");
+  });
+
+  it("PostgreSQL 16+: coluna Último uso com selo e filtro de inativas", async () => {
+    const base = tablesIndexesResult();
+    const result = tablesIndexesResult({
+      inventory: {
+        ...base.inventory,
+        usage_supported: true,
+        stats_since: "2026-01-01",
+        tables: [
+          { ...need(base.inventory.tables[0]), name: "orders", last_used_at: "2026-12-14 09:30", last_used_days: 2, usage_status: "active" },
+          { ...need(base.inventory.tables[1]), name: "audit_log", last_used_at: null, last_used_days: null, usage_status: "inactive" },
+          { ...need(base.inventory.tables[2]), name: "customers", last_used_at: null, last_used_days: null, usage_status: "insufficient" },
+        ],
+      },
+    });
+    const { view } = setup({ "inventory.tables_indexes": () => ({ ok: true, result }) });
+    await view.refresh();
+    const header = [...view.root.querySelectorAll(".ti-table thead th")].map((th) => th.textContent ?? "");
+    expect(header.some((h) => h.includes("Último uso"))).toBe(true);
+    const byName = Object.fromEntries(rows(view).map((r) => [r[0], r.join("|")]));
+    expect(need(byName["public.orders"])).toContain("2026-12-14 · há 2 dias");
+    expect(need(byName["public.orders"])).toContain("ativa");
+    expect(need(byName["public.audit_log"])).toContain("sem uso desde 2026-01-01");
+    expect(need(byName["public.audit_log"])).toContain("inativa");
+    expect(need(byName["public.customers"])).toContain("sem dados suficientes");
+    const filter = view.root.querySelector<HTMLSelectElement>('select[name="filter"]');
+    if (!filter) throw new Error("sem filtro");
+    filter.value = "inactive";
+    filter.dispatchEvent(new Event("change"));
+    expect(rows(view).map((r) => r[0])).toEqual(["public.audit_log"]);
+  });
+
+  it("MySQL: explica por que faltam dados e mostra os dias observados", async () => {
+    const base = tablesIndexesResult();
+    const result = tablesIndexesResult({
+      inventory: {
+        ...base.inventory,
+        engine: "mysql",
+        usage_supported: true,
+        usage_note: "building",
+        usage_history_days: 3,
+        tables: [
+          { ...need(base.inventory.tables[0]), name: "orders", usage_status: "idle", last_used_at: "2026-12-10", last_used_days: 6 },
+          { ...need(base.inventory.tables[1]), name: "audit_log", usage_status: "insufficient", usage_window_days: 3 },
+        ],
+      },
+      limits: { inactivity_days: 60 },
+    });
+    const { view } = setup({ "inventory.tables_indexes": () => ({ ok: true, result }) });
+    await view.refresh();
+    const note = view.root.querySelector('[data-note="usage-building"]');
+    expect(note?.textContent).toContain("Há 3 dias de leituras guardadas");
+    expect(note?.textContent).toContain("60 dias");
+    const byName = Object.fromEntries(rows(view).map((r) => [r[0], r.join("|")]));
+    expect(need(byName["public.orders"])).toContain("há 6 dias");
+    expect(need(byName["public.audit_log"])).toContain("sem dados suficientes");
+  });
+
+  it("MySQL sem permissão no uso avisa e não mostra a coluna", async () => {
+    const base = tablesIndexesResult();
+    const result = tablesIndexesResult({ inventory: { ...base.inventory, engine: "mysql", usage_note: "unavailable" } });
+    const { view } = setup({ "inventory.tables_indexes": () => ({ ok: true, result }) });
+    await view.refresh();
+    expect(view.root.querySelector('[data-note="usage-unavailable"]')).not.toBeNull();
+    const header = [...view.root.querySelectorAll(".ti-table thead th")].map((th) => th.textContent ?? "");
+    expect(header.some((h) => h.includes("Último uso"))).toBe(false);
+  });
+
+  it("sem informação de uso (MySQL por enquanto, PostgreSQL antigo) não mostra a coluna nem o filtro", async () => {
+    const { view } = setup({ "inventory.tables_indexes": ok() });
+    await view.refresh();
+    expect(view.root.textContent).not.toContain("Último uso");
+    const values = [...view.root.querySelectorAll<HTMLOptionElement>('select[name="filter"] option')].map((o) => o.value);
+    expect(values).not.toContain("inactive");
+  });
+
+  it("MySQL sem permissão nas estatísticas das tabelas avisa e segue", async () => {
+    const base = tablesIndexesResult();
+    const result = tablesIndexesResult({ inventory: { ...base.inventory, engine: "mysql", table_stats_available: false } });
+    const { view } = setup({ "inventory.tables_indexes": () => ({ ok: true, result }) });
+    await view.refresh();
+    expect(view.root.querySelector('[data-note="table-stats"]')).not.toBeNull();
+  });
+
   it("MySQL sem permissão avisa que falta o tamanho de cada índice", async () => {
     const result = tablesIndexesResult();
     result.inventory = { ...result.inventory, index_sizes_available: false, truncated: true };
@@ -247,7 +372,7 @@ describe("intervenções em índices e tabelas", () => {
     expect(calls.map(([c]) => c).slice(-2)).toEqual(["interventions.run", "inventory.tables_indexes"]);
   });
 
-  it("ANALYZE e VACUUM em cada tabela do PostgreSQL, e não no MySQL", async () => {
+  it("ANALYZE e VACUUM em cada tabela do PostgreSQL; no MySQL, ANALYZE TABLE e OPTIMIZE e nada de VACUUM", async () => {
     const { view, calls } = setup({
       "inventory.tables_indexes": ok(),
       "interventions.preview": () => previewOf("postgresql.tables.vacuum", 'VACUUM (ANALYZE) "public"."orders"'),
@@ -268,6 +393,37 @@ describe("intervenções em índices e tabelas", () => {
     const other = setup({ "inventory.tables_indexes": () => ({ ok: true, result: mysql }) });
     await other.view.refresh();
     expect(other.view.root.querySelector('[data-action="vacuum-table"]')).toBeNull();
+    expect(other.view.root.querySelector('[data-action="optimize-table"]')).not.toBeNull();
+    expect(other.view.root.querySelector('[data-action="analyze-table"]')).not.toBeNull();
+  });
+
+  it("MySQL: OPTIMIZE mostra o tamanho e o aviso de custo, em destaque quando a tabela é grande", async () => {
+    const base = tablesIndexesResult();
+    const mysql = tablesIndexesResult({
+      inventory: { ...base.inventory, engine: "mysql" },
+      limits: { large_table_mb: 3 },
+    });
+    const { view, calls } = setup({
+      "inventory.tables_indexes": () => ({ ok: true, result: mysql }),
+      "interventions.preview": () => previewOf("mysql.tables.optimize", "OPTIMIZE TABLE `public`.`orders`"),
+    });
+    await view.refresh();
+    // orders tem 3,7 MB (acima de 3 MB); customers tem 1,2 MB
+    click(view.root, '[data-action="optimize-table"][data-table="public.orders"]');
+    await flush();
+    expect(calls.at(-1)).toEqual([
+      "interventions.preview",
+      { id: 1, intervention: "mysql.tables.optimize", params: { schema: "public", table: "orders" } },
+    ]);
+    const dialog = document.querySelector(".dialog");
+    expect(dialog?.textContent).toContain("Tamanho da tabela: 3,7 MB");
+    expect(dialog?.querySelector('[data-cost="big"]')).not.toBeNull();
+    expect(dialog?.textContent).toContain("ATENÇÃO, tabela grande");
+    click(document, '.dialog [data-action="cancel"]');
+    await flush();
+    click(view.root, '[data-action="optimize-table"][data-table="public.customers"]');
+    await flush();
+    expect(document.querySelector('.dialog [data-cost="normal"]')).not.toBeNull();
   });
 
   it("focusTable mostra só os índices da tabela, com aviso para limpar", async () => {
@@ -286,5 +442,38 @@ describe("intervenções em índices e tabelas", () => {
     click(view.root, '[data-action="clear-focus"]');
     expect(view.root.querySelector<HTMLElement>(".ti-focus")?.hidden).toBe(true);
     expect(view.root.querySelectorAll(".ti-table tbody tr")).toHaveLength(3);
+  });
+});
+
+describe("clicar na linha abre a Inspeção", () => {
+  it("tabela e índice mostram os detalhes e só os achados do item", async () => {
+    const { client } = fakeClient({ "inventory.tables_indexes": ok() });
+    const inspect = vi.fn<(build: (() => InspectionItem) | null) => void>();
+    const view = createTablesIndexesView(client, { connectionId: () => 1, connection: () => record, askPassword: vi.fn(), inspect });
+    document.body.append(view.root);
+    await view.refresh();
+    const row = view.root.querySelector<HTMLElement>('.ti-table[data-kind="tables"] tbody tr');
+    row?.querySelector<HTMLElement>("td")?.click();
+    const item = inspect.mock.calls.at(-1)?.[0]?.();
+    expect(item?.kind).toBe("table");
+    expect(item?.title).toMatch(/^public\./);
+    expect(item?.fields.length).toBeGreaterThan(2);
+    document.body.replaceChildren();
+  });
+});
+
+describe("fim da rolagem longa", () => {
+  it("a lista completa de achados fica recolhida sob a grade e a coluna Problemas mostra a contagem", async () => {
+    const { view } = setup({ "inventory.tables_indexes": ok() });
+    await view.refresh();
+    const details = view.root.querySelector<HTMLDetailsElement>(".ti-findings-details");
+    expect(details).not.toBeNull();
+    expect(details?.open).toBe(false);
+    expect(details?.querySelector(".ti-findings-title")?.textContent).toMatch(/^Achados/);
+    const header = [...view.root.querySelectorAll('.ti-table[data-kind="tables"] th')].map((th) => th.textContent);
+    expect(header).toContain("Problemas");
+    const counts = [...view.root.querySelectorAll('.ti-table[data-kind="tables"] .ti-quality-count')].map((n) => n.textContent);
+    expect(counts.length).toBeGreaterThan(0);
+    expect(counts.every((c) => /^\d+$/.test(c ?? ""))).toBe(true);
   });
 });

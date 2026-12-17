@@ -29,12 +29,12 @@
       {
         "column": "dead_rows",
         "op": "gte",
-        "value": 10000
+        "param": "dead_tuples_min"
       },
       {
         "column": "dead_pct",
         "op": "gte",
-        "value": 20
+        "param": "dead_tuples_min_pct"
       }
     ]
   },
@@ -45,10 +45,60 @@
         {
           "column": "dead_pct",
           "op": "gte",
-          "value": 50
+          "param": "dead_tuples_critical_pct"
         }
       ],
       "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "dead_tuples_min",
+      "label": {
+        "pt": "Tuplas mortas: mínimo (linhas)",
+        "en": "Dead tuples: minimum (rows)"
+      },
+      "explanation": {
+        "pt": "PostgreSQL: só aponta tabelas com mais tuplas mortas que isso.",
+        "en": "PostgreSQL: only flags tables with more dead tuples than this."
+      },
+      "group": "maintenance",
+      "unit": "linhas",
+      "default": 10000,
+      "min": 1,
+      "max": 1000000000000
+    },
+    {
+      "id": "dead_tuples_min_pct",
+      "label": {
+        "pt": "Tuplas mortas: % mínimo",
+        "en": "Dead tuples: minimum %"
+      },
+      "explanation": {
+        "pt": "PostgreSQL: só aponta quando as tuplas mortas passam desta porcentagem da tabela.",
+        "en": "PostgreSQL: only flags when dead tuples exceed this percentage of the table."
+      },
+      "group": "maintenance",
+      "unit": "%",
+      "default": 20,
+      "min": 1,
+      "max": 100
+    },
+    {
+      "id": "dead_tuples_critical_pct",
+      "label": {
+        "pt": "Tuplas mortas: crítico a partir de (%)",
+        "en": "Dead tuples: critical from (%)"
+      },
+      "explanation": {
+        "pt": "A partir desta porcentagem a severidade sobe para crítica.",
+        "en": "From this percentage on the severity becomes critical."
+      },
+      "group": "maintenance",
+      "unit": "%",
+      "default": 50,
+      "min": 1,
+      "max": 100
     }
   ],
   "explanation": {

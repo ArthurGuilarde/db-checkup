@@ -11,6 +11,7 @@ from PyInstaller.utils.hooks import (
 
 ROOT = Path(SPECPATH).parent
 WEB = ROOT / "src" / "dbcheckup" / "web"
+ICON = ROOT / "packaging" / "icon" / "dbcheckup.ico"  # ícone do .exe, da janela e da barra de tarefas
 if not (WEB / "index.html").is_file():
     raise SystemExit("Interface não compilada: rode `npm run build` em ui/ (o build_exe.py já faz).")
 
@@ -45,6 +46,7 @@ exe = EXE(
     a.datas,
     [],
     name="DB-Checkup",
+    icon=str(ICON),
     console=False,
     debug=False,
     strip=False,

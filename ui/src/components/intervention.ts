@@ -6,10 +6,14 @@ import type {
   InterventionPreview,
   InterventionRun,
   InterventionStep,
+  SettingChange,
 } from "../bridge/commands";
 import { getLanguage, t, type MessageKey } from "../i18n";
 import { openDialog } from "./dialog";
+import { withExecution } from "./execution-panel";
 import { el } from "./dom";
+import { formatLimitText } from "./limit-format";
+import { maintenanceReport } from "./maintenance-report";
 import { techName } from "./tech";
 import { showToast } from "./toast";
 
@@ -97,11 +101,12 @@ export async function runIntervention(
   });
   if (answer === null) return "cancelled";
   const args = { id: connectionId, intervention: interventionId, params, confirmed: true };
-  let res = await client.call("interventions.run", args);
+  const execTitle = t("interventions.executing", { title, name: record.name });
+  let res = await withExecution(client, execTitle, (run_id) => client.call("interventions.run", { ...args, run_id }), deps.host);
   if (!res.ok && res.error.code === "password_required") {
     const password = await deps.askPassword(record);
     if (password === null) return "cancelled";
-    res = await client.call("interventions.run", { ...args, password });
+    res = await withExecution(client, execTitle, (run_id) => client.call("interventions.run", { ...args, password, run_id }), deps.host);
   }
   if (!res.ok) {
     showToast(t("interventions.failed", { title, message: errorText(res.error) }), { kind: "error" });
@@ -142,7 +147,35 @@ function stepItem(step: InterventionStep): HTMLElement {
   return item;
 }
 
-/** O que aconteceu no banco depois de uma intervenção que deu certo (ajuste do teste da). */
+/** Antes e depois de um limite do servidor mudado por uma intervenção. */
+export function settingChange(change: SettingChange): HTMLElement {
+  const show = (value: string | null): string =>
+    change.scope === "user" && value === "" ? t("users.limits.inherit") : formatLimitText(change.name, change.unit, value);
+  const before = show(change.before);
+  const after = show(change.after);
+  const box = el(
+    "div",
+    "intervention-change",
+    el("p", "field-label", t("interventions.result.changeTitle")),
+    el(
+      "dl",
+      "intervention-change-values",
+      el("dt", undefined, t("interventions.result.changeBefore")),
+      el("dd", "change-before", techName(change.name), " = ", before),
+      el("dt", undefined, t("interventions.result.changeAfter")),
+      el("dd", "change-after", techName(change.name), " = ", after),
+    ),
+  );
+  box.dataset.pending = String(change.pending_restart);
+  if (change.pending_restart) {
+    box.append(el("p", "rules-warning", t("interventions.result.changePending", { value: before })));
+  } else if (change.before !== null && change.before === change.after) {
+    box.append(el("p", "muted", t("interventions.result.changeSame")));
+  }
+  return box;
+}
+
+/** O que aconteceu no banco depois de uma intervenção que deu certo. */
 export function doneReport(preview: InterventionPreview, run: InterventionRun): HTMLElement {
   const info = preview.intervention;
   const applies = info.applies
@@ -153,6 +186,8 @@ export function doneReport(preview: InterventionPreview, run: InterventionRun): 
     "intervention-report",
     el("p", "intervention-summary", t("interventions.result.summary", { count: String(run.steps.length), ms: String(run.duration_ms) })),
     el("ol", "intervention-steps", ...run.steps.map(stepItem)),
+    ...(run.maintenance ? [maintenanceReport(run.maintenance)] : []),
+    ...(run.change ? [settingChange(run.change)] : []),
     el("p", "field-label", t("interventions.effect")),
     el("p", "intervention-effect", info.effect[getLanguage()]),
     ...applies,

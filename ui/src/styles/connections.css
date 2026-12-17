@@ -62,7 +62,7 @@
 
 /* Barra lateral */
 .conn-section {
-  border-top: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
 }
 
 .conn-list {
@@ -468,4 +468,64 @@
   white-space: pre-wrap;
   color: var(--danger);
   font-size: 12px;
+}
+
+/* Menu lateral recolhido: conexões viram só o selo do banco, com dica no nome */
+.sidebar-collapsed .conn-section {
+  padding-inline: 8px;
+}
+
+.sidebar-collapsed .conn-item {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  padding: 7px 2px;
+}
+
+.sidebar-collapsed .conn-name,
+.sidebar-collapsed .conn-version,
+.sidebar-collapsed .conn-empty,
+.sidebar-collapsed .conn-new span {
+  display: none;
+}
+
+/* o selo mostra as 2 primeiras letras do nome da conexão, na cor do banco */
+.sidebar-collapsed .conn-item .engine-badge {
+  font-size: 0;
+}
+
+.sidebar-collapsed .conn-item .engine-badge::before {
+  content: attr(data-short);
+  font-size: 11px;
+}
+
+.sidebar-collapsed .conn-live {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+}
+
+.sidebar-collapsed .safe-off-badge {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+}
+
+.sidebar-collapsed .conn-new {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+/* Conexão ativa global: a selecionada ganha barra de destaque */
+.conn-item[data-active="true"] {
+  position: relative;
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--text-primary);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* "Criar conexão": botão de ação no topo do bloco de conexões salvas */
+.conn-section .conn-new {
+  margin-bottom: 6px;
+  color: var(--accent);
 }

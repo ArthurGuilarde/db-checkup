@@ -40,10 +40,28 @@
         {
           "column": "wait_seconds",
           "op": "gte",
-          "value": 60
+          "param": "lock_wait_critical_seconds"
         }
       ],
       "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "lock_wait_critical_seconds",
+      "label": {
+        "pt": "Espera por bloqueio: crítico a partir de (s)",
+        "en": "Lock wait: critical from (s)"
+      },
+      "explanation": {
+        "pt": "Esperar por um bloqueio por mais tempo que isso vira crítico.",
+        "en": "Waiting on a lock for longer than this becomes critical."
+      },
+      "group": "locks",
+      "unit": "s",
+      "default": 60,
+      "min": 1,
+      "max": 86400
     }
   ],
   "explanation": {

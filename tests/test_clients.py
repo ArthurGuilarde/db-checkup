@@ -8,7 +8,7 @@ import pytest
 
 from dbcheckup.bridge.api import BridgeApi
 from dbcheckup.clients import MAX_SESSIONS, NotReadOnlyError, read_clients
-from dbcheckup.clients.reader import mysql_state, pg_state
+from dbcheckup.clients.reader import _MY, mysql_state, pg_state
 from dbcheckup.dbaccess import (
     DbAccessError,
     ErrorKind,
@@ -70,8 +70,13 @@ PG_ROW = (
     120,
     3600,
     "Client: ClientRead",
+    2,
 )
-MY_ROW = (17, "app", "billing", "10.0.0.5:51000", "shop", "Sleep", 1, "", 95, 120, "")
+MY_BASE = (17, "app", "billing", "10.0.0.5:51000", "shop", "Sleep", 1, "", 95, 120, "")
+MY_ROW = (*MY_BASE, "RUNNING", 3, 4, 2)
+# sessão em ROLLING BACK (caso de produção no MySQL 8.0.42): 201 mil linhas sendo desfeitas
+RB_BASE = (7369962, "rpa", "", "10.0.0.9:40000", "shop", "Sleep", 1, "DELETE FROM t", 240)
+MY_ROLLBACK = (*RB_BASE, 3743, "", "ROLLING BACK", 201_034, 296_000, 1)
 
 
 def test_postgres_sessions() -> None:
@@ -95,6 +100,9 @@ def test_postgres_sessions() -> None:
                 "xact_seconds": 120,
                 "connected_seconds": 3600,
                 "wait": "Client: ClientRead",
+                "trx_rows_modified": None,
+                "trx_rows_locked": None,
+                "trx_tables_locked": 2,
                 "own": False,
             }
         ],
@@ -112,6 +120,24 @@ def test_mysql_sessions() -> None:
     assert item["state_raw"] == "Sleep"
     assert item["query_seconds"] is None
     assert (item["state_seconds"], item["xact_seconds"]) == (95, 120)
+    assert (item["trx_rows_modified"], item["trx_rows_locked"]) == (3, 4)
+    assert item["trx_tables_locked"] == 2
+
+
+def test_mysql_rolling_back_transaction_is_its_own_state() -> None:
+    """Transação em ROLLING BACK não é "transação esquecida"; mostra as linhas desfeitas."""
+    clients = read_clients(FakeSession([MY_ROLLBACK], version=parse_mysql_version("8.0.42")))
+    item = clients["sessions"][0]
+    assert item["state"] == "rolling_back"
+    assert (item["trx_rows_modified"], item["trx_rows_locked"]) == (201_034, 296_000)
+
+
+def test_mysql_idle_seconds_count_from_the_end_of_the_last_statement() -> None:
+    """Sessão parada conta desde o fim da última instrução (TIMER_END), nunca mais que o
+    `processlist_time`."""
+    assert "timer_end" in _MY
+    assert "LEAST(t.processlist_time" in _MY
+    assert "'Sleep'" in _MY
 
 
 @pytest.mark.parametrize(
@@ -140,6 +166,8 @@ def test_postgres_state_is_normalized(raw: str, state: str) -> None:
 )
 def test_mysql_state_is_normalized(command: str, in_trx: bool, state: str) -> None:
     assert mysql_state(command, in_trx) == state
+    # em rollback, qualquer comando vira o estado próprio
+    assert mysql_state(command, in_trx, "ROLLING BACK") == "rolling_back"
 
 
 def test_refuses_session_that_can_write() -> None:

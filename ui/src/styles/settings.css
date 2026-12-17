@@ -1,0 +1,149 @@
+/* Tela Configurações: limites do diagnóstico e histórico de clientes. */
+.settings-screen {
+  max-width: 920px;
+}
+
+.limit-group {
+  margin: 16px 0 0;
+}
+
+.limit-group h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.limit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border, #2a3140);
+}
+
+.limit-label {
+  font-weight: 600;
+}
+
+.limit-text p {
+  margin: 2px 0;
+}
+
+.limit-hint {
+  font-size: 12px;
+}
+
+.limit-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.limit-input {
+  width: 120px;
+}
+
+.limit-unit {
+  color: var(--muted, #8b95a7);
+  min-width: 32px;
+}
+
+.limit-source {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #2a3140);
+  color: var(--muted, #8b95a7);
+  white-space: nowrap;
+}
+
+.limit-source-connection {
+  color: var(--accent, #6ea8fe);
+  border-color: var(--accent, #6ea8fe);
+}
+
+/* Histórico de ações */
+.action-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.action-note {
+  margin: 12px 0 6px;
+}
+
+.action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.action {
+  padding: 10px 14px;
+  border: 1px solid var(--border-subtle);
+  border-left-width: 3px;
+  border-radius: 8px;
+  background: var(--surface-panel);
+  min-width: 0;
+}
+
+.action-row-ok {
+  border-left-color: var(--success);
+}
+
+.action-row-error {
+  border-left-color: var(--danger);
+}
+
+.action-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.action-when {
+  font-weight: 600;
+}
+
+.action-kind,
+.action-status {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.12);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.action-ok {
+  color: var(--success);
+}
+
+.action-error {
+  color: var(--danger);
+}
+
+.action-sql {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  overflow-x: auto;
+  border-radius: 6px;
+  background: var(--bg-canvas);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.action-sql .tech {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.action-result {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+}

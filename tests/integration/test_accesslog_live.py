@@ -73,6 +73,21 @@ def _pg_log_connections(db: SampleDatabase) -> Iterator[None]:
 
 
 @contextmanager
+def _pg_log_destination(db: SampleDatabase, destination: str) -> Iterator[None]:
+    """Troca o formato do log no ar: o servidor abre o arquivo novo ao recarregar."""
+    with _pg_admin(db) as admin:
+        admin.execute(f"ALTER SYSTEM SET log_destination = '{destination}'")
+        admin.execute("SELECT pg_reload_conf()")
+        time.sleep(1.0)
+        try:
+            yield
+        finally:
+            admin.execute("ALTER SYSTEM RESET log_destination")
+            admin.execute("SELECT pg_reload_conf()")
+            time.sleep(0.5)
+
+
+@contextmanager
 def _mysql_general_log(db: SampleDatabase) -> Iterator[None]:
     admin = pymysql.connect(host=db.host, port=db.port, user="root", password=db.password)
     try:
@@ -186,3 +201,32 @@ def test_mysql_general_log_to_file_is_explained(mysql_db: SampleDatabase, output
             cursor.execute("SET GLOBAL general_log = 'OFF'")
         admin.close()
     assert (log["enabled"], log["readable"], log["reason"]) == (True, False, "log_to_file")
+
+
+@pytest.mark.parametrize("fmt", ["csvlog", "jsonlog", "csvlog,stderr", "stderr,jsonlog"])
+def test_postgres_reads_csvlog_and_jsonlog_live(pg_db: SampleDatabase, fmt: str) -> None:
+    """O mesmo acesso aparece em qualquer formato, e o app diz qual escolheu."""
+    with _pg_log_connections(pg_db), _pg_log_destination(pg_db, fmt):
+        probe = psycopg.connect(
+            host=pg_db.host,
+            port=pg_db.port,
+            user=pg_db.user,
+            password=pg_db.password,
+            dbname=pg_db.database,
+            application_name=f"dbcheckup-fmt-probe, {fmt}",
+        )
+        probe.close()
+        time.sleep(1.0)
+        session = _session(pg_db)
+        try:
+            log = read_access_log(session)
+        finally:
+            session.close()
+    expected = "jsonlog" if "jsonlog" in fmt else "csvlog" if "csvlog" in fmt else "stderr"
+    assert log["destinations"] == fmt.split(",")
+    assert (log["readable"], log["reason"], log["format"]) == (True, None, expected)
+    probes = [e for e in log["entries"] if e["application"].startswith("dbcheckup-fmt-probe")]
+    assert probes, log["entries"][:5]
+    assert probes[-1]["event"] == "connect"
+    assert (probes[-1]["user"], probes[-1]["database"]) == (pg_db.user, pg_db.database)
+    assert probes[-1]["client"]

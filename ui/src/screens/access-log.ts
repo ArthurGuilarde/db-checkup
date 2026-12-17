@@ -1,8 +1,11 @@
 import { FileSearch, FileX, RefreshCw, Search } from "lucide";
 import type { BridgeClient } from "../bridge/client";
 import type { AccessEntry, AccessLog, AccessLogResult, ConnectionRecord } from "../bridge/commands";
+import { rowSelection } from "../components/row-select";
+import { columnTools } from "../components/column-tools";
+import type { InspectionItem } from "../components/inspection";
 import { el } from "../components/dom";
-import { createFinding } from "../components/finding";
+import { createFindingList } from "../components/finding-list";
 import { runIntervention } from "../components/intervention";
 import { icon } from "../components/icons";
 import { fillTemplate, techName } from "../components/tech";
@@ -71,12 +74,28 @@ export function renderAccessStatus(log: AccessLog, enable?: HTMLElement): HTMLEl
   if (log.reason) {
     const reason = el("p", log.enabled ? "rules-warning access-reason" : "access-reason");
     reason.dataset.reason = log.reason;
-    reason.append(t(`accessLog.reason.${log.reason}` as MessageKey));
+    reason.append(
+      fillTemplate(t(`accessLog.reason.${log.reason}` as MessageKey), {
+        destination: techName((log.destinations ?? []).join(", ") || log.settings.log_destination || "?"),
+      }),
+    );
     if (log.reason === "permission_denied") reason.append(" ", permissionHint(log));
     parts.push(reason);
   }
   if (ok && log.source) {
     parts.push(el("p", "muted access-source", t("accessLog.source"), " ", techName(log.source)));
+  }
+  if (ok && log.format) {
+    const all = log.destinations ?? [];
+    const note = el("p", "muted access-format");
+    note.dataset.format = log.format;
+    note.append(
+      fillTemplate(t(all.length > 1 ? "accessLog.formatChosenOf" : "accessLog.formatChosen"), {
+        format: techName(log.format),
+        all: techName(all.join(", ")),
+      }),
+    );
+    parts.push(note);
   }
   if (enable) parts.push(el("div", "access-enable", enable));
   const card = el("section", "access-status", ...parts);
@@ -88,6 +107,8 @@ export interface AccessLogDeps {
   connectionId: () => number;
   connection: (id: number) => ConnectionRecord | undefined;
   askPassword: (record: ConnectionRecord) => Promise<string | null>;
+  /** Mostra o item selecionado na Inspeção; null limpa. */
+  inspect?: (build: (() => InspectionItem) | null) => void;
 }
 
 export interface AccessLogView {
@@ -104,6 +125,28 @@ export function createAccessLogView(client: BridgeClient, deps: AccessLogDeps): 
   const typed = new Map<number, string>();
 
   const refreshLabel = bindText(el("span"), "accessLog.refresh");
+  const columns = columnTools("access-log");
+  let shownEntries: AccessEntry[] = [];
+  // clicar numa linha do log abre os detalhes do acesso na Inspeção
+  const selection = rowSelection(
+    (tr) => tr.dataset.key,
+    (key) => {
+      const entry = key === null ? undefined : shownEntries[Number(key)];
+      if (!entry) {
+        deps.inspect?.(null);
+        return;
+      }
+      deps.inspect?.(() => ({
+        kind: "log",
+        title: `${t(`accessLog.event.${entry.event}`)} · ${entry.at ? formatDateTime(entry.at) : "—"}`,
+        fields: (["user", "client", "database", "application", "pid"] as const).map((c) => ({
+          label: t(`accessLog.col.${c}`),
+          value: entry[c] || "—",
+        })),
+        findings: [],
+      }));
+    },
+  );
   const refreshButton = el("button", "btn btn-primary", icon(RefreshCw), refreshLabel);
   refreshButton.type = "button";
   refreshButton.dataset.action = "refresh-access-log";
@@ -137,7 +180,7 @@ export function createAccessLogView(client: BridgeClient, deps: AccessLogDeps): 
   const root = el(
     "div",
     "access-view",
-    el("div", "ti-header", refreshButton, readAt),
+    el("div", "ti-header", refreshButton, readAt, el("span", "spacer"), columns.resetButton),
     bindText(el("p", "muted lock-intro"), "accessLog.intro"),
     status,
     body,
@@ -147,9 +190,10 @@ export function createAccessLogView(client: BridgeClient, deps: AccessLogDeps): 
   });
 
   function entriesTable(entries: AccessEntry[]): HTMLElement {
+    shownEntries = entries;
     const cols = ["at", "event", "user", "client", "database", "application", "pid"] as const;
     const head = el("tr", undefined, ...cols.map((c) => el("th", undefined, t(`accessLog.col.${c}`))));
-    const rows = entries.map((e) => {
+    const rows = entries.map((e, i) => {
       const tr = el(
         "tr",
         `access-${e.event}`,
@@ -158,9 +202,13 @@ export function createAccessLogView(client: BridgeClient, deps: AccessLogDeps): 
         ...[e.user, e.client, e.database, e.application, e.pid].map((v) => el("td", undefined, v ? techName(v) : "—")),
       );
       tr.dataset.event = e.event;
+      tr.dataset.key = String(i);
       return tr;
     });
-    return el("table", "ti-table access-table", el("thead", undefined, head), el("tbody", undefined, ...rows));
+    const table = el("table", "ti-table access-table", el("thead", undefined, head), el("tbody", undefined, ...rows));
+    columns.apply(table);
+    selection.attach(table);
+    return table;
   }
 
   /** Nota extra no diálogo do PostgreSQL quando o log nem vai para arquivo. */
@@ -241,7 +289,7 @@ export function createAccessLogView(client: BridgeClient, deps: AccessLogDeps): 
     }
     findingNodes.push(
       findings.length
-        ? el("div", "diag-findings", ...findings.map((f) => createFinding(f)))
+        ? createFindingList(findings)
         : el("p", "diag-empty", t(current.rules_run ? "accessLog.noFindings" : "diagnostics.noRules")),
     );
     findingsHost.replaceChildren(...findingNodes);

@@ -49,6 +49,12 @@
   display: none;
 }
 
+.topbar-start {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .topbar-actions {
   display: flex;
   gap: 6px;
@@ -200,4 +206,128 @@
   width: 18px;
   height: 18px;
   flex-shrink: 0;
+}
+
+/* Menu lateral recolhido: só os ícones, com dica no nome */
+.sidebar {
+  transition: width 0.15s;
+}
+
+.sidebar-collapsed {
+  width: var(--sidebar-collapsed-width);
+}
+
+.sidebar-collapsed .sidebar-title,
+.sidebar-collapsed .nav-label {
+  display: none;
+}
+
+.sidebar-collapsed .sidebar-section {
+  padding-inline: 8px;
+}
+
+.sidebar-collapsed .nav-item {
+  justify-content: center;
+}
+
+/* Modo tela cheia: o conteúdo ocupa a tela toda, em largura e altura, sem margem nem largura fixa */
+.layout[data-width="full"] .diag-card,
+.layout[data-width="full"] .settings-screen {
+  max-width: none;
+  min-height: 100%;
+  margin: 0;
+  box-sizing: border-box;
+  border-radius: 0;
+  border-width: 0;
+  box-shadow: none;
+}
+
+/* Abas numa linha só, com rolagem horizontal própria */
+.diag-tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+
+.diag-tab {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* Largura estreita (meia tela): a Inspeção vira sobreposição aberta por clique */
+.layout-narrow .workspace {
+  position: relative;
+}
+
+.layout-narrow .panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  width: min(var(--panel-width), 90%);
+  box-shadow: -12px 0 28px rgba(2, 6, 23, 0.5);
+}
+
+/* Conexão ativa global, sempre à vista no topo */
+.active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 46%;
+  padding: 4px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.08);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.active-chip:hover {
+  background: var(--surface-hover);
+}
+
+.active-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.active-chip-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.active-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.active-chip-version {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* modo seguro desligado: o aviso fica colado ao nome do banco */
+.active-chip[data-safe="false"] {
+  border-color: var(--warning);
+  background: rgba(251, 191, 36, 0.1);
+}
+
+.active-chip-unsafe {
+  color: var(--warning);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.layout-narrow .active-chip-label,
+.layout-narrow .active-chip-version {
+  display: none;
 }

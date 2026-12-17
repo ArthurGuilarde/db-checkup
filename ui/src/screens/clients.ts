@@ -11,12 +11,18 @@ import {
   type HistoryBucket,
   type HistoryHours,
   type SamplerStatus,
+  type SessionHistory,
+  type SessionSample,
 } from "../bridge/commands";
+import { columnTools } from "../components/column-tools";
+import type { InspectionItem } from "../components/inspection";
 import { el } from "../components/dom";
-import { createFinding } from "../components/finding";
+import { createFindingList } from "../components/finding-list";
 import { icon } from "../components/icons";
+import { rowSelection } from "../components/row-select";
 import { sessionActions } from "../components/session-actions";
-import { techName } from "../components/tech";
+import { abortReasonText } from "./users";
+import { querySummary, techName } from "../components/tech";
 import { showToast } from "../components/toast";
 import { bind, bindAttr, bindText, getLanguage, t, type MessageKey } from "../i18n";
 import { renderError } from "./connections";
@@ -25,7 +31,7 @@ import { formatDateTime, formatNumber, quality, worst } from "./tables-indexes";
 
 /** Intervalos da atualização automática, em segundos. O primeiro é o padrão. */
 export const CLIENT_INTERVALS = [5, 10, 30] as const;
-export const STATES: ClientState[] = ["active", "idle_in_transaction", "idle", "other"];
+export const STATES: ClientState[] = ["active", "idle_in_transaction", "rolling_back", "idle", "other"];
 /** Opções da configuração do histórico. Padrão decidido: 30 s e 7 dias. */
 export const SAMPLING_INTERVALS = [10, 30, 60, 300] as const;
 export const SAMPLING_RETENTIONS = [1, 7, 30, 90] as const;
@@ -78,6 +84,16 @@ interface Column {
   render: (row: ClientSession) => Node | string;
 }
 
+/** Sessão parada: a consulta que ela guarda já terminou. */
+export function isStopped(state: string): boolean {
+  return state === "idle" || state === "idle_in_transaction" || state === "rolling_back";
+}
+
+/** Nome da coluna de consulta conforme a sessão: em execução ou a última, que já terminou. */
+export function queryLabel(state: string): string {
+  return t(isStopped(state) ? "clients.history.view.query_last" : "clients.history.view.query_running");
+}
+
 function secondsText(value: number | null): string {
   return value === null ? "—" : t("clients.seconds", { seconds: formatNumber(value) });
 }
@@ -86,6 +102,19 @@ function stateCell(session: ClientSession): HTMLElement {
   const cell = el("span", `client-state client-state-${session.state}`);
   cell.append(el("span", "client-state-label", t(`clients.state.${session.state}` as MessageKey)));
   if (session.state_raw) cell.append(el("span", "client-state-raw", techName(session.state_raw)));
+  if (session.state === "rolling_back") {
+    // tamanho do que o servidor está desfazendo; sem sugerir COMMIT nem encerrar
+    const rows = el(
+      "span",
+      "client-state-rollback",
+      t("clients.rollbackRows", {
+        modified: formatNumber(session.trx_rows_modified ?? 0),
+        locked: formatNumber(session.trx_rows_locked ?? 0),
+      }),
+    );
+    rows.title = t("clients.rollbackHint");
+    cell.append(rows);
+  }
   return cell;
 }
 
@@ -94,6 +123,8 @@ export interface ClientsDeps {
   connection: (id: number) => ConnectionRecord | undefined;
   askPassword: (record: ConnectionRecord) => Promise<string | null>;
   now?: () => Date;
+  /** Mostra o item selecionado na Inspeção; null limpa. */
+  inspect?: (build: (() => InspectionItem) | null) => void;
 }
 
 export interface ClientsView {
@@ -124,7 +155,54 @@ export function createClientsView(client: BridgeClient, deps: ClientsDeps): Clie
   const typed = new Map<number, string>();
   const actionDeps = { ...deps, onDone: () => void view.refresh() };
 
+  // clicar numa linha abre os detalhes e os achados só daquela sessão na Inspeção
+  /** MySQL: se o log de erros do servidor diz que ele derrubou esta conexão, mostra o motivo. */
+  function abortedNote(pid: number): HTMLElement | null {
+    if (current?.connection.engine !== "mysql") return null;
+    const note = el("div", "session-aborted rules-warning");
+    note.hidden = true;
+    void client.call("users.error_log", { id: deps.connectionId(), thread_id: pid }).then((res) => {
+      if (!res.ok) return;
+      const entry = res.result.entries.find((e) => e.kind === "aborted_connection");
+      if (!entry) return;
+      note.replaceChildren(el("strong", undefined, `${t("users.inspect.sessionAborted")}: `), abortReasonText(entry));
+      note.hidden = false;
+    });
+    return note;
+  }
+
+  function sessionItem(session: ClientSession, own: Finding[]): InspectionItem {
+    const dash = (text: string): string => text || "—";
+    return {
+      kind: "session",
+      title: `${t("clients.col.pid")} ${session.pid} · ${dash(session.user)}`,
+      fields: [
+        { label: t("clients.col.user"), value: dash(session.user) },
+        { label: t("clients.col.from"), value: [session.application, session.client, session.database].filter(Boolean).join(" · ") || "—" },
+        { label: t("clients.col.state"), value: stateCell(session) },
+        { label: t("clients.col.duration"), value: secondsText(duration(session)) },
+        { label: t("clients.col.transaction"), value: secondsText(session.xact_seconds) },
+      ],
+      query: session.query ? { label: queryLabel(session.state), sql: session.query } : undefined,
+      findings: own,
+      actions: el("div", "session-inspect-actions", sessionActions(client, actionDeps, session.pid, session.own), ...[abortedNote(session.pid)].filter((n): n is HTMLElement => n !== null)),
+    };
+  }
+  const selection = rowSelection(
+    (tr) => tr.dataset.pid,
+    (key) => {
+      const session = key === null ? undefined : current?.clients.sessions.find((s) => String(s.pid) === key);
+      if (!session || !current) {
+        deps.inspect?.(null);
+        return;
+      }
+      const own = findingsByPid(current.findings).get(String(session.pid)) ?? [];
+      deps.inspect?.(() => sessionItem(session, own));
+    },
+  );
+
   const refreshLabel = bindText(el("span"), "clients.refresh");
+  const gridColumns = columnTools("clients");
   const refreshButton = el("button", "btn btn-primary", icon(RefreshCw), refreshLabel);
   refreshButton.type = "button";
   refreshButton.dataset.action = "refresh-clients";
@@ -219,7 +297,7 @@ export function createClientsView(client: BridgeClient, deps: ClientsDeps): Clie
   const root = el(
     "div",
     "client-view",
-    el("div", "ti-header lock-header", refreshButton, readAt, el("span", "spacer"), pauseButton, intervalSelect),
+    el("div", "ti-header lock-header", refreshButton, readAt, el("span", "spacer"), gridColumns.resetButton, pauseButton, intervalSelect),
     bindText(el("p", "muted lock-intro"), "clients.intro"),
     samplingLine,
     status,
@@ -259,9 +337,12 @@ export function createClientsView(client: BridgeClient, deps: ClientsDeps): Clie
         value: (r) => r.query,
         render: (r) => {
           if (!r.query) return "—";
-          const node = el("span", "client-query", techName(r.query));
-          node.title = r.query;
-          return node;
+          const node = el("span", "client-query", techName(querySummary(r.query)));
+          node.title = `${queryLabel(r.state)}:\n${r.query}`;
+          const wrap = el("span", "client-query-cell");
+          if (isStopped(r.state)) wrap.append(el("span", "client-query-tag", t("clients.history.view.query_finished")));
+          wrap.append(node);
+          return wrap;
         },
       },
       // Cancelar consulta e Encerrar sessão; a sessão do próprio app não tem ações
@@ -321,6 +402,8 @@ export function createClientsView(client: BridgeClient, deps: ClientsDeps): Clie
       return tr;
     });
     const table = el("table", "ti-table client-table", el("thead", undefined, head), el("tbody", undefined, ...bodyRows));
+    gridColumns.apply(table);
+    selection.attach(table);
     return table;
   }
 
@@ -396,11 +479,23 @@ export function createClientsView(client: BridgeClient, deps: ClientsDeps): Clie
       );
     }
     if (findings.length) {
-      findingNodes.push(el("div", "diag-findings", ...findings.map((f) => createFinding(f))));
+      findingNodes.push(createFindingList(findings));
     } else {
       findingNodes.push(el("p", "diag-empty", t(current.rules_run ? "clients.noFindings" : "diagnostics.noRules")));
     }
-    findingsHost.replaceChildren(...findingNodes);
+    // a lista completa fica recolhida sob a grade (o item selecionado mostra os dele na
+    // Inspeção); os erros de regra continuam à vista
+    const [findingsTitle, ...findingsRest] = findingNodes;
+    const isError = (n: HTMLElement): boolean => n.classList.contains("diag-errors");
+    findingsHost.replaceChildren(
+      ...findingsRest.filter(isError),
+      el(
+        "details",
+        "ti-findings-details",
+        el("summary", undefined, findingsTitle as HTMLElement),
+        ...findingsRest.filter((n) => !isError(n)),
+      ),
+    );
     body.hidden = false;
   }
 
@@ -593,7 +688,7 @@ function hourLabel(iso: string): string {
 }
 
 /** Linha do tempo: um bloco por ponto, na posição do horário, com a cor do pior estado. */
-export function renderTimeline(history: ClientHistory): HTMLElement {
+export function renderTimeline(history: ClientHistory, onPoint?: (bucket: HistoryBucket) => void): HTMLElement {
   const since = Date.parse(history.since);
   const span = Math.max(1, Date.parse(history.until) - since);
   const width = Math.max(0.4, (history.bucket_seconds * 1000 * 100) / span);
@@ -611,6 +706,15 @@ export function renderTimeline(history: ClientHistory): HTMLElement {
           : t("clients.history.sessions", { count: String(bucket.sessions) }),
       state: t(`clients.state.${bucket.state}` as MessageKey),
     });
+    const locked = locksText(bucket.max_rows_modified, bucket.max_rows_locked, bucket.max_tables_locked);
+    if (locked) block.title += ` · ${locked}`;
+    if (bucket.rollback_seconds !== null) {
+      block.title += ` · ${t("clients.history.view.rollbackFor", { seconds: formatNumber(bucket.rollback_seconds) })}`;
+    }
+    if (onPoint) {
+      block.classList.add("client-tick-link");
+      block.addEventListener("click", () => onPoint(bucket));
+    }
     strip.append(block);
   }
   const legend = el(
@@ -629,22 +733,89 @@ export function renderTimeline(history: ClientHistory): HTMLElement {
   );
 }
 
-function bucketRow(bucket: HistoryBucket): HTMLElement {
+/** Linhas e tabelas que a transação travou ou alterou; vazio quando não houve transação. */
+export function locksText(modified: number | null, locked: number | null, tables: number | null): string {
+  const part = (key: string, count: number): string => t(`clients.history.locks.${key}` as MessageKey, { count: formatNumber(count) });
+  const parts: string[] = [];
+  if (modified !== null && modified > 0) parts.push(part("modified", modified));
+  if (locked !== null && locked > 0) parts.push(part("locked", locked));
+  if (tables !== null && tables > 0) {
+    // sem número de linhas o banco é o PostgreSQL: só as tabelas, e aproximadas
+    const approximate = modified === null && locked === null;
+    parts.push(part(approximate ? "tablesApprox" : tables === 1 ? "oneTable" : "tables", tables));
+  }
+  return parts.join(" · ");
+}
+
+function bucketRow(bucket: HistoryBucket, onPoint: (bucket: HistoryBucket) => void): HTMLElement {
   const seconds = (value: number | null): string =>
     value === null ? "—" : t("clients.seconds", { seconds: formatNumber(value) });
-  const query = bucket.query ? el("span", "client-query", techName(bucket.query)) : "—";
-  if (typeof query !== "string") query.title = bucket.query;
+  const view = (key: string, vars?: Record<string, string>): string => t(`clients.history.view.${key}` as MessageKey, vars);
+  const query = el("span", "client-query-cell");
+  if (bucket.query) {
+    if (isStopped(bucket.query_state)) query.append(el("span", "client-query-tag", view("query_finished")));
+    const text = el("span", "client-query", techName(querySummary(bucket.query)));
+    text.title = `${queryLabel(bucket.query_state)}:\n${bucket.query}`;
+    query.append(text);
+    if (bucket.query_pid !== null) query.append(el("span", "client-from-detail", view("queryFrom", { pid: String(bucket.query_pid) })));
+  } else {
+    query.append("—");
+  }
+  const locks = el("span", undefined, locksText(bucket.max_rows_modified, bucket.max_rows_locked, bucket.max_tables_locked) || "—");
+  if (bucket.locked_pid !== null) locks.title = view("locksFrom", { pid: String(bucket.locked_pid) });
+  const when = el("button", "client-point-btn", hourLabel(bucket.start));
+  when.type = "button";
+  when.dataset.action = "open-point";
+  when.title = view("openPoint");
+  when.addEventListener("click", () => onPoint(bucket));
+  const state = el("span", `client-state client-state-${bucket.state}`, el("span", "client-state-label", t(`clients.state.${bucket.state}` as MessageKey)));
+  if (bucket.worst_pid !== null) state.append(el("span", "client-state-raw", view("worstFrom", { pid: String(bucket.worst_pid) })));
+  if (bucket.rollback_seconds !== null) {
+    // quanto o rollback durou: o mínimo que o app viu, por isso "pelo menos"
+    const length = el("span", "client-state-rollback", view("rollbackFor", { seconds: formatNumber(bucket.rollback_seconds) }));
+    length.title = view("rollbackHint");
+    state.append(length);
+  }
   const tr = el(
     "tr",
     undefined,
-    el("td", undefined, hourLabel(bucket.start)),
+    el("td", undefined, when),
     el("td", "num", formatNumber(bucket.sessions)),
-    el("td", undefined, el("span", `client-state client-state-${bucket.state}`, el("span", "client-state-label", t(`clients.state.${bucket.state}` as MessageKey)))),
+    el("td", undefined, state),
     el("td", "num", seconds(bucket.max_seconds)),
     el("td", "num", seconds(bucket.max_xact_seconds)),
+    el("td", "client-locks", locks),
     el("td", undefined, query),
   );
   tr.dataset.start = bucket.start;
+  return tr;
+}
+
+function sampleRow(sample: SessionSample): HTMLElement {
+  const seconds = (value: number | null): string =>
+    value === null ? "—" : t("clients.seconds", { seconds: formatNumber(value) });
+  const state = (STATES as string[]).includes(sample.state) ? sample.state : "other";
+  const query = el("span", "client-query-cell");
+  if (sample.query) {
+    if (isStopped(sample.state)) query.append(el("span", "client-query-tag", t("clients.history.view.query_finished")));
+    const text = el("span", "client-query", techName(querySummary(sample.query)));
+    text.title = `${queryLabel(sample.state)}:\n${sample.query}`;
+    query.append(text);
+  } else {
+    query.append(el("span", "muted", t("clients.history.view.noOwnQuery")));
+  }
+  const tr = el(
+    "tr",
+    undefined,
+    el("td", undefined, hourLabel(sample.sampled_at)),
+    el("td", undefined, techName(String(sample.pid))),
+    el("td", undefined, el("span", `client-state client-state-${state}`, el("span", "client-state-label", t(`clients.state.${state}` as MessageKey)))),
+    el("td", "num", seconds(sample.seconds)),
+    el("td", "num", seconds(sample.xact_seconds)),
+    el("td", "client-locks", locksText(sample.rows_modified, sample.rows_locked, sample.tables_locked) || "—"),
+    el("td", undefined, query),
+  );
+  tr.dataset.pid = String(sample.pid);
   return tr;
 }
 
@@ -662,6 +833,12 @@ function createHistoryPanel(client: BridgeClient, deps: ClientsDeps): HistoryPan
   let target: ClientSession | null = null;
   let hours: HistoryHours = 1;
   let data: ClientHistory | null = null;
+  // visão aberta: uma linha por sessão e leitura, com filtro por sessão e por ponto
+  let mode: "client" | "session" = "client";
+  let sessions: SessionHistory | null = null;
+  let pidFilter: number | null = null;
+  let point: HistoryBucket | null = null;
+  let allPids: number[] = [];
   const root = el("section", "client-history");
   root.hidden = true;
   root.setAttribute("aria-live", "polite");
@@ -683,13 +860,31 @@ function createHistoryPanel(client: BridgeClient, deps: ClientsDeps): HistoryPan
     close.type = "button";
     close.dataset.action = "close-history";
     close.addEventListener("click", () => panel.close());
-    const parts: HTMLElement[] = [el("div", "client-history-header", title, windowSelect, close)];
-    if (!data) {
+    const modeButton = (value: "client" | "session", label: MessageKey): HTMLElement => {
+      const button = el("button", "btn btn-small", t(label));
+      button.type = "button";
+      button.dataset.mode = value;
+      button.setAttribute("aria-pressed", String(mode === value));
+      button.addEventListener("click", () => {
+        mode = value;
+        if (value === "client") point = null;
+        if (value === "session") void loadSessions();
+        render();
+      });
+      return button;
+    };
+    const parts: HTMLElement[] = [
+      el("div", "client-history-header", title, windowSelect, close),
+      el("div", "client-history-mode", modeButton("client", "clients.history.view.byClient"), modeButton("session", "clients.history.view.bySession")),
+    ];
+    if (mode === "session") {
+      parts.push(...sessionView());
+    } else if (!data) {
       parts.push(el("p", "muted", t("clients.history.loading")));
     } else if (!data.buckets.length) {
       parts.push(el("p", "diag-empty client-history-empty", t("clients.history.empty")));
     } else {
-      parts.push(renderTimeline(data));
+      parts.push(renderTimeline(data, showPoint));
       if (data.bucket_seconds > 60) {
         parts.push(el("p", "muted", t("clients.history.grouped", { seconds: formatNumber(data.bucket_seconds) })));
       }
@@ -697,24 +892,105 @@ function createHistoryPanel(client: BridgeClient, deps: ClientsDeps): HistoryPan
       const head = el(
         "tr",
         undefined,
-        ...(["time", "sessions", "state", "duration", "transaction", "query"] as const).map((key) =>
+        ...(["time", "sessions", "state", "duration", "transaction", "locks", "query"] as const).map((key) =>
           el("th", ["sessions", "duration", "transaction"].includes(key) ? "num" : undefined, t(`clients.history.col.${key}`)),
         ),
       );
       parts.push(
         el("h4", undefined, t("clients.history.latest")),
-        el("div", "ti-table-wrap", el("table", "ti-table client-history-table", el("thead", undefined, head), el("tbody", undefined, ...recent.map(bucketRow)))),
+        el("div", "ti-table-wrap", el("table", "ti-table client-history-table", el("thead", undefined, head), el("tbody", undefined, ...recent.map((b) => bucketRow(b, showPoint))))),
       );
     }
     root.replaceChildren(...parts);
   }
   bind(root, () => render());
 
+  function showPoint(bucket: HistoryBucket): void {
+    mode = "session";
+    point = bucket;
+    pidFilter = null;
+    void loadSessions();
+    render();
+  }
+
+  function sessionView(): HTMLElement[] {
+    const parts: HTMLElement[] = [];
+    const filter = el("select", "field-input");
+    filter.name = "history-session";
+    filter.setAttribute("aria-label", t("clients.history.view.filter"));
+    filter.append(optionOf("", t("clients.history.view.allSessions")), ...allPids.map((pid) => optionOf(String(pid), t("clients.history.view.session", { pid: String(pid) }))));
+    filter.value = pidFilter === null ? "" : String(pidFilter);
+    filter.addEventListener("change", () => {
+      pidFilter = filter.value === "" ? null : Number(filter.value);
+      void loadSessions();
+      render();
+    });
+    const bar = el("div", "client-history-filter", filter);
+    if (point) {
+      const clear = el("button", "btn btn-small", t("clients.history.view.allPeriod"));
+      clear.type = "button";
+      clear.dataset.action = "clear-point";
+      clear.addEventListener("click", () => {
+        point = null;
+        void loadSessions();
+        render();
+      });
+      bar.append(el("span", "muted", t("clients.history.view.onlyPoint", { time: hourLabel(point.start) })), clear);
+    }
+    parts.push(bar);
+    if (!sessions) {
+      parts.push(el("p", "muted", t("clients.history.loading")));
+    } else if (!sessions.rows.length) {
+      parts.push(el("p", "diag-empty client-history-empty", t("clients.history.view.sessionsEmpty")));
+    } else {
+      const head = el(
+        "tr",
+        undefined,
+        ...(["time", "colSession", "colState", "colDuration", "colXact", "colLocks", "query"] as const).map((key) => {
+          const text = key === "time" ? t("clients.history.col.time") : key === "query" ? t("clients.history.col.query") : t(`clients.history.view.${key}` as MessageKey);
+          return el("th", ["colDuration", "colXact"].includes(key) ? "num" : undefined, text);
+        }),
+      );
+      if (sessions.truncated) parts.push(el("p", "muted", t("clients.history.view.truncated", { count: formatNumber(sessions.rows.length) })));
+      parts.push(el("div", "ti-table-wrap", el("table", "ti-table client-history-table client-session-table", el("thead", undefined, head), el("tbody", undefined, ...sessions.rows.map(sampleRow)))));
+    }
+    return parts;
+  }
+
+  async function loadSessions(): Promise<void> {
+    if (!target) return;
+    const row = target;
+    sessions = null;
+    const res = await client.call("clients.history_sessions", {
+      id: deps.connectionId(),
+      user: row.user,
+      application: row.application,
+      client: row.client,
+      hours,
+      ...(pidFilter !== null ? { pid: pidFilter } : {}),
+      ...(point ? { start: point.start, end: point.end } : {}),
+    });
+    if (target !== row) return;
+    if (!res.ok) {
+      showToast(res.error.message, { kind: "error" });
+      return;
+    }
+    sessions = res.result;
+    if (pidFilter === null && !point) allPids = [...new Set(res.result.rows.map((r) => r.pid))].sort((a, b) => a - b);
+    else if (!allPids.length) allPids = [...new Set(res.result.rows.map((r) => r.pid))].sort((a, b) => a - b);
+    render();
+  }
+
   const panel: HistoryPanel = {
     root,
     async open(row) {
       target = row;
       data = null;
+      mode = "client";
+      sessions = null;
+      pidFilter = null;
+      point = null;
+      allPids = [];
       root.hidden = false;
       render();
       const res = await client.call("clients.history", {
@@ -737,6 +1013,7 @@ function createHistoryPanel(client: BridgeClient, deps: ClientsDeps): HistoryPan
     close() {
       target = null;
       data = null;
+      sessions = null;
       root.hidden = true;
       root.replaceChildren();
     },

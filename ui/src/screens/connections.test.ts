@@ -4,7 +4,7 @@ import { createLayout } from "../components/layout";
 import { watchConnectionLost } from "../components/live";
 import { setLanguage } from "../i18n";
 import { expectOnlyLanguageTexts, fakeClient, type Handler } from "../test/helpers";
-import { createConnectionsScreen, renderRules, type ConnectionsDeps } from "./connections";
+import { createConnectionsScreen, renderRules, shortLabels, type ConnectionsDeps } from "./connections";
 
 function must<T>(value: T | null | undefined): T {
   if (value === null || value === undefined) throw new Error("elemento esperado não encontrado");
@@ -139,6 +139,22 @@ describe("lista de conexões", () => {
     expect(items[1]?.querySelector(".conn-version")?.textContent).toBe("versão não detectada");
   });
 
+  it("Conexões salvas fica acima da Navegação na barra lateral", async () => {
+    const { layout } = await setup([record(1)]);
+    const sections = [...layout.sidebar.children];
+    const saved = sections.findIndex((section) => section.classList.contains("conn-section"));
+    const nav = sections.findIndex((section) => section.querySelector('[data-nav="diagnostics"]') !== null);
+    expect(saved).toBe(0);
+    expect(nav).toBeGreaterThan(saved);
+  });
+
+  it('"Criar conexão" fica no bloco de cima e abre o formulário', async () => {
+    const { layout } = await setup([record(1)]);
+    const create = must(layout.sidebar.querySelector<HTMLElement>('.conn-section [data-nav="connections"]'));
+    expect(create.textContent).toContain("Criar conexão");
+    expect(layout.sidebar.querySelectorAll('[data-nav="connections"]')).toHaveLength(1);
+  });
+
   it("sem conexões mostra o aviso e o botão de nova conexão", async () => {
     const { layout, screen } = await setup();
     expect(screen.list.querySelector(".conn-empty")?.hasAttribute("hidden")).toBe(false);
@@ -248,6 +264,39 @@ describe("formulário", () => {
     expect(save.disabled).toBe(true);
     expect(save.checked).toBe(false);
     expect(layout.main.querySelector(".field-hint")?.hasAttribute("hidden")).toBe(false);
+  });
+});
+
+describe("conexão ativa global", () => {
+  it("clicar numa conexão a torna a ativa, com destaque, e abre os detalhes na tela Conexões", async () => {
+    window.localStorage.clear();
+    const { layout, screen } = await setup([record(1), record(2, { engine: "mysql" })]);
+    expect(screen.list.querySelector('[data-active="true"]')).toBeNull();
+    click(screen.list, '.conn-item[data-id="2"]');
+    expect(layout.active.id()).toBe(2);
+    expect(screen.list.querySelector('.conn-item[data-id="2"]')?.getAttribute("data-active")).toBe("true");
+    expect(screen.list.querySelector('.conn-item[data-id="1"]')?.getAttribute("data-active")).toBeNull();
+    expect(layout.main.querySelector(".conn-detail")).not.toBeNull();
+    click(screen.list, '.conn-item[data-id="1"]');
+    expect(layout.active.id()).toBe(1);
+    expect(screen.list.querySelectorAll('[data-active="true"]')).toHaveLength(1);
+  });
+
+  it("em outra tela o clique só troca a conexão ativa, sem abrir os detalhes", async () => {
+    window.localStorage.clear();
+    const { layout, screen } = await setup([record(1), record(2)]);
+    layout.setActiveNav("diagnostics");
+    layout.main.replaceChildren(document.createElement("p"));
+    click(screen.list, '.conn-item[data-id="2"]');
+    expect(layout.active.id()).toBe(2);
+    expect(layout.main.querySelector(".conn-detail")).toBeNull();
+  });
+
+  it("cada item tem o nome na dica e no nome acessível, para o menu recolhido", async () => {
+    const { screen } = await setup([record(1)]);
+    const item = must(screen.list.querySelector<HTMLElement>(".conn-item"));
+    expect(item.title).toBe("Conn 1");
+    expect(item.getAttribute("aria-label")).toBe("Conn 1");
   });
 });
 
@@ -507,5 +556,25 @@ describe("modo seguro", () => {
     expect(confirmSafeModeOff).not.toHaveBeenCalled();
     expect(calls.at(-1)).toEqual(["connections.set_safe_mode", { id: 1, enabled: true, confirmed: false }]);
     expect(screen.list.querySelector(".safe-off-badge")).toBeNull();
+  });
+});
+
+describe("selos do menu recolhido", () => {
+  it("conexões com nomes parecidos recebem selos diferentes", () => {
+    const labels = shortLabels([
+      { id: 1, name: "Loja PG" },
+      { id: 2, name: "Loja MySQL" },
+      { id: 3, name: "Loja PG 17" },
+      { id: 4, name: "Loja PG" },
+    ]);
+    const values = [...labels.values()];
+    expect(new Set(values).size).toBe(4);
+    expect(labels.get(1)).toBe("LP");
+    expect(labels.get(2)).toBe("LM");
+    expect(values.every((v) => v.length <= 3)).toBe(true);
+  });
+
+  it("nome de uma palavra usa as duas primeiras letras", () => {
+    expect([...shortLabels([{ id: 1, name: "producao" }]).values()]).toEqual(["PR"]);
   });
 });

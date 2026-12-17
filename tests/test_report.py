@@ -202,3 +202,41 @@ def test_save_strips_directories_from_the_suggested_name() -> None:
     seen: list[str] = []
     save_report("x", "../../etc/passwd", chooser=seen.append)
     assert seen == ["passwd"]
+
+
+def test_markdown_is_visual_summary_toc_badges_and_collapsible() -> None:
+    """Resumo, índice, tabela de achados, selos com emoji, SQL e <details>."""
+    out = build_report(make("overview"))
+    md = out["markdown"]
+    assert "### Totais por severidade" in md
+    assert "| 🔴 crítico | 0 |" in md
+    assert "| 🟡 atenção | 1 |" in md
+    assert "## Índice" in md
+    assert "- [Achados (1)](#achados-1)" in md
+    assert "| Severidade | Objeto | Achado |" in md
+    assert "<details>\n<summary>" in md
+    assert "</details>" in md
+    assert "```sql\nALTER TABLE public.audit_log ADD PRIMARY KEY (id);\n```" in md
+    # índice vem antes dos achados
+    assert md.index("## Índice") < md.index("## Achados")
+
+
+def test_long_tables_are_collapsed_and_html_keeps_everything_open() -> None:
+    """Tabelas longas recolhíveis; no HTML (PDF) tudo aberto e com âncoras."""
+    base = RESULT["inventory"]["tables"][0]
+    tables = [{**base, "name": f"t{i}"} for i in range(40)]
+    result = {**RESULT, "inventory": {**RESULT["inventory"], "tables": tables}}
+    out = build_report(make("tables-indexes", result=result))
+    assert "<summary>40 linhas</summary>" in out["markdown"]
+    assert "<details open>" in out["html"]
+    assert 'id="achados-1"' in out["html"]
+    assert 'href="#achados-1"' in out["html"]
+
+
+def test_report_without_findings_keeps_unread_section_and_no_password() -> None:
+    """Mantém "O que não foi possível ler" e nunca traz senha."""
+    denied = {"code": "permission_denied", "message": "permission denied"}
+    conn = {**CONNECTION, "password": "segredo123"}
+    out = build_report(make("clients", result=None, read_error=denied, connection=conn))
+    assert "## O que não foi possível ler" in out["markdown"]
+    assert "segredo123" not in out["markdown"] + out["html"]

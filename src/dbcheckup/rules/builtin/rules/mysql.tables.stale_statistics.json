@@ -1,0 +1,125 @@
+{
+  "id": "mysql.tables.stale_statistics",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "8.4"
+  },
+  "area": "tables",
+  "title": {
+    "pt": "Estatísticas da tabela antigas",
+    "en": "Stale table statistics"
+  },
+  "technical_term": "mysql.innodb_table_stats",
+  "query": {
+    "sql": "SELECT t.table_schema AS table_schema, t.table_name AS table_name, COALESCE(t.table_rows, 0) AS estimated_rows, DATE_FORMAT(s.last_update, '%Y-%m-%d %H:%i') AS last_update, TIMESTAMPDIFF(DAY, s.last_update, NOW()) AS age_days, FORMAT_BYTES(COALESCE(t.data_length, 0) + COALESCE(t.index_length, 0)) AS used_size FROM mysql.innodb_table_stats s JOIN information_schema.tables t ON CONVERT(t.table_schema USING utf8mb4) COLLATE utf8mb4_bin = CONVERT(s.database_name USING utf8mb4) COLLATE utf8mb4_bin AND CONVERT(t.table_name USING utf8mb4) COLLATE utf8mb4_bin = CONVERT(s.table_name USING utf8mb4) COLLATE utf8mb4_bin WHERE t.table_type = 'BASE TABLE' AND t.table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') ORDER BY age_days DESC, t.table_schema, t.table_name",
+    "columns": [
+      "table_schema",
+      "table_name",
+      "estimated_rows",
+      "last_update",
+      "age_days",
+      "used_size"
+    ]
+  },
+  "finding": {
+    "object": "{table_schema}.{table_name}",
+    "conditions": [
+      {
+        "column": "age_days",
+        "op": "gte",
+        "param": "stale_stats_days"
+      },
+      {
+        "column": "estimated_rows",
+        "op": "gte",
+        "param": "stale_stats_min_rows"
+      }
+    ]
+  },
+  "severity": "info",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "age_days",
+          "op": "gte",
+          "param": "stale_stats_critical_days"
+        }
+      ],
+      "severity": "warning"
+    }
+  ],
+  "params": [
+    {
+      "id": "stale_stats_days",
+      "label": {
+        "pt": "Estatísticas antigas (dias)",
+        "en": "Stale statistics (days)"
+      },
+      "explanation": {
+        "pt": "MySQL: estatísticas do otimizador mais velhas que isso pedem ANALYZE TABLE.",
+        "en": "MySQL: optimizer statistics older than this call for ANALYZE TABLE."
+      },
+      "group": "maintenance",
+      "unit": "days",
+      "default": 30,
+      "min": 1,
+      "max": 3650
+    },
+    {
+      "id": "stale_stats_min_rows",
+      "label": {
+        "pt": "Estatísticas antigas: linhas mínimas",
+        "en": "Stale statistics: minimum rows"
+      },
+      "explanation": {
+        "pt": "Tabelas com menos linhas que isso não entram: estatística velha pesa pouco nelas.",
+        "en": "Tables with fewer rows than this are skipped: old statistics matter little for them."
+      },
+      "group": "maintenance",
+      "unit": "linhas",
+      "default": 1000,
+      "min": 0,
+      "max": 1000000000000
+    },
+    {
+      "id": "stale_stats_critical_days",
+      "label": {
+        "pt": "Estatísticas antigas: aviso a partir de (dias)",
+        "en": "Stale statistics: warning from (days)"
+      },
+      "explanation": {
+        "pt": "A partir deste tempo a severidade sobe para aviso.",
+        "en": "From this time on the severity becomes a warning."
+      },
+      "group": "maintenance",
+      "unit": "days",
+      "default": 90,
+      "min": 1,
+      "max": 3650
+    }
+  ],
+  "explanation": {
+    "pt": "As estatísticas do otimizador da tabela {table_name} ({estimated_rows} linhas, {used_size}) foram atualizadas pela última vez em {last_update}, há {age_days} dias. O MySQL usa essas estatísticas para escolher índices e a ordem dos JOIN: com números velhos ele pode escolher um plano ruim depois de muitas mudanças. É o equivalente ao ANALYZE do PostgreSQL.",
+    "en": "The optimizer statistics of table {table_name} ({estimated_rows} rows, {used_size}) were last updated on {last_update}, {age_days} days ago. MySQL uses these statistics to choose indexes and the JOIN order: with old numbers it can pick a bad plan after many changes. It is the equivalent of PostgreSQL's ANALYZE."
+  },
+  "suggestion": {
+    "pt": "Rode ANALYZE TABLE: ele relê uma amostra e atualiza as estatísticas. É leve perto do OPTIMIZE e a tabela continua aceitando leituras e escritas, mas em tabela muito grande pode levar um pouco; prefira um horário de menos uso.",
+    "en": "Run ANALYZE TABLE: it re-reads a sample and refreshes the statistics. It is light compared to OPTIMIZE and the table keeps accepting reads and writes, but on a very large table it can take a little while; prefer a quieter time."
+  },
+  "suggested_sql": {
+    "sql": "ANALYZE TABLE {table_schema:ident}.{table_name:ident};",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/analyze-table.html",
+      "title": "MySQL 8.4: ANALYZE TABLE"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/innodb-persistent-stats.html",
+      "title": "MySQL 8.4: Configuring Persistent Optimizer Statistics Parameters"
+    }
+  ]
+}

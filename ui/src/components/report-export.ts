@@ -3,8 +3,9 @@ import type { BridgeClient } from "../bridge/client";
 import type { ConnectionRecord, ReportResult } from "../bridge/commands";
 import { el } from "./dom";
 import { icon } from "./icons";
+import { newRunId, showProgress, showStatus } from "./progress";
 import { showToast } from "./toast";
-import { bind, bindText, t } from "../i18n";
+import { bind, bindAttr, bindText, t } from "../i18n";
 
 export interface ReportExportDeps {
   connectionId: () => number;
@@ -46,15 +47,27 @@ export function createReportExport(client: BridgeClient, deps: ReportExportDeps)
 
   async function build(): Promise<ReportResult | null> {
     const id = deps.connectionId();
-    let res = await client.call("report.build", { id, tab: deps.tab() });
-    if (!res.ok && res.error.code === "password_required") {
-      const record = deps.connection(id);
-      const password = record ? await deps.askPassword(record) : null;
-      if (password === null) return null;
-      res = await client.call("report.build", { id, tab: deps.tab(), password });
+    // andamento por regra + etapa (ler, formatar); o cancelamento vale até a montagem
+    const runId = newRunId();
+    const handle = showProgress(client, progressHost, runId);
+    let res;
+    try {
+      res = await client.call("report.build", { id, tab: deps.tab(), run_id: runId });
+      if (!res.ok && res.error.code === "password_required") {
+        const record = deps.connection(id);
+        const password = record ? await deps.askPassword(record) : null;
+        if (password === null) return null;
+        res = await client.call("report.build", { id, tab: deps.tab(), password, run_id: runId });
+      }
+    } finally {
+      handle.stop();
     }
     if (!res.ok) {
       showToast(t("report.failed", { message: res.error.message }), { kind: "error", durationMs: 8000 });
+      return null;
+    }
+    if (res.result.cancelled) {
+      showToast(t("report.cancelled"), { kind: "info", durationMs: 6000 });
       return null;
     }
     if (res.result.partial) showToast(t("report.partial"), { kind: "warning", durationMs: 8000 });
@@ -75,13 +88,21 @@ export function createReportExport(client: BridgeClient, deps: ReportExportDeps)
 
   async function exportMarkdown(): Promise<void> {
     await guarded(async () => {
+      const started = performance.now();
       const report = await build();
       if (!report) return;
-      const res = await client.call("report.save", { filename: report.filename, content: report.markdown });
+      const saving = showStatus(progressHost, "progress.stage.save");
+      let res;
+      try {
+        res = await client.call("report.save", { filename: report.filename, content: report.markdown });
+      } finally {
+        saving.stop();
+      }
       if (!res.ok) {
         showToast(t("report.failed", { message: res.error.message }), { kind: "error", durationMs: 8000 });
       } else if (res.result.path) {
-        showToast(t("report.saved", { path: res.result.path }), { kind: "success", durationMs: 8000 });
+        const time = ((performance.now() - started) / 1000).toFixed(1);
+        showToast(t("report.savedIn", { path: res.result.path, time }), { kind: "success", durationMs: 8000 });
       }
     });
   }
@@ -90,20 +111,31 @@ export function createReportExport(client: BridgeClient, deps: ReportExportDeps)
     await guarded(async () => {
       const report = await build();
       if (!report) return;
-      print(report.html);
+      const printing = showStatus(progressHost, "progress.stage.print");
+      try {
+        print(report.html);
+      } finally {
+        setTimeout(() => printing.stop(), 1500);
+      }
       showToast(t("report.printHint"), { kind: "info", durationMs: 6000 });
     });
   }
 
   const mdButton = el("button", "btn btn-small", icon(FileDown), bindText(el("span"), "report.markdown"));
+  bindAttr(mdButton, "title", "report.markdown");
+  bindAttr(mdButton, "aria-label", "report.markdown");
   mdButton.type = "button";
   mdButton.dataset.action = "report-markdown";
   mdButton.addEventListener("click", () => void exportMarkdown());
   const pdfButton = el("button", "btn btn-small", icon(Printer), bindText(el("span"), "report.pdf"));
+  bindAttr(pdfButton, "title", "report.pdf");
+  bindAttr(pdfButton, "aria-label", "report.pdf");
   pdfButton.type = "button";
   pdfButton.dataset.action = "report-pdf";
   pdfButton.addEventListener("click", () => void exportPdf());
-  const root = el("div", "report-export", mdButton, pdfButton);
+  const progressHost = el("div", "report-progress");
+  progressHost.hidden = true;
+  const root = el("div", "report-export", mdButton, pdfButton, progressHost);
   bind(root, (node) => node.setAttribute("title", t("report.hint")));
 
   function markBusy(value: boolean): void {

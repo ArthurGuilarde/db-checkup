@@ -31,16 +31,51 @@
       {
         "column": "indexes_bytes",
         "op": "gte",
-        "value": 52428800
+        "param": "index_heavier_min_mb"
       },
       {
         "column": "index_ratio",
         "op": "gte",
-        "value": 2
+        "param": "index_heavier_ratio"
       }
     ]
   },
   "severity": "info",
+  "params": [
+    {
+      "id": "index_heavier_min_mb",
+      "label": {
+        "pt": "Índices pesados: tamanho mínimo dos índices (MB)",
+        "en": "Heavy indexes: minimum index size (MB)"
+      },
+      "explanation": {
+        "pt": "Só compara índices e tabela quando os índices somam mais que isso.",
+        "en": "Only compares indexes against the table when the indexes add up to more than this."
+      },
+      "group": "indexes",
+      "unit": "MB",
+      "default": 50,
+      "min": 0,
+      "max": 100000000,
+      "factor": 1048576
+    },
+    {
+      "id": "index_heavier_ratio",
+      "label": {
+        "pt": "Índices pesados: vezes o tamanho da tabela",
+        "en": "Heavy indexes: times the table size"
+      },
+      "explanation": {
+        "pt": "Índices que pesam mais vezes que isso o tamanho da tabela viram achado.",
+        "en": "Indexes weighing more times than this the table size become a finding."
+      },
+      "group": "indexes",
+      "unit": "x",
+      "default": 2,
+      "min": 1,
+      "max": 1000
+    }
+  ],
   "explanation": {
     "pt": "Os {index_count} índices da tabela {table_name} somam {indexes_size}, {index_ratio} vezes o tamanho dos dados ({table_size}); total {total_size}. No InnoDB cada índice secundário guarda também a chave primária, então índice demais (ou chave primária larga) pesa em disco, memória e escrita.",
     "en": "The {index_count} indexes of table {table_name} add up to {indexes_size}, {index_ratio} times the data size ({table_size}); total {total_size}. In InnoDB every secondary index also stores the primary key, so too many indexes (or a wide primary key) cost disk, memory and writes."

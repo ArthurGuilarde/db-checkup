@@ -1,0 +1,133 @@
+{
+  "id": "postgresql.locks.transactions_holding_locks",
+  "engine": "postgresql",
+  "versions": {
+    "min": "17",
+    "max": "17"
+  },
+  "area": "locks",
+  "title": {
+    "pt": "Transação segurando locks",
+    "en": "Transaction holding locks"
+  },
+  "technical_term": "pg_locks",
+  "query": {
+    "sql": "SELECT a.pid AS holder_pid, a.usename AS holder_user, coalesce(nullif(a.application_name, ''), '—') AS holder_app, left(coalesce(a.query, ''), 2000) AS holder_query, coalesce(a.state, '—') AS holder_state, count(*)::bigint AS locks_held, count(DISTINCT l.relation) FILTER (WHERE c.relkind IN ('r', 'p'))::bigint AS tables_locked, greatest(0, extract(epoch FROM now() - a.xact_start))::bigint AS xact_seconds, (SELECT count(*) FROM pg_catalog.pg_stat_activity w WHERE a.pid = ANY (pg_catalog.pg_blocking_pids(w.pid)))::bigint AS waiters FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid LEFT JOIN pg_catalog.pg_class c ON c.oid = l.relation WHERE l.granted AND l.locktype IN ('relation', 'tuple', 'page') AND a.xact_start IS NOT NULL AND a.pid <> pg_catalog.pg_backend_pid() GROUP BY a.pid, a.usename, a.application_name, a.query, a.state, a.xact_start ORDER BY locks_held DESC, xact_seconds DESC LIMIT 20",
+    "columns": [
+      "holder_pid",
+      "holder_user",
+      "holder_app",
+      "holder_query",
+      "holder_state",
+      "locks_held",
+      "tables_locked",
+      "xact_seconds",
+      "waiters"
+    ]
+  },
+  "finding": {
+    "object": "{holder_pid} · {holder_user} · {holder_app}",
+    "conditions": [
+      {
+        "column": "locks_held",
+        "op": "gte",
+        "param": "lock_holder_min_locks"
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "locks_held",
+          "op": "gte",
+          "param": "lock_holder_critical_locks"
+        }
+      ],
+      "severity": "critical"
+    },
+    {
+      "conditions": [
+        {
+          "column": "xact_seconds",
+          "op": "gte",
+          "param": "lock_holder_age_critical_seconds"
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "lock_holder_min_locks",
+      "label": {
+        "pt": "Transação segurando locks: listar a partir de (locks)",
+        "en": "Transaction holding locks: list from (locks)"
+      },
+      "explanation": {
+        "pt": "Só aparecem transações que seguram pelo menos esta quantidade de locks (o PostgreSQL não conta linhas, só locks de tabela, índice e linha disputada).",
+        "en": "Only transactions holding at least this many locks are listed (PostgreSQL does not count rows, only table, index and contested-row locks)."
+      },
+      "group": "locks",
+      "unit": "locks",
+      "default": 20,
+      "min": 1,
+      "max": 1000000
+    },
+    {
+      "id": "lock_holder_critical_locks",
+      "label": {
+        "pt": "Transação segurando locks: crítico a partir de (locks)",
+        "en": "Transaction holding locks: critical from (locks)"
+      },
+      "explanation": {
+        "pt": "A partir desta quantidade de locks a severidade sobe para crítica.",
+        "en": "From this many locks the severity becomes critical."
+      },
+      "group": "locks",
+      "unit": "locks",
+      "default": 200,
+      "min": 1,
+      "max": 10000000
+    },
+    {
+      "id": "lock_holder_age_critical_seconds",
+      "label": {
+        "pt": "Transação segurando locks: crítico a partir de (s)",
+        "en": "Transaction holding locks: critical from (s)"
+      },
+      "explanation": {
+        "pt": "Uma transação que segura locks aberta há mais tempo que isso vira crítica.",
+        "en": "A transaction holding locks that has been open longer than this becomes critical."
+      },
+      "group": "locks",
+      "unit": "s",
+      "default": 3600,
+      "min": 1,
+      "max": 604800
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {holder_pid} ({holder_user}, {holder_app}) está com uma transação aberta há {xact_seconds} s, no estado {holder_state}, segurando {locks_held} locks em {tables_locked} tabelas. {waiters} sessões esperam por ela agora. Mesmo sem ninguém esperando, uma transação longa com muitos locks pode travar o autovacuum, alterações de tabela e outras sessões a qualquer momento.",
+    "en": "Session {holder_pid} ({holder_user}, {holder_app}) has had a transaction open for {xact_seconds} s, in state {holder_state}, holding {locks_held} locks on {tables_locked} tables. {waiters} sessions are waiting for it right now. Even with nobody waiting, a long transaction with many locks can block autovacuum, table changes and other sessions at any moment."
+  },
+  "suggestion": {
+    "pt": "Veja o que a sessão {holder_pid} está fazendo. Se for um processo em lote (RPA, carga), faça COMMIT em blocos menores. Se estiver parada em transação (idle in transaction), o programa esqueceu o COMMIT. Última consulta: {holder_query}",
+    "en": "Check what session {holder_pid} is doing. If it is a batch process (RPA, load), COMMIT in smaller chunks. If it sits idle in transaction, the program forgot the COMMIT. Last query: {holder_query}"
+  },
+  "suggested_sql": {
+    "sql": "SELECT pid, usename, application_name, state, xact_start, query FROM pg_stat_activity WHERE pid = {holder_pid};",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/view-pg-locks.html",
+      "title": "PostgreSQL 17: pg_locks"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW",
+      "title": "PostgreSQL 17: pg_stat_activity"
+    }
+  ]
+}

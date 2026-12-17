@@ -136,3 +136,39 @@ def test_mysql_metadata_lock_wait(mysql_db: SampleDatabase) -> None:
     assert values["blocking_app"] == "dbcheckup-test-holder"
     assert values["lock_kind"] == "metadata (MDL)"
     assert "LOCK TABLES audit_log WRITE" in values["blocked_query"]
+
+
+def test_transaction_holding_locks_without_anyone_waiting(
+    session: Session, any_db: SampleDatabase
+) -> None:
+    """A transação que trava linhas aparece mesmo sem ninguém esperando por ela."""
+    holder = scenarios.open_session(any_db, "holder-many")
+    try:
+        holder.execute("UPDATE orders SET status = status")  # trava todas as linhas de orders
+        deadline = time.monotonic() + 8
+        found: list[Finding] = []
+        limits = {"lock_holder_min_locks": 1, "lock_holder_min_rows": 1}
+        while time.monotonic() < deadline and not found:
+            result = run_rules(session, _lock_rules(session), language="pt", limits=limits)
+            assert result["errors"] == []
+            found = [
+                f
+                for f in result["findings"]
+                if f["rule_id"].endswith(".transactions_holding_locks")
+            ]
+            time.sleep(0.3)
+        assert found, "a transação segurando locks não apareceu"
+        values = found[0]["values"]
+        assert values["holder_app"] == "dbcheckup-scenario-holder-many"
+        assert "UPDATE orders SET status = status" in values["holder_query"]
+        assert values["waiters"] == "0"
+        assert int(values["tables_locked"]) >= 1
+        assert int(values["xact_seconds"]) >= 0
+        if any_db.engine == "mysql":
+            assert int(values["rows_locked"]) >= 1
+            assert values["holder_state"] in ("RUNNING", "LOCK WAIT")
+        else:
+            assert int(values["locks_held"]) >= 1
+    finally:
+        holder.rollback()
+        holder.close()

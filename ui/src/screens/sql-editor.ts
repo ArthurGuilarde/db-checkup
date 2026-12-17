@@ -11,7 +11,7 @@ import { showToast } from "../components/toast";
 import { splitStatements } from "../components/sql-split";
 import { techName } from "../components/tech";
 import { bind, bindText, t, type MessageKey } from "../i18n";
-import { ENGINE_LABELS, renderError } from "./connections";
+import { renderError } from "./connections";
 import { formatNumber } from "./tables-indexes";
 
 export interface SqlEditorDeps {
@@ -340,6 +340,13 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
     },
   };
 
+  // trocar a conexão ativa pela barra lateral refaz o editor no banco novo
+  let syncing = false;
+  layout.active.subscribe((id) => {
+    if (syncing || id === null || id === current || layout.getActiveNav() !== "sql-editor") return;
+    screen.show(id);
+  });
+
   const screen: SqlEditorScreen = {
     code: () => code,
     flush,
@@ -358,15 +365,12 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
         layout.main.replaceChildren(el("section", "card diag-card", header, bindText(el("p", "muted"), "sqlEditor.noConnections")));
         return;
       }
-      const select = el("select", "field-input");
-      select.name = "connection";
-      for (const item of records) {
-        const option = el("option", undefined, `${item.name} (${ENGINE_LABELS[item.engine]})`);
-        option.value = String(item.id);
-        select.append(option);
-      }
-      const wanted = connectionId ?? current;
-      if (wanted !== null && records.some((r) => r.id === wanted)) select.value = String(wanted);
+      // a conexão ativa global (escolhida na barra lateral) é a desta tela
+      const wanted = connectionId ?? layout.active.id() ?? current;
+      const startId = wanted !== null && records.some((r) => r.id === wanted) ? wanted : (records[0]?.id ?? 0);
+      syncing = true;
+      layout.active.set(startId);
+      syncing = false;
       const noticeHost = el("div", "rules-warning sql-notice");
       noticeHost.hidden = true;
       const runLabel = bindText(el("span"), "sqlEditor.run");
@@ -399,7 +403,6 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
         maxRows = Number(limit.value);
         void client.call("editor.set_settings", { max_rows: maxRows });
       });
-      const startId = Number(select.value);
       code = createSqlCode({
         dialect: record(startId)?.engine ?? "postgresql",
         placeholder: t("sqlEditor.placeholder"),
@@ -408,28 +411,20 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
           if (current !== null) scheduleSave(current, text);
         },
       });
-      select.addEventListener("change", () => {
-        void flush().then(() => {
-          output?.replaceChildren();
-          if (status) status.hidden = true;
-          return load(Number(select.value), noticeHost);
-        });
-      });
-      const field = el("label", "field", bindText(el("span", "field-label"), "sqlEditor.connection"), select);
-      layout.main.replaceChildren(
-        el(
-          "section",
-          "card diag-card sql-card",
+      const card = el(
+        "section",
+        "card diag-card sql-card",
           header,
           bindText(el("p", "muted"), "sqlEditor.intro"),
-          el("div", "diag-controls sql-controls", field, limitField, runButton),
+          el("div", "diag-controls sql-controls", limitField, runButton),
           noticeHost,
           modeNote,
           el("div", "sql-code-host", code.root),
           status,
           output,
-        ),
       );
+      card.dataset.connection = String(startId);
+      layout.main.replaceChildren(card);
       void load(startId, noticeHost);
     },
     async run() {

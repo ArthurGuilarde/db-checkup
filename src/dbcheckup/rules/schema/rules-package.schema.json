@@ -8,10 +8,7 @@
   "required": ["manifest", "rules"],
   "properties": {
     "manifest": { "$ref": "#/$defs/manifest" },
-    "rules": {
-      "type": "array",
-      "items": { "$ref": "#/$defs/rule" }
-    }
+    "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } }
   },
   "$defs": {
     "engine": { "enum": ["postgresql", "mysql"] },
@@ -25,10 +22,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["pt", "en"],
-      "properties": {
-        "pt": { "type": "string", "minLength": 1 },
-        "en": { "type": "string", "minLength": 1 }
-      }
+      "properties": { "pt": { "type": "string", "minLength": 1 }, "en": { "type": "string", "minLength": 1 } }
     },
     "manifest": {
       "type": "object",
@@ -58,10 +52,7 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["engine", "version"],
-            "properties": {
-              "engine": { "$ref": "#/$defs/engine" },
-              "version": { "$ref": "#/$defs/target" }
-            }
+            "properties": { "engine": { "$ref": "#/$defs/engine" }, "version": { "$ref": "#/$defs/target" } }
           }
         }
       }
@@ -76,17 +67,30 @@
         "value": {
           "description": "Obrigatório, menos em is_null/not_null. Em in/not_in, uma lista.",
           "type": ["string", "number", "boolean", "array"]
+        },
+        "param": {
+          "description": "Id de um limite declarado em `params` da regra; o valor vem das Configurações do usuário. No lugar de `value`.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
         }
       },
       "allOf": [
         {
           "if": { "properties": { "op": { "enum": ["is_null", "not_null"] } } },
-          "then": { "not": { "required": ["value"] } },
-          "else": { "required": ["value"] }
+          "then": { "not": { "anyOf": [{ "required": ["value"] }, { "required": ["param"] }] } },
+          "else": {
+            "if": { "required": ["param"] },
+            "then": { "not": { "required": ["value"] } },
+            "else": { "required": ["value"] }
+          }
         },
         {
           "if": { "properties": { "op": { "enum": ["in", "not_in"] } } },
-          "then": { "properties": { "value": { "type": "array", "minItems": 1 } } },
+          "then": {
+            "properties": { "value": { "type": "array", "minItems": 1 } },
+            "required": ["value"],
+            "not": { "required": ["param"] }
+          },
           "else": { "properties": { "value": { "type": ["string", "number", "boolean"] } } }
         }
       ]
@@ -121,14 +125,21 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["min"],
-          "properties": {
-            "min": { "$ref": "#/$defs/target" },
-            "max": { "$ref": "#/$defs/target" }
-          }
+          "properties": { "min": { "$ref": "#/$defs/target" }, "max": { "$ref": "#/$defs/target" } }
         },
         "area": {
           "description": "Área do diagnóstico (tela que mostra o achado).",
-          "enum": ["indexes", "tables", "locks", "clients", "logs", "queries", "config", "replication", "disk"]
+          "enum": [
+            "indexes",
+            "tables",
+            "locks",
+            "clients",
+            "logs",
+            "queries",
+            "config",
+            "replication",
+            "disk"
+          ]
         },
         "title": { "$ref": "#/$defs/texts" },
         "technical_term": {
@@ -166,10 +177,7 @@
               "type": "string",
               "minLength": 1
             },
-            "conditions": {
-              "type": "array",
-              "items": { "$ref": "#/$defs/condition" }
-            }
+            "conditions": { "type": "array", "items": { "$ref": "#/$defs/condition" } }
           }
         },
         "severity": { "$ref": "#/$defs/severity" },
@@ -209,9 +217,34 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["url"],
+            "properties": { "url": { "type": "string", "pattern": "^https://" }, "title": { "type": "string" } }
+          }
+        },
+        "params": {
+          "description": "Limites que a regra usa nas condições. O usuário ajusta na tela Configurações (global ou por conexão); o padrão vale quando ele não mexeu.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label", "default"],
             "properties": {
-              "url": { "type": "string", "pattern": "^https://" },
-              "title": { "type": "string" }
+              "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+              "label": { "$ref": "#/$defs/texts" },
+              "explanation": { "$ref": "#/$defs/texts" },
+              "group": { "enum": ["use", "maintenance", "sessions", "tables", "indexes", "locks"] },
+              "unit": {
+                "type": "string",
+                "description": "Unidade mostrada ao usuário (s, MB, GB, dias, linhas, %)."
+              },
+              "factor": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "Quanto vale 1 unidade do limite na unidade da coluna comparada (ex.: 1048576 para MB contra bytes). Padrão 1."
+              },
+              "default": { "type": "number" },
+              "min": { "type": "number" },
+              "max": { "type": "number" }
             }
           }
         }

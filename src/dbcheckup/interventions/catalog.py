@@ -27,6 +27,9 @@ class InterventionError(Exception):
 class Param:
     name: str
     kind: ParamKind
+    # faixa aceita (só para `int`); fora dela o app recusa antes de montar o comando
+    minimum: int | None = None
+    maximum: int | None = None
 
 
 @dataclass(frozen=True)
@@ -46,6 +49,10 @@ class Intervention:
     timeout_ms: int | None = None
     # quando a mudança passa a valer (reload, reinício, só até reiniciar…), em pt e en
     applies: Mapping[str, str] | None = None
+    # limite do servidor que a intervenção muda: o app lê o valor antes e depois
+    setting: str | None = None
+    # limite por usuário que a intervenção muda: o app lê antes e depois da conta dos params
+    user_setting: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("title", "description", "effect", "applies"):
@@ -69,10 +76,19 @@ class InterventionInfo(TypedDict):
     description: dict[str, str]
     effect: dict[str, str]
     sql_template: str
-    params: list[dict[str, str]]
+    params: list[dict[str, Any]]
     docs: list[dict[str, str]]
     session_param: str | None
     applies: dict[str, str] | None
+
+
+def _param_info(param: Param) -> dict[str, Any]:
+    found: dict[str, Any] = {"name": param.name, "kind": param.kind}
+    if param.minimum is not None:
+        found["minimum"] = param.minimum
+    if param.maximum is not None:
+        found["maximum"] = param.maximum
+    return found
 
 
 def info(item: Intervention) -> InterventionInfo:
@@ -83,7 +99,7 @@ def info(item: Intervention) -> InterventionInfo:
         "description": dict(item.description),
         "effect": dict(item.effect),
         "sql_template": item.sql,
-        "params": [{"name": p.name, "kind": p.kind} for p in item.params],
+        "params": [_param_info(p) for p in item.params],
         "docs": [{"url": url, "title": title} for url, title in item.docs],
         "session_param": item.session_param,
         "applies": dict(item.applies) if item.applies else None,
@@ -143,7 +159,19 @@ def _value(engine: str, param: Param, raw: Any) -> str:
         text = str(raw).strip()
         if not re.fullmatch(r"-?\d+", text):
             raise InterventionError("invalid_params", f"{param.name} precisa ser inteiro.")
-        return str(int(text))
+        number = int(text)
+        low, high = param.minimum, param.maximum
+        if (low is not None and number < low) or (high is not None and number > high):
+            if low is not None and high is not None:
+                faixa = f"estar entre {low} e {high}"
+            else:
+                faixa = f"ser no mínimo {low}" if low is not None else f"ser no máximo {high}"
+            raise InterventionError(
+                "invalid_params",
+                f"{param.name} precisa {faixa}.",
+                {"param": param.name, "minimum": low, "maximum": high},
+            )
+        return str(number)
     if not isinstance(raw, str) or not raw or "\x00" in raw:
         raise InterventionError("invalid_params", f"{param.name} precisa ser um texto.")
     return _quote_ident(engine, raw) if param.kind == "ident" else _quote_text(engine, raw)

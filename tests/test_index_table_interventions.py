@@ -28,6 +28,16 @@ from dbcheckup.interventions import get_intervention, render_sql
             'ANALYZE "public"."orders"',
         ),
         (
+            "mysql.tables.analyze",
+            {"schema": "shop", "table": "or`ders"},
+            "ANALYZE TABLE `shop`.`or``ders`",
+        ),
+        (
+            "mysql.tables.optimize",
+            {"schema": "shop", "table": "orders"},
+            "OPTIMIZE TABLE `shop`.`orders`",
+        ),
+        (
             "postgresql.tables.vacuum",
             {"schema": "public", "table": "orders"},
             'VACUUM (ANALYZE) "public"."orders"',

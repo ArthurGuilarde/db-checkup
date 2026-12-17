@@ -3,6 +3,7 @@ import type { BridgeClient, BridgeError } from "../bridge/client";
 import type { ConnectionRecord, Finding, FindingPreview, FindingRun, StatementResult } from "../bridge/commands";
 import { t, type MessageKey } from "../i18n";
 import { openDialog } from "./dialog";
+import { withExecution } from "./execution-panel";
 import { el } from "./dom";
 import { createResultGrid } from "./result-grid";
 import { splitStatements, type Dialect } from "./sql-split";
@@ -128,11 +129,12 @@ export async function executeFinding(finding: Finding, deps: FindingExecutor): P
   });
   if (answer === null) return "cancelled";
   const args = { id, statements: preview.statements, rule_id: finding.rule_id, confirmed: true };
-  let res = await client.call("findings.run", args);
+  const execTitle = t("findingRun.executing", { name });
+  let res = await withExecution(client, execTitle, (run_id) => client.call("findings.run", { ...args, run_id }), deps.host);
   if (!res.ok && res.error.code === "password_required") {
     const password = await deps.askPassword(record);
     if (password === null) return "cancelled";
-    res = await client.call("findings.run", { ...args, password });
+    res = await withExecution(client, execTitle, (run_id) => client.call("findings.run", { ...args, password, run_id }), deps.host);
   }
   if (!res.ok) {
     showToast(errorText(res.error), { kind: "error" });

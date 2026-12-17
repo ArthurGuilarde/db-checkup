@@ -1,3 +1,4 @@
+import type { InspectionItem } from "../components/inspection";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiagnosticsResult, Finding } from "../bridge/commands";
 import { setLanguage } from "../i18n";
@@ -214,5 +215,96 @@ describe("ações na sessão bloqueadora", () => {
     expect(actionsOf("10")).toEqual(["cancel-query", "terminate-session"]);
     expect(actionsOf("20")).toEqual(["cancel-query", "terminate-session"]);
     expect(actionsOf("30")).toEqual([]);
+  });
+});
+
+function holderFinding(pid: string, rows: string, state: string, waiters = "0", severity: Finding["severity"] = "critical"): Finding {
+  return finding({
+    rule_id: "mysql.locks.transactions_holding_locks",
+    area: "locks",
+    severity,
+    object: `${pid} · rpa · carga`,
+    technical_term: "information_schema.INNODB_TRX",
+    title: "Transação segurando locks",
+    values: {
+      holder_pid: pid,
+      holder_user: "rpa",
+      holder_app: "carga",
+      holder_query: "UPDATE pedidos SET status = 'ok'\nWHERE lote = 7",
+      holder_state: state,
+      rows_locked: rows,
+      tables_locked: "2",
+      rows_modified: "10",
+      xact_seconds: "7300",
+      waiters,
+    },
+  });
+}
+
+describe("transações segurando locks", () => {
+  it("mostra a transação mesmo sem ninguém esperando, com linhas, tabelas e idade", async () => {
+    const { view } = setup({
+      "diagnostics.run": () => ({ ok: true, result: locksResult([holderFinding("77", "296000", "RUNNING")]) }),
+    });
+    await view.refresh();
+    const section = view.root.querySelector(".lock-holders");
+    expect(section?.querySelector("h3")?.textContent).toBe("Transações segurando locks");
+    const row = section?.querySelector('tr[data-pid="77"]');
+    expect(row?.textContent).toContain("296000");
+    expect(row?.textContent).toContain("7300 s");
+    expect(row?.querySelector(".severity-critical")).not.toBeNull();
+    expect(view.root.querySelector(".lock-none")).toBeNull();
+    expect(row?.querySelector('[data-action="terminate-session"]')).not.toBeNull();
+    expect(row?.querySelector('[data-action="see-waiters"]')).toBeNull();
+  });
+
+  it("em ROLLING BACK não oferece encerrar a sessão", async () => {
+    const { view } = setup({
+      "diagnostics.run": () => ({ ok: true, result: locksResult([holderFinding("78", "1000", "ROLLING BACK")]) }),
+    });
+    await view.refresh();
+    const row = view.root.querySelector('tr[data-pid="78"]');
+    expect(row?.querySelector('[data-action="terminate-session"]')).toBeNull();
+    expect(row?.textContent).toContain("ROLLING BACK");
+    expect(row?.textContent).toContain("já está em andamento");
+  });
+
+  it("quando há espera, liga a linha à cadeia de quem bloqueia quem", async () => {
+    const { view } = setup({
+      "diagnostics.run": () => ({
+        ok: true,
+        result: locksResult([holderFinding("100", "5000", "RUNNING", "1", "warning"), lockFinding("100", "200", 30)]),
+      }),
+    });
+    await view.refresh();
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    view.root.querySelector<HTMLElement>('tr[data-pid="100"] [data-action="see-waiters"]')?.click();
+    expect(scroll).toHaveBeenCalled();
+    expect(view.root.querySelector('.lock-node-root[data-pid="100"]')).not.toBeNull();
+  });
+});
+
+describe("clicar na linha abre a Inspeção", () => {
+  it("a transação segurando locks abre com detalhes, achado e a ação de encerrar; ROLLING BACK sem ação", async () => {
+    const inspect = vi.fn<(build: (() => InspectionItem) | null) => void>();
+    const { client } = fakeClient({
+      "diagnostics.run": () => ({
+        ok: true,
+        result: locksResult([holderFinding("77", "296000", "RUNNING"), holderFinding("78", "10", "ROLLING BACK")]),
+      }),
+    });
+    const view = createLocksView(client, { connectionId: () => 1, connection: () => record, askPassword: vi.fn(), inspect });
+    document.body.append(view.root);
+    await view.refresh();
+    view.root.querySelector<HTMLElement>('tr[data-pid="77"] td')?.click();
+    const item = inspect.mock.calls.at(-1)?.[0]?.();
+    expect(item?.kind).toBe("holder");
+    expect(item?.query?.sql).toContain("UPDATE pedidos");
+    expect(item?.findings).toHaveLength(1);
+    expect(item?.actions).toBeInstanceOf(HTMLElement);
+    view.root.querySelector<HTMLElement>('tr[data-pid="78"] td')?.click();
+    expect(inspect.mock.calls.at(-1)?.[0]?.().actions).toBeNull();
+    document.body.replaceChildren();
   });
 });

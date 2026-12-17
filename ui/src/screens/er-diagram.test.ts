@@ -155,9 +155,7 @@ describe("tela do diagrama ER", () => {
     await tick();
     await tick();
     expect(layout.main.querySelectorAll(".er-card")).toHaveLength(4);
-    const select = layout.main.querySelector("select") as HTMLSelectElement;
-    select.value = "2";
-    select.dispatchEvent(new Event("change"));
+    layout.active.set(2);
     expect(layout.main.querySelectorAll(".er-card")).toHaveLength(0);
     expect(screen.result()).toBeNull();
   });
@@ -283,5 +281,22 @@ describe("tela do diagrama ER", () => {
     await tick();
     await tick();
     expect((layout.main.querySelector(".er-scope") as HTMLElement).hidden).toBe(true);
+  });
+});
+
+describe("conexão ativa global no diagrama", () => {
+  it("abre na ativa e segue a troca feita na barra lateral", async () => {
+    window.localStorage.clear();
+    const { layout, screen } = setup();
+    const records = [...layout.main.querySelectorAll("option")];
+    expect(records).toHaveLength(0);
+    layout.active.describe([{ id: 1, name: "A", engine: "postgresql", server_version: "17", safe_mode: true } as never, { id: 2, name: "B", engine: "mysql", server_version: "8", safe_mode: true } as never]);
+    layout.setActiveNav("er-diagram");
+    layout.active.set(2);
+    screen.show();
+    const shown = (): string | undefined => layout.main.querySelector<HTMLElement>("[data-connection]")?.dataset.connection;
+    expect(shown()).toBe("2");
+    layout.active.set(1);
+    expect(shown()).toBe("1");
   });
 });

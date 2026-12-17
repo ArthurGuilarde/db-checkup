@@ -7,10 +7,17 @@ import type {
   InterventionParams,
   Severity,
   TableInfo,
+  UsageStatus,
   TablesIndexesResult,
 } from "../bridge/commands";
+import { rowSelection } from "../components/row-select";
+import { columnTools } from "../components/column-tools";
+import type { InspectionItem } from "../components/inspection";
 import { el } from "../components/dom";
-import { copyText, createFinding, severityBadge } from "../components/finding";
+import { withProgress } from "../components/progress";
+import { showToast } from "../components/toast";
+import { copyText, severityBadge } from "../components/finding";
+import { createFindingList } from "../components/finding-list";
 import { runIntervention } from "../components/intervention";
 import { icon } from "../components/icons";
 import { techName } from "../components/tech";
@@ -19,13 +26,13 @@ import { renderError } from "./connections";
 import { ruleErrorItem } from "./rule-errors";
 
 type Kind = "tables" | "indexes";
-type TableFilter = "all" | "with_findings" | "no_primary_key";
-type IndexFilter = "all" | "with_findings" | "unused" | "duplicate_or_redundant";
+type TableFilter = "all" | "with_findings" | "no_primary_key" | "inactive";
+type IndexFilter = "all" | "with_findings" | "unused" | "duplicate_or_redundant" | "inactive";
 type Direction = "asc" | "desc";
 
 const SEVERITY_RANK: Record<Severity, number> = { critical: 0, warning: 1, info: 2 };
-const TABLE_FILTERS: TableFilter[] = ["all", "with_findings", "no_primary_key"];
-const INDEX_FILTERS: IndexFilter[] = ["all", "with_findings", "unused", "duplicate_or_redundant"];
+const TABLE_FILTERS: TableFilter[] = ["all", "with_findings", "no_primary_key", "inactive"];
+const INDEX_FILTERS: IndexFilter[] = ["all", "with_findings", "unused", "duplicate_or_redundant", "inactive"];
 
 function locale(): string {
   return getLanguage() === "pt" ? "pt-BR" : "en-US";
@@ -47,6 +54,10 @@ export function formatBytes(value: number | null): string {
   }
   const digits = unit === 0 || size >= 100 ? 0 : 1;
   return `${new Intl.NumberFormat(locale(), { maximumFractionDigits: digits }).format(size)} ${units[unit]}`;
+}
+
+export function formatPercent(value: number): string {
+  return `${new Intl.NumberFormat(locale(), { maximumFractionDigits: 1 }).format(value)}%`;
 }
 
 export function formatDateTime(iso: string): string {
@@ -91,6 +102,10 @@ export function quality(findings: Finding[]): HTMLElement {
     return cell;
   }
   const sorted = [...findings].sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+  // a contagem aparece primeiro, antes dos selos
+  const count = el("span", "ti-quality-count", String(findings.length));
+  count.title = String(findings.length);
+  cell.append(count);
   for (const finding of sorted) {
     const title = bind(el("span", "ti-quality-title"), (node) => {
       node.textContent = finding.templates[getLanguage()].title;
@@ -131,6 +146,10 @@ export interface TablesIndexesDeps {
   connectionId: () => number;
   connection: (id: number) => ConnectionRecord | undefined;
   askPassword: (record: ConnectionRecord) => Promise<string | null>;
+  /** Leva aos achados da tabela na Visão geral. */
+  openFindings?: (schema: string, table: string) => void;
+  /** Mostra o item selecionado na Inspeção; null limpa. */
+  inspect?: (build: (() => InspectionItem) | null) => void;
 }
 
 /** Tela de índices e tabelas: inventário ordenável, busca, filtros e achados. */
@@ -147,6 +166,51 @@ export function createTablesIndexesView(client: BridgeClient, deps: TablesIndexe
   };
 
   const refreshLabel = bindText(el("span"), "tablesIndexes.refresh");
+  // clicar numa linha abre os detalhes e os achados só daquele item na Inspeção
+  const selection = rowSelection(
+    (tr) => tr.dataset.key,
+    (key) => {
+      const inventory = current?.inventory;
+      if (key === null || !inventory) {
+        deps.inspect?.(null);
+        return;
+      }
+      const map = findingsByObject(current?.findings ?? []);
+      const table = inventory.tables.find((r) => tableKey(r.schema, r.name) === key);
+      if (table) {
+        deps.inspect?.(() => ({
+          kind: "table",
+          title: `${table.schema}.${table.name}`,
+          fields: [
+            { label: t("tablesIndexes.col.rows"), value: formatNumber(table.estimated_rows) },
+            { label: t("tablesIndexes.col.size"), value: formatBytes(table.total_bytes) },
+            { label: t("tablesIndexes.col.indexes"), value: formatNumber(table.index_count) },
+            { label: t("inspection.primaryKey"), value: table.has_primary_key ? "✓" : "✗" },
+          ],
+          findings: map.tables.get(key) ?? [],
+        }));
+        return;
+      }
+      const index = inventory.indexes.find((r) => indexKey(r.schema, r.table, r.name) === key);
+      if (index) {
+        deps.inspect?.(() => ({
+          kind: "index",
+          title: `${index.schema}.${index.table} · ${index.name}`,
+          fields: [
+            { label: t("tablesIndexes.col.columns"), value: index.columns },
+            { label: t("tablesIndexes.col.size"), value: formatBytes(index.bytes) },
+            { label: t("tablesIndexes.col.rowsRead"), value: formatNumber(index.rows_read) },
+          ],
+          query: index.definition ? { label: t("tablesIndexes.actions.recreate"), sql: index.definition } : undefined,
+          findings: map.indexes.get(key) ?? [],
+        }));
+        return;
+      }
+      deps.inspect?.(null);
+    },
+  );
+  const gridColumns = { tables: columnTools("inventory-tables"), indexes: columnTools("inventory-indexes") };
+  gridColumns.tables.resetButton.addEventListener("click", () => gridColumns.indexes.reset());
   const refreshButton = el("button", "btn btn-primary", icon(RefreshCw), refreshLabel);
   refreshButton.type = "button";
   refreshButton.dataset.action = "refresh-inventory";
@@ -189,7 +253,14 @@ export function createTablesIndexesView(client: BridgeClient, deps: TablesIndexe
   focusClear.type = "button";
   focusClear.dataset.action = "clear-focus";
   focusClear.addEventListener("click", () => view.clearFocus());
-  const focusChip = el("div", "ti-focus", focusLabel, focusClear);
+  const focusFindings = bindText(el("button", "btn btn-small"), "tablesIndexes.focusFindings");
+  focusFindings.type = "button";
+  focusFindings.dataset.action = "focus-findings";
+  focusFindings.hidden = deps.openFindings === undefined;
+  focusFindings.addEventListener("click", () => {
+    if (focus) deps.openFindings?.(focus.schema, focus.table);
+  });
+  const focusChip = el("div", "ti-focus", focusLabel, focusFindings, focusClear);
   focusChip.hidden = true;
   const tableHost = el("div", "ti-table-wrap");
   const findingsHost = el("div", "ti-findings");
@@ -212,7 +283,7 @@ export function createTablesIndexesView(client: BridgeClient, deps: TablesIndexe
   const root = el(
     "div",
     "ti-view",
-    el("div", "ti-header", refreshButton, readAt),
+    el("div", "ti-header", refreshButton, readAt, el("span", "spacer"), gridColumns.tables.resetButton),
     status,
     body,
   );
@@ -235,11 +306,84 @@ export function createTablesIndexesView(client: BridgeClient, deps: TablesIndexe
       { key: "total_bytes", label: "tablesIndexes.col.total", numeric: true, value: (r) => r.total_bytes, render: (r) => formatBytes(r.total_bytes) },
       { key: "full_scan_rows", label: "tablesIndexes.col.fullScanRows", numeric: true, value: (r) => r.full_scan_rows, render: (r) => formatNumber(r.full_scan_rows) },
       { key: "index_rows", label: "tablesIndexes.col.indexRows", numeric: true, value: (r) => r.index_rows, render: (r) => formatNumber(r.index_rows) },
+      ...(current?.inventory.engine === "mysql" ? maintenanceColumns() : []),
+      ...usageColumns<TableInfo>(),
       { key: "quality", label: "tablesIndexes.col.quality", value: (r) => worst(findings(r)), render: (r) => quality(findings(r)) },
-      // ANALYZE e VACUUM só no PostgreSQL
-      ...(current?.inventory.engine === "postgresql"
-        ? [{ key: "actions", label: "tablesIndexes.col.actions" as MessageKey, value: () => 0, render: tableActions }]
-        : []),
+      // PostgreSQL: ANALYZE e VACUUM; MySQL: ANALYZE TABLE e OPTIMIZE TABLE
+      { key: "actions", label: "tablesIndexes.col.actions" as MessageKey, value: () => 0, render: tableActions },
+    ];
+  }
+
+  /** Coluna "Último uso" com o selo ativa, parada ou inativa; só onde o servidor informa o uso. */
+  function usageColumns<Row extends { last_used_at: string | null; last_used_days: number | null; usage_status: UsageStatus; usage_window_days: number | null }>(): Column<Row>[] {
+    if (!current?.inventory.usage_supported) return [];
+    const since = current.inventory.stats_since;
+    return [
+      {
+        key: "last_used_days",
+        label: "tablesIndexes.col.lastUse",
+        // ordena do mais recente para o mais antigo; quem nunca foi usado fica por último
+        value: (r) => r.last_used_days ?? Number.MAX_SAFE_INTEGER,
+        render: (r) => {
+          const text =
+            r.last_used_at !== null && r.last_used_days !== null
+              ? `${r.last_used_at.slice(0, 10)} · ${t("tablesIndexes.statsDays", { days: formatNumber(r.last_used_days) })}`
+              : r.usage_status === "insufficient"
+                ? t("tablesIndexes.usage.noData")
+                : r.usage_window_days !== null
+                  ? t("tablesIndexes.usage.neverDays", { days: formatNumber(r.usage_window_days) })
+                  : since
+                  ? t("tablesIndexes.usage.neverSince", { date: since })
+                  : t("tablesIndexes.usage.never");
+          const badge = el("span", "ti-flag ti-usage", t(`tablesIndexes.usage.${r.usage_status}` as MessageKey));
+          badge.dataset.usage = r.usage_status;
+          return el("span", "ti-flag-cell", el("span", undefined, text), badge);
+        },
+      },
+    ];
+  }
+
+  /** Fragmentação e idade das estatísticas, só no MySQL. Os selos usam os limites de Configurações. */
+  function maintenanceColumns(): Column<TableInfo>[] {
+    const limit = (id: string, fallback: number): number => current?.limits?.[id] ?? fallback;
+    const fragmented = (r: TableInfo): boolean =>
+      r.free_bytes !== null &&
+      r.free_pct !== null &&
+      r.free_bytes >= limit("fragmentation_min_mb", 100) * 1_048_576 &&
+      r.free_pct >= limit("fragmentation_min_pct", 20);
+    const stale = (r: TableInfo): boolean =>
+      r.stats_age_days !== null && r.stats_age_days >= limit("stale_stats_days", 30);
+    const badge = (key: MessageKey): HTMLElement => {
+      const node = el("span", "ti-flag", t(key));
+      node.dataset.flag = key;
+      return node;
+    };
+    return [
+      {
+        key: "free_bytes",
+        label: "tablesIndexes.col.freeSpace",
+        numeric: true,
+        value: (r) => r.free_bytes ?? -1,
+        render: (r) => {
+          if (r.free_bytes === null || r.free_pct === null) return "—";
+          const cell = el("span", undefined, `${formatBytes(r.free_bytes)} (${formatPercent(r.free_pct)})`);
+          return fragmented(r) ? el("span", "ti-flag-cell", cell, badge("tablesIndexes.flag.fragmented")) : cell;
+        },
+      },
+      {
+        key: "stats_age_days",
+        label: "tablesIndexes.col.statsAge",
+        numeric: true,
+        value: (r) => r.stats_age_days ?? -1,
+        render: (r) => {
+          if (r.stats_updated_at === null || r.stats_age_days === null) {
+            return current?.inventory.table_stats_available === false ? "—" : t("tablesIndexes.statsNone");
+          }
+          const cell = el("span", undefined, t("tablesIndexes.statsDays", { days: formatNumber(r.stats_age_days) }));
+          cell.title = formatDateTime(r.stats_updated_at);
+          return stale(r) ? el("span", "ti-flag-cell", cell, badge("tablesIndexes.flag.staleStats")) : cell;
+        },
+      },
     ];
   }
 
@@ -266,8 +410,33 @@ export function createTablesIndexesView(client: BridgeClient, deps: TablesIndexe
     if (outcome === "done") await view.refresh();
   }
 
+  /** Aviso de custo do OPTIMIZE (MySQL): tamanho da tabela e, acima do limite de tabela grande, destaque. */
+  function optimizeCost(row: TableInfo): HTMLElement {
+    const largeBytes = (current?.limits?.large_table_mb ?? 100) * 1_048_576;
+    const big = row.total_bytes >= largeBytes;
+    const block = el(
+      "div",
+      big ? "intervention-warning intervention-warning-big" : "intervention-warning",
+      el("p", undefined, t("tablesIndexes.actions.optimizeSize", { size: formatBytes(row.total_bytes) })),
+      el("p", undefined, t(big ? "tablesIndexes.actions.optimizeBig" : "tablesIndexes.actions.optimizeCost")),
+    );
+    block.dataset.cost = big ? "big" : "normal";
+    return block;
+  }
+
   function tableActions(row: TableInfo): HTMLElement {
     const params = { schema: row.schema, table: row.name };
+    if (current?.inventory.engine === "mysql") {
+      const analyze = actionButton("tablesIndexes.actions.analyzeMysql", "tablesIndexes.actions.analyzeMysqlHint", "analyze-table", () =>
+        intervene("mysql.tables.analyze", params),
+      );
+      const optimize = actionButton("tablesIndexes.actions.optimize", "tablesIndexes.actions.optimizeHint", "optimize-table", () =>
+        intervene("mysql.tables.optimize", params, () => optimizeCost(row)),
+      );
+      analyze.dataset.table = `${row.schema}.${row.name}`;
+      optimize.dataset.table = `${row.schema}.${row.name}`;
+      return el("span", "session-actions", analyze, optimize);
+    }
     const analyze = actionButton("tablesIndexes.actions.analyze", "tablesIndexes.actions.analyzeHint", "analyze-table", () =>
       intervene("postgresql.tables.analyze", params),
     );
@@ -333,12 +502,13 @@ export function createTablesIndexesView(client: BridgeClient, deps: TablesIndexe
       { key: "type", label: "tablesIndexes.col.type", value: type, render: (r) => (type(r) ? techName(type(r)) : "—") },
       { key: "bytes", label: "tablesIndexes.col.size", numeric: true, value: (r) => r.bytes ?? -1, render: (r) => formatBytes(r.bytes) },
       { key: "rows_read", label: "tablesIndexes.col.rowsRead", numeric: true, value: (r) => r.rows_read, render: (r) => formatNumber(r.rows_read) },
+      ...usageColumns<IndexInfo>(),
       { key: "quality", label: "tablesIndexes.col.quality", value: (r) => worst(findings(r)), render: (r) => quality(findings(r)) },
       { key: "actions", label: "tablesIndexes.col.actions", value: (r) => (canDrop(r, findings(r)) ? 0 : 1), render: (r) => indexActions(r, findings(r)) },
     ];
   }
 
-  function buildTable<Row>(rows: Row[], columns: Column<Row>[], which: Kind): HTMLElement {
+  function buildTable<Row>(rows: Row[], columns: Column<Row>[], which: Kind, rowKey: (row: Row) => string): HTMLElement {
     const state = sort[which];
     const column = columns.find((c) => c.key === state.key) ?? columns[0];
     const sorted = column
@@ -374,16 +544,21 @@ export function createTablesIndexesView(client: BridgeClient, deps: TablesIndexe
         return th;
       }),
     );
-    const bodyRows = sorted.map((row) =>
-      el("tr", undefined, ...columns.map((col) => el("td", col.numeric ? "num" : undefined, col.render(row)))),
-    );
+    const bodyRows = sorted.map((row) => {
+      const tr = el("tr", undefined, ...columns.map((col) => el("td", col.numeric ? "num" : undefined, col.render(row))));
+      tr.dataset.key = rowKey(row);
+      return tr;
+    });
     const table = el("table", "ti-table", el("thead", undefined, head), el("tbody", undefined, ...bodyRows));
     table.dataset.kind = which;
+    gridColumns[which].apply(table);
+    selection.attach(table);
     return table;
   }
 
   function renderFilters(): void {
-    const values: string[] = kind === "tables" ? TABLE_FILTERS : INDEX_FILTERS;
+    const usage = Boolean(current?.inventory.usage_supported);
+    const values: string[] = (kind === "tables" ? TABLE_FILTERS : INDEX_FILTERS).filter((v) => usage || v !== "inactive");
     const selected = kind === "tables" ? tableFilter : indexFilter;
     filterSelect.replaceChildren(
       ...values.map((value) => {
@@ -419,6 +594,21 @@ export function createTablesIndexesView(client: BridgeClient, deps: TablesIndexe
     if (inventory.stats_since) {
       noteItems.push(el("p", "muted", t("tablesIndexes.statsSince", { date: inventory.stats_since })));
     }
+    if (inventory.usage_note) {
+      const note = el("p", inventory.usage_note === "unavailable" ? "rules-warning" : "muted");
+      note.dataset.note = `usage-${inventory.usage_note}`;
+      note.textContent = t(inventory.usage_note === "unavailable" ? "tablesIndexes.usage.noteUnavailable" : "tablesIndexes.usage.noteBuilding", {
+        days: formatNumber(inventory.usage_history_days ?? 0),
+        limit: formatNumber(current?.limits?.inactivity_days ?? 60),
+      });
+      noteItems.push(note);
+    }
+    if (!inventory.table_stats_available) {
+      const note = el("p", "rules-warning");
+      note.dataset.note = "table-stats";
+      note.append(t("tablesIndexes.tableStatsUnavailable"), " ", techName("mysql.innodb_table_stats"));
+      noteItems.push(note);
+    }
     if (!inventory.index_sizes_available) {
       const note = el("p", "rules-warning");
       note.dataset.note = "sizes";
@@ -442,16 +632,18 @@ export function createTablesIndexesView(client: BridgeClient, deps: TablesIndexe
         const own = map.tables.get(tableKey(row.schema, row.name));
         if (tableFilter === "with_findings" && !hasFindings(own)) return false;
         if (tableFilter === "no_primary_key" && row.has_primary_key) return false;
+        if (tableFilter === "inactive" && row.usage_status !== "inactive") return false;
         if (focus && (row.schema !== focus.schema || row.name !== focus.table)) return false;
         return matchesSearch(row.schema, row.name);
       });
       shown = rows.length;
-      table = buildTable(rows, tableColumns(map.tables), "tables");
+      table = buildTable(rows, tableColumns(map.tables), "tables", (r) => tableKey(r.schema, r.name));
     } else {
       const rows = inventory.indexes.filter((row) => {
         const own = map.indexes.get(indexKey(row.schema, row.table, row.name));
         if (indexFilter === "with_findings" && !hasFindings(own)) return false;
         if (indexFilter === "unused" && !ruleIn(own, ".indexes.unused")) return false;
+        if (indexFilter === "inactive" && row.usage_status !== "inactive") return false;
         if (indexFilter === "duplicate_or_redundant" && !ruleIn(own, ".indexes.duplicate", ".indexes.redundant")) {
           return false;
         }
@@ -459,7 +651,7 @@ export function createTablesIndexesView(client: BridgeClient, deps: TablesIndexe
         return matchesSearch(row.schema, row.table, row.name, row.columns);
       });
       shown = rows.length;
-      table = buildTable(rows, indexColumns(map.indexes), "indexes");
+      table = buildTable(rows, indexColumns(map.indexes), "indexes", (r) => indexKey(r.schema, r.table, r.name));
     }
     tableHost.replaceChildren(
       shown ? table : el("p", "diag-empty ti-empty", t("tablesIndexes.noMatch")),
@@ -481,24 +673,39 @@ export function createTablesIndexesView(client: BridgeClient, deps: TablesIndexe
       );
     }
     if (visibleFindings.length) {
-      findingNodes.push(el("div", "diag-findings", ...visibleFindings.map((f) => createFinding(f))));
+      findingNodes.push(createFindingList(visibleFindings));
     } else {
       findingNodes.push(el("p", "diag-empty", t(current.rules_run ? "tablesIndexes.noFindings" : "diagnostics.noRules")));
     }
-    findingsHost.replaceChildren(...findingNodes);
+    // a lista completa fica recolhida sob a grade (o item selecionado mostra os dele na
+    // Inspeção); os erros de regra continuam à vista
+    const [findingsTitle, ...findingsRest] = findingNodes;
+    const isError = (n: HTMLElement): boolean => n.classList.contains("diag-errors");
+    findingsHost.replaceChildren(
+      ...findingsRest.filter(isError),
+      el(
+        "details",
+        "ti-findings-details",
+        el("summary", undefined, findingsTitle as HTMLElement),
+        ...findingsRest.filter((n) => !isError(n)),
+      ),
+    );
     readAt.textContent = t("tablesIndexes.readAt", { time: formatDateTime(current.read_at) });
     body.hidden = false;
   }
 
   async function load(): Promise<TablesIndexesResult | null> {
     const id = deps.connectionId();
-    let res = await client.call("inventory.tables_indexes", { id });
+    const call = (params: { password?: string }): ReturnType<typeof client.call<"inventory.tables_indexes">> =>
+      withProgress(client, status, (run_id) => client.call("inventory.tables_indexes", { id, run_id, ...params }));
+    let res = await call({});
     if (!res.ok && res.error.code === "password_required") {
       const record = deps.connection(id);
       const password = record ? await deps.askPassword(record) : null;
       if (password === null) return null;
-      res = await client.call("inventory.tables_indexes", { id, password });
+      res = await call({ password });
     }
+    if (res.ok && res.result.cancelled) showToast(t("progress.cancelledNote"), { kind: "warning" });
     if (!res.ok) {
       renderError(status, res.error);
       return null;

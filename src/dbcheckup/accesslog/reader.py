@@ -2,8 +2,9 @@
 
 PostgreSQL: `log_connections` liga o registro das conexões. O app lê o arquivo de log atual
 (`pg_current_logfile()` + `pg_read_file`), o que só funciona com `logging_collector` ligado e
-destino `stderr`, e com permissão: superusuário, ou `pg_monitor` (achar o arquivo) mais
-`pg_read_server_files` (ler o arquivo). Lê só o fim do arquivo (`TAIL_BYTES`).
+destino `stderr`, `csvlog` ou `jsonlog`, e com permissão: superusuário, ou `pg_monitor`
+(achar o arquivo) mais `pg_read_server_files` (ler o arquivo). Lê só o fim do arquivo
+(`TAIL_BYTES`). Com mais de um destino, o preferido é jsonlog, depois csvlog, depois stderr.
 
 MySQL: o general log (`general_log`) registra conexões (e todas as consultas). O app só o lê
 quando `log_output` inclui `TABLE` (tabela `mysql.general_log`, com permissão de SELECT nela).
@@ -12,7 +13,10 @@ Um plugin de audit ativo também registra acessos, mas em arquivo próprio: o ap
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
+import io
+import json
 import re
 from decimal import Decimal
 from typing import Any, TypedDict
@@ -29,7 +33,7 @@ class Reason:
 
     LOGGING_OFF = "logging_off"  # o servidor não registra conexões
     NO_LOG_FILE = "no_log_file"  # PG: logging_collector desligado (log vai para a saída padrão)
-    UNSUPPORTED_FORMAT = "unsupported_format"  # PG: só csvlog/jsonlog
+    UNSUPPORTED_FORMAT = "unsupported_format"  # PG: log_destination sem stderr, csvlog nem jsonlog
     PERMISSION_DENIED = "permission_denied"  # sem permissão para ler o log
     LOG_TO_FILE = "log_to_file"  # MySQL: general log só em arquivo (log_output sem TABLE)
     AUDIT_PLUGIN = "audit_plugin"  # MySQL: só o plugin de audit registra, em arquivo próprio
@@ -55,6 +59,10 @@ class AccessLog(TypedDict):
     # configurações que decidem o registro, como o banco as mostra (nomes técnicos)
     settings: dict[str, str]
     source: str | None
+    # PG: formato lido (stderr | csvlog | jsonlog) e os destinos configurados em
+    # `log_destination`; no MySQL, vazios
+    format: str | None
+    destinations: list[str]
     entries: list[AccessEntry]
     truncated: bool
 
@@ -193,6 +201,73 @@ def parse_postgres_log(text: str, log_timezone: str = "") -> list[AccessEntry]:
     return entries
 
 
+# --- csvlog e jsonlog -------------------------------------------------------------------
+# Cada registro vira uma linha do formato stderr ("<hora> [<pid>] <gravidade>:  <mensagem>") e passa
+# pelo mesmo analisador: os três formatos entregam os mesmos campos.
+
+PG_READABLE_FORMATS = ("jsonlog", "csvlog", "stderr")  # do preferido para o último
+_CSV_MIN_COLUMNS = 14  # até a mensagem; a versão do PG só acrescenta colunas no fim
+
+
+def _synthetic(at: str, pid: str, severity: str, message: str) -> str:
+    return f"{at} [{pid}] {severity}:  {' '.join(message.split())}"
+
+
+def csvlog_to_lines(text: str) -> list[str]:
+    """Registros do csvlog (aspas, vírgulas e quebras de linha dentro da mensagem)."""
+    lines: list[str] = []
+    try:
+        for row in csv.reader(io.StringIO(text)):
+            if len(row) < _CSV_MIN_COLUMNS or not row[0][:4].isdigit():
+                continue  # linha cortada ou fora do formato
+            lines.append(_synthetic(row[0], row[3], row[11], row[13]))
+    except csv.Error:
+        pass  # trecho cortado no meio de um campo entre aspas: fica o que já foi lido
+    return lines
+
+
+def jsonlog_to_lines(text: str) -> list[str]:
+    """Registros do jsonlog: um objeto JSON por linha."""
+    lines: list[str] = []
+    for raw in text.splitlines():
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or "message" not in record:
+            continue
+        lines.append(
+            _synthetic(
+                str(record.get("timestamp", "")),
+                str(record.get("pid", "")),
+                str(record.get("error_severity", "LOG")),
+                str(record.get("message", "")),
+            )
+        )
+    return lines
+
+
+def parse_postgres_csvlog(text: str, log_timezone: str = "") -> list[AccessEntry]:
+    """Acessos do csvlog do PostgreSQL, do mais novo para o mais velho."""
+    return parse_postgres_log("\n".join(csvlog_to_lines(text)), log_timezone)
+
+
+def parse_postgres_jsonlog(text: str, log_timezone: str = "") -> list[AccessEntry]:
+    """Acessos do jsonlog do PostgreSQL, do mais novo para o mais velho."""
+    return parse_postgres_log("\n".join(jsonlog_to_lines(text)), log_timezone)
+
+
+_PG_PARSERS = {
+    "stderr": parse_postgres_log,
+    "csvlog": parse_postgres_csvlog,
+    "jsonlog": parse_postgres_jsonlog,
+}
+
+
+def _pg_destinations(value: str) -> list[str]:
+    return [d.strip().lower() for d in value.split(",") if d.strip()]
+
+
 def _pg(session: Session) -> AccessLog:
     settings = {_text(r[0]): _text(r[1]) for r in session.fetch_all(_PG_SETTINGS)}
     enabled = settings.get("log_connections") == "on"
@@ -203,6 +278,8 @@ def _pg(session: Session) -> AccessLog:
         "reason": None,
         "settings": settings,
         "source": None,
+        "format": None,
+        "destinations": _pg_destinations(settings.get("log_destination", "")),
         "entries": [],
         "truncated": False,
     }
@@ -212,12 +289,17 @@ def _pg(session: Session) -> AccessLog:
     if settings.get("logging_collector") != "on":
         result["reason"] = Reason.NO_LOG_FILE
         return result
-    if "stderr" not in settings.get("log_destination", "").split(","):
+    candidates = [f for f in PG_READABLE_FORMATS if f in result["destinations"]]
+    if not candidates:
         result["reason"] = Reason.UNSUPPORTED_FORMAT
         return result
     try:
-        rows = session.fetch_all("SELECT pg_catalog.pg_current_logfile('stderr')")
-        path = _text(rows[0][0]) if rows and rows[0][0] is not None else ""
+        path, chosen = "", ""
+        for candidate in candidates:  # o servidor só tem arquivo do formato que já gravou
+            rows = session.fetch_all("SELECT pg_catalog.pg_current_logfile(%s)", (candidate,))
+            if rows and rows[0][0] is not None and _text(rows[0][0]):
+                path, chosen = _text(rows[0][0]), candidate
+                break
         if not path:
             result["reason"] = Reason.NO_LOG_FILE
             return result
@@ -235,9 +317,10 @@ def _pg(session: Session) -> AccessLog:
     text = _text(content[0][0]) if content else ""
     if start > 0:  # a primeira linha pode ter vindo cortada
         text = text.split("\n", 1)[1] if "\n" in text else ""
-    entries = parse_postgres_log(text, settings.get("log_timezone", ""))
+    entries = _PG_PARSERS[chosen](text, settings.get("log_timezone", ""))
     result["readable"] = True
     result["source"] = path
+    result["format"] = chosen
     result["entries"] = entries[:MAX_ENTRIES]
     result["truncated"] = len(entries) > MAX_ENTRIES or start > 0
     return result
@@ -318,6 +401,8 @@ def _mysql(session: Session) -> AccessLog:
         "reason": None,
         "settings": settings,
         "source": None,
+        "format": None,
+        "destinations": [],
         "entries": [],
         "truncated": False,
     }

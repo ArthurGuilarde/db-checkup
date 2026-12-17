@@ -11,13 +11,28 @@ a tela liga cada achado à linha da tabela ou do índice pelo nome.
 
 from __future__ import annotations
 
+from dbcheckup.inventory.mysql_usage import UsageSnapshots, apply_mysql_usage
 from dbcheckup.inventory.reader import (
     MAX_INDEXES,
     MAX_TABLES,
     IndexInfo,
     Inventory,
     TableInfo,
+    apply_usage,
     read_inventory,
 )
+from dbcheckup.inventory.usage import UsageStatus, classify_usage
 
-__all__ = ["MAX_INDEXES", "MAX_TABLES", "IndexInfo", "Inventory", "TableInfo", "read_inventory"]
+__all__ = [
+    "MAX_INDEXES",
+    "MAX_TABLES",
+    "IndexInfo",
+    "Inventory",
+    "TableInfo",
+    "UsageSnapshots",
+    "UsageStatus",
+    "apply_mysql_usage",
+    "apply_usage",
+    "classify_usage",
+    "read_inventory",
+]

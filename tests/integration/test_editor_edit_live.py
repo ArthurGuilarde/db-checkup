@@ -11,7 +11,7 @@ from dbcheckup.bridge.api import BridgeApi
 from dbcheckup.dbaccess import ConnectionParams, Session, open_session
 from testenv.settings import SampleDatabase
 
-TABLE = "f046_edit"
+TABLE = "teste_edicao_grade"
 
 
 def _admin(db: SampleDatabase) -> Session:

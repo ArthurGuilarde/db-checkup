@@ -56,6 +56,7 @@ A pasta existe só para facilitar escrever e revisar uma regra por vez.
 | `finding.object` | sim | Objeto afetado montado com as colunas, ex.: `{table_schema}.{table_name}`. |
 | `finding.conditions` | não | Condições (todas precisam bater) para uma linha virar achado. Sem condições, cada linha é um achado. |
 | `severity` | sim | `info`, `warning` ou `critical`. |
+| `params` | não | Limites ajustáveis que as condições usam (veja [Limites](#limites-ajustáveis-params)). |
 | `severity_rules` | não | Lista de `{conditions, severity}`: a primeira cujas condições batem troca a severidade. |
 | `explanation` | sim | Explicação simples, `{"pt", "en"}`, para quem não é especialista. |
 | `suggestion` | sim | O que fazer, `{"pt", "en"}`. |
@@ -66,6 +67,30 @@ A pasta existe só para facilitar escrever e revisar uma regra por vez.
 
 `{"column": "idx_scan", "op": "eq", "value": 0}`. Operadores: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`,
 `in` e `not_in` (com lista em `value`), `is_null` e `not_null` (sem `value`).
+
+### Limites ajustáveis (`params`)
+
+Um número que decide um achado (linhas, MB, segundos, %) não vai fixo na condição: a regra o declara
+em `params` e a condição aponta para ele com `param` no lugar de `value`.
+
+```json
+"params": [
+  {
+    "id": "fragmentation_min_mb",
+    "label": { "pt": "Fragmentação: espaço livre mínimo (MB)", "en": "Fragmentation: minimum free space (MB)" },
+    "explanation": { "pt": "…", "en": "…" },
+    "group": "maintenance", "unit": "MB", "default": 100, "min": 0, "max": 10000000, "factor": 1048576
+  }
+],
+"finding": { "conditions": [{ "column": "free_bytes", "op": "gte", "param": "fragmentation_min_mb" }] }
+```
+
+- `default` vale enquanto o usuário não mexer na tela **Configurações** (ele muda o valor global ou o de uma conexão); `min` e `max` limitam o valor aceito.
+- `factor` converte a unidade do usuário para a da coluna comparada (1048576 para MB contra bytes). Padrão 1.
+- `group` (`use`, `maintenance`, `sessions`, `tables`, `indexes`, `locks`) agrupa o limite na tela.
+- O mesmo `id` em regras diferentes precisa ter exatamente a mesma declaração; todo `param` usado precisa estar declarado e todo declarado precisa ser usado.
+- Cada achado traz `limits` com os valores usados. Pacotes sem `params` (1.0.0) continuam válidos.
+- Um pacote com `params` só abre em app que conhece o campo (v0.2 em diante).
 
 ### Marcadores nos textos
 

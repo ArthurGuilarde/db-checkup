@@ -39,9 +39,9 @@ def test_builtin_package_is_valid(package: dict[str, Any]) -> None:
     assert engines == {"postgresql", "mysql"}
 
 
-def test_builtin_covers_pg17_and_mysql84(package: dict[str, Any]) -> None:
+def test_builtin_covers_pg17_mysql80_and_mysql84(package: dict[str, Any]) -> None:
     targets = {(t["engine"], t["version"]) for t in package["manifest"]["targets"]}
-    assert targets == {("postgresql", "17"), ("mysql", "8.4")}
+    assert targets == {("postgresql", "17"), ("mysql", "8.0"), ("mysql", "8.4")}
 
 
 def test_every_rule_has_both_languages_and_official_docs(package: dict[str, Any]) -> None:
@@ -147,3 +147,54 @@ def test_pack_script_writes_bundle_with_hash(
     assert module["main"]([str(builtin_dir()), str(out)]) == 0
     validate_package(json.loads(out.read_text("utf-8")))
     assert "SHA-256" in capsys.readouterr().out
+
+
+# --- limites (params) -----------------------------------------------------------------------------
+
+
+def with_param(package: dict[str, Any]) -> dict[str, Any]:
+    """Primeira regra do pacote embutido que usa um limite, com o que for preciso para mexer."""
+    return next(r for r in package["rules"] if r.get("params"))
+
+
+def test_builtin_rules_declare_every_limit_they_use(package: dict[str, Any]) -> None:
+    validate_package(package)
+    assert any(r.get("params") for r in package["rules"])
+
+
+def test_rejects_undeclared_unused_and_out_of_range_params(package: dict[str, Any]) -> None:
+    rule = with_param(package)
+    declared = rule["params"][0]
+    rule["params"].remove(declared)
+    assert any("não declara em params" in e for e in errors_of(package))
+    rule["params"].append(declared)
+    rule["params"].append({**declared, "id": "sobrando", "default": 1})
+    assert any("nenhuma condição o usa" in e for e in errors_of(package))
+    rule["params"].pop()
+    declared["default"] = declared["max"] + 1
+    assert any("fora de min e max" in e for e in errors_of(package))
+
+
+def test_rejects_same_limit_declared_differently_in_two_rules(package: dict[str, Any]) -> None:
+    shared = [
+        r
+        for r in package["rules"]
+        if any(p["id"] == "large_table_rows" for p in r.get("params", []))
+    ]
+    assert len(shared) >= 2
+    shared[1]["params"][0]["default"] = 5
+    assert any("declarado diferente" in e for e in errors_of(package))
+
+
+def test_condition_needs_exactly_one_of_value_and_param(package: dict[str, Any]) -> None:
+    rule = with_param(package)
+    condition = next(
+        c
+        for c in rule["finding"].get("conditions", [])
+        + [c for s in rule.get("severity_rules", []) for c in s["conditions"]]
+        if "param" in c
+    )
+    condition["value"] = 1
+    assert errors_of(package)
+    del condition["param"]
+    assert any("não declara" in e or "nenhuma" in e for e in errors_of(package))

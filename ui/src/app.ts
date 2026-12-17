@@ -7,6 +7,7 @@ import "./styles/diagnostics.css";
 import "./styles/sql-editor.css";
 import "./styles/er-diagram.css";
 import "./styles/compare.css";
+import "./styles/settings.css";
 import { ClientErrorCode, type BridgeClient, type BridgeError } from "./bridge/client";
 import { chooseLanguage } from "./components/language";
 import { createLayout, type Layout } from "./components/layout";
@@ -16,6 +17,8 @@ import { createCompareScreen, type CompareScreen } from "./screens/compare";
 import { createConnectionsScreen, type ConnectionsScreen } from "./screens/connections";
 import { createDiagnosticsScreen, type DiagnosticsScreen } from "./screens/diagnostics";
 import { createErDiagramScreen, type ErDiagramScreen } from "./screens/er-diagram";
+import { createActionsScreen, type ActionsScreen } from "./screens/actions";
+import { createSettingsScreen, type SettingsScreen } from "./screens/settings";
 import { createSqlEditorScreen, type SqlEditorScreen } from "./screens/sql-editor";
 import { isLanguage, setLanguage, systemLanguage, t, type Language } from "./i18n";
 
@@ -94,9 +97,9 @@ export async function startConnections(
   onOpened?: (id: number) => void,
 ): Promise<ConnectionsScreen> {
   const screen = createConnectionsScreen(layout, client, onOpened ? { onOpened } : {});
-  layout.sidebar
-    .querySelector('[data-nav="connections"]')
-    ?.addEventListener("click", () => screen.showWelcome());
+  // "Criar conexão" abre o formulário; o destaque do topo leva à tela de Conexões
+  layout.connectionsNav.addEventListener("click", () => screen.showForm());
+  layout.sidebar.addEventListener("open-connections", () => screen.showWelcome());
   await screen.refresh();
   screen.showWelcome();
   return screen;
@@ -160,6 +163,24 @@ export function startCompare(layout: Layout, client: BridgeClient): CompareScree
   return screen;
 }
 
+/** Histórico de ações no item "Histórico de ações" da navegação. */
+export function startActions(layout: Layout, client: BridgeClient, connections: ConnectionsScreen): ActionsScreen {
+  const screen = createActionsScreen(layout, client, () => connections.records());
+  layout.sidebar.querySelector('[data-nav="actions"]')?.addEventListener("click", () => {
+    void screen.show();
+  });
+  return screen;
+}
+
+/** Configurações no item "Configurações" da navegação. */
+export function startSettings(layout: Layout, client: BridgeClient, connections: ConnectionsScreen): SettingsScreen {
+  const screen = createSettingsScreen(layout, client, () => connections.records());
+  layout.sidebar.querySelector('[data-nav="settings"]')?.addEventListener("click", () => {
+    void screen.show();
+  });
+  return screen;
+}
+
 /** Inicia o app: interface, idioma, dados iniciais e conexões. */
 export async function startApp(root: HTMLElement, bridgeClient: BridgeClient): Promise<Layout> {
   // toda resposta connection_lost desliga a conexão na interface
@@ -177,5 +198,7 @@ export async function startApp(root: HTMLElement, bridgeClient: BridgeClient): P
   startSqlEditor(layout, client, connections);
   startErDiagram(layout, client, connections, diagnostics);
   startCompare(layout, client);
+  startActions(layout, client, connections);
+  startSettings(layout, client, connections);
   return layout;
 }

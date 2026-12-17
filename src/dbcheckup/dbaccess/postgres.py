@@ -81,10 +81,14 @@ def _classify_query(exc: psycopg.Error, broken: bool = False) -> DbAccessError:
 class PostgresSession:
     def __init__(self, params: ConnectionParams) -> None:
         self._read_only = params.read_only
-        options = f"-c statement_timeout={int(params.statement_timeout_ms)}"
+        options = (
+            ""
+            if params.inherit_timeouts
+            else f"-c statement_timeout={int(params.statement_timeout_ms)}"
+        )
         if params.read_only:
             # toda transação da sessão nasce somente leitura (ADR-008)
-            options += " -c default_transaction_read_only=on"
+            options = f"{options} -c default_transaction_read_only=on".strip()
         try:
             self._conn = psycopg.connect(
                 host=params.host,
@@ -121,6 +125,13 @@ class PostgresSession:
 
     def fetch_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
         return self.query(sql, params).rows
+
+    def set_statement_timeout(self, timeout_ms: int) -> None:
+        """Tempo limite das próximas consultas desta sessão."""
+        try:
+            self._conn.execute(f"SET statement_timeout = {int(timeout_ms)}")
+        except psycopg.Error as exc:
+            raise _classify_query(exc, broken=self._conn.broken or self._conn.closed) from None
 
     def query(self, sql: str, params: tuple[Any, ...] = ()) -> QueryResult:
         try:

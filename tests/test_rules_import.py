@@ -25,6 +25,9 @@ from dbcheckup.rules import (
 )
 from dbcheckup.rules.package import builtin_dir, read_package_dir
 
+# versão do pacote embutido: os testes seguem ela, para não quebrar a cada versão nova das regras
+BUILTIN = read_package_dir(builtin_dir())["manifest"]["version"]
+
 
 @pytest.fixture(autouse=True)
 def fresh_catalog() -> Iterator[None]:
@@ -33,7 +36,7 @@ def fresh_catalog() -> Iterator[None]:
     reset_catalog()
 
 
-def bundle(version: str = "1.1.0", released_at: str = "2027-01-10") -> dict[str, Any]:
+def bundle(version: str = "1.9.0", released_at: str = "2027-01-10") -> dict[str, Any]:
     package = copy.deepcopy(read_package_dir(builtin_dir()))
     package["manifest"]["version"] = version
     package["manifest"]["released_at"] = released_at
@@ -51,14 +54,14 @@ def b64(data: bytes) -> str:
 def test_newer_package_is_saved_and_used(isolated_config: Path) -> None:
     data = raw(bundle())
     loaded = import_package(data)
-    assert loaded.version == "1.1.0"
+    assert loaded.version == "1.9.0"
     assert loaded.sha256 == hashlib.sha256(data).hexdigest()
     assert imported_path() == isolated_config / "rules" / "rules-package.json"
     assert imported_path().read_bytes() == data
     active = get_catalog().active
     assert active is not None
-    assert (active.source, active.version) == ("imported", "1.1.0")
-    assert select_rules(parse_postgres_version(170012))["package_version"] == "1.1.0"
+    assert (active.source, active.version) == ("imported", "1.9.0")
+    assert select_rules(parse_postgres_version(170012))["package_version"] == "1.9.0"
 
 
 def test_imported_package_survives_restart() -> None:
@@ -66,14 +69,14 @@ def test_imported_package_survives_restart() -> None:
     reset_catalog()  # app reaberto
     active = get_catalog().active
     assert active is not None
-    assert active.version == "1.1.0"
+    assert active.version == "1.9.0"
 
 
-@pytest.mark.parametrize("version", ["1.0.0", "0.9.9"])
+@pytest.mark.parametrize("version", [BUILTIN, "0.9.9"])
 def test_same_or_older_is_refused(version: str) -> None:
     with pytest.raises(PackageNotNewerError) as info:
         import_package(raw(bundle(version)))
-    assert (info.value.offered, info.value.current) == (version, "1.0.0")
+    assert (info.value.offered, info.value.current) == (version, BUILTIN)
     assert not imported_path().exists()
 
 
@@ -91,7 +94,7 @@ def test_invalid_is_refused_and_nothing_changes() -> None:
 
 
 def test_builtin_newer_than_imported_wins(monkeypatch: pytest.MonkeyPatch) -> None:
-    import_package(raw(bundle("1.1.0")))
+    import_package(raw(bundle("1.9.0")))
     newer_builtin = bundle("2.0.0")
     monkeypatch.setattr(
         "dbcheckup.rules.catalog.read_package_dir", lambda _path: copy.deepcopy(newer_builtin)
@@ -118,19 +121,19 @@ def test_bridge_import_and_status() -> None:
     assert res["ok"] is True, res
     active = res["result"]["active"]
     assert (active["version"], active["released_at"], active["source"]) == (
-        "1.1.0",
+        "1.9.0",
         "2027-01-10",
         "imported",
     )
     assert active["sha256"] == hashlib.sha256(data).hexdigest()
-    assert res["result"]["builtin"]["version"] == "1.0.0"
+    assert res["result"]["builtin"]["version"] == BUILTIN
 
 
 def test_bridge_import_errors_are_explained() -> None:
     api = BridgeApi()
-    old = api.call("rules.import", {"content_base64": b64(raw(bundle("1.0.0")))})
+    old = api.call("rules.import", {"content_base64": b64(raw(bundle(BUILTIN)))})
     assert old["error"]["code"] == "rules_package_not_newer"
-    assert old["error"]["details"] == {"offered": "1.0.0", "current": "1.0.0"}
+    assert old["error"]["details"] == {"offered": BUILTIN, "current": BUILTIN}
     broken = bundle()
     broken["manifest"]["format"] = 9
     bad = api.call("rules.import", {"content_base64": b64(raw(broken))})

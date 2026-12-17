@@ -33,10 +33,29 @@
         {
           "column": "index_bytes",
           "op": "gte",
-          "value": 104857600
+          "param": "large_index_mb"
         }
       ],
       "severity": "warning"
+    }
+  ],
+  "params": [
+    {
+      "id": "large_index_mb",
+      "label": {
+        "pt": "Índice grande (MB)",
+        "en": "Large index (MB)"
+      },
+      "explanation": {
+        "pt": "Índice sem uso, duplicado ou redundante maior que isso sobe para aviso.",
+        "en": "An unused, duplicate or redundant index larger than this is raised to a warning."
+      },
+      "group": "indexes",
+      "unit": "MB",
+      "default": 100,
+      "min": 0,
+      "max": 100000000,
+      "factor": 1048576
     }
   ],
   "explanation": {

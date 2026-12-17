@@ -18,6 +18,7 @@ const report: ReportResult = {
   html: "<!DOCTYPE html><p>oi</p>",
   title: "Relatório",
   partial: false,
+  cancelled: false,
 };
 
 function setup(handlers: Record<string, Handler> = {}, tab = "clients") {
@@ -96,5 +97,48 @@ describe("exportar relatório da aba", () => {
     const frame = document.querySelector("iframe") as HTMLIFrameElement;
     expect(frame.srcdoc).toBe("<p>x</p>");
     expect(frame.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("mostra o andamento com etapa e o aviso final traz o caminho e o tempo", async () => {
+    const { exp } = setup({
+      "progress.get": () => ({
+        ok: true,
+        result: {
+          run_id: "x", total: 4, done: 2, percent: 50, rule_id: "r", title: { pt: "Regra", en: "Rule" },
+          technical_term: null, elapsed_ms: 1200, finished: false, cancelled: false, stage: "read",
+        },
+      }),
+      "report.build": async () => {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return { ok: true, result: report };
+      },
+    });
+    const pending = exp.exportMarkdown();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(exp.root.querySelector(".progress-spinner")).not.toBeNull();
+    expect(exp.root.textContent).toContain("Lendo o banco");
+    await pending;
+    expect(exp.root.querySelector(".progress-panel")).toBeNull();
+    expect(document.body.textContent).toMatch(/C:\\x\\r\.md \(\d+\.\d s\)/);
+  });
+
+  it("cancelado na leitura não grava arquivo", async () => {
+    const { exp, calls } = setup({
+      "report.build": () => ({ ok: true, result: { ...report, markdown: "", cancelled: true } }),
+    });
+    await exp.exportMarkdown();
+    expect(calls.some(([c]) => c === "report.save")).toBe(false);
+    expect(document.body.textContent).toContain("nenhum arquivo foi gravado");
+  });
+});
+
+describe("botões de exportar em janela estreita", () => {
+  it("cada botão leva o nome na dica e no rótulo de acessibilidade, para ficar só o ícone quando falta espaço", () => {
+    const { exp } = setup();
+    for (const action of ["report-markdown", "report-pdf"]) {
+      const button = exp.root.querySelector<HTMLElement>(`[data-action="${action}"]`);
+      expect(button?.getAttribute("title")).toBe(button?.textContent);
+      expect(button?.getAttribute("aria-label")).toBe(button?.textContent);
+    }
   });
 });

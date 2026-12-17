@@ -1,8 +1,13 @@
+/** A partir deste tamanho o termo ganha a dica com o texto inteiro. */
+export const LONG_TERM = 40;
+
 /** Nome técnico (variável, parâmetro, objeto do banco): monoespaçado e nunca traduzido. */
 export function techName(name: string): HTMLElement {
   const el = document.createElement("code");
   el.className = "tech";
   el.textContent = name;
+  // termo longo quebra a linha e leva o texto inteiro na dica
+  if (name.length > LONG_TERM) el.title = name;
   return el;
 }
 
@@ -15,4 +20,15 @@ export function fillTemplate(template: string, parts: Record<string, Node>): Doc
     fragment.append(node ?? piece);
   }
   return fragment;
+}
+
+/** Resumo da consulta para grades e cartões: a primeira linha, cortada; a completa vai para a Inspeção. */
+export function querySummary(query: string, max = 90): string {
+  const first = (query.split("\n").find((line) => line.trim()) ?? "").trim().replace(/\s+/g, " ");
+  return first.length > max ? `${first.slice(0, max - 1)}…` : first;
+}
+
+/** Valores que são consultas SQL (query, holder_query, blocking_query…): o cartão mostra só o resumo. */
+export function isQueryKey(key: string): boolean {
+  return key === "query" || key.endsWith("_query");
 }

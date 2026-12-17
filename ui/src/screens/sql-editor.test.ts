@@ -88,9 +88,8 @@ describe("tela do editor SQL", () => {
     screen.show(1);
     await tick();
     expect(must(screen.code()).getText()).toBe("SELECT 1;\nSELECT 2;");
-    const select = must(layout.main.querySelector<HTMLSelectElement>("select[name=connection]"));
-    select.value = "2";
-    select.dispatchEvent(new Event("change"));
+    layout.setActiveNav("sql-editor");
+    layout.active.set(2);
     await tick();
     await tick();
     expect(must(screen.code()).getText()).toBe("SHOW TABLES");
@@ -398,5 +397,22 @@ describe("edição rápida na grade", () => {
     await open(screen);
     expect(layout.main.querySelector(".sql-edit-note")?.textContent).toContain("SELECT de uma única tabela");
     expect(layout.main.querySelector("[data-action=save-edits]")).toBeNull();
+  });
+});
+
+describe("conexão ativa global no editor", () => {
+  it("abre na ativa, segue a troca feita na barra lateral e devolve a troca feita no menu", async () => {
+    window.localStorage.clear();
+    const { screen, layout } = setup();
+    layout.active.describe([record(1), record(2, { engine: "mysql", name: "My" })]);
+    layout.active.set(2);
+    layout.setActiveNav("sql-editor");
+    screen.show();
+    const shown = (): string | undefined => layout.main.querySelector<HTMLElement>("[data-connection]")?.dataset.connection;
+    expect(shown()).toBe("2");
+    layout.active.set(1);
+    expect(shown()).toBe("1");
+    layout.active.set(2);
+    await vi.waitFor(() => expect(shown()).toBe("2"));
   });
 });

@@ -15,10 +15,11 @@ from dbcheckup.dbaccess import (
     ErrorKind,
     QueryResult,
     ServerVersion,
+    parse_mysql_version,
     parse_postgres_version,
 )
 from dbcheckup.diagnostics import NotReadOnlyError, RuleErrorCode, run_rules
-from dbcheckup.diagnostics.executor import fill, format_value, matches, quote_ident
+from dbcheckup.diagnostics.executor import doc_links, fill, format_value, matches, quote_ident
 from dbcheckup.rules.package import builtin_dir, read_package_dir, validate_package
 
 PG_RULE_ID = "postgresql.tables.no_primary_key"
@@ -190,6 +191,89 @@ def test_format_and_fill() -> None:
     assert quote_ident("mysql", "a`b") == "`a``b`"
     assert quote_ident("postgresql", 'a"b') == '"a""b"'
     assert fill("{a}.{b:ident} {zz}", {"a": "x", "b": "y"}, "mysql") == "x.`y` {zz}"
+
+
+# --- limites ajustáveis ----------------------------------------------------------
+
+
+def severities(limits: dict[str, float] | None) -> list[tuple[str, str]]:
+    rule = builtin_rule()
+    rows = no_pk_rows(("public", "a", 5_000), ("public", "b", 50_000))
+    session = FakeSession({rule["query"]["sql"]: rows})
+    result = run_rules(session, [rule], language="pt", limits=limits)
+    return [(f["object"], f["severity"]) for f in result["findings"]]
+
+
+def test_default_limit_is_used_when_the_user_did_not_change_it() -> None:
+    assert severities(None) == [("public.a", "warning"), ("public.b", "warning")]
+    rule = builtin_rule()
+    rows = no_pk_rows(("public", "a", 1_000_000))
+    result = run_rules(FakeSession({rule["query"]["sql"]: rows}), [rule])
+    assert result["findings"][0]["severity"] == "critical"
+    assert result["findings"][0]["limits"] == {"large_table_rows": 1_000_000}
+
+
+def test_user_limit_changes_the_finding_and_is_reported() -> None:
+    result = severities({"large_table_rows": 10_000})
+    assert result == [("public.b", "critical"), ("public.a", "warning")]
+    rule = builtin_rule()
+    rows = no_pk_rows(("public", "b", 50_000))
+    found = run_rules(
+        FakeSession({rule["query"]["sql"]: rows}), [rule], limits={"large_table_rows": 10_000}
+    )
+    assert found["findings"][0]["limits"] == {"large_table_rows": 10_000}
+
+
+def test_limit_factor_converts_to_the_column_unit() -> None:
+    rule = builtin_rule("mysql.tables.fragmented")
+    columns = ["table_schema", "table_name", "storage_engine", "free_bytes"]
+    columns += ["free_size", "used_size", "free_pct"]
+    rows = QueryResult(
+        columns, [("shop", "t", "InnoDB", 300 * 1024 * 1024, "300 MiB", "1 GiB", 25)]
+    )
+    answers: dict[str, QueryResult | Exception] = {rule["query"]["sql"]: rows}
+    session = FakeSession(answers, version=parse_mysql_version("8.4.1"))
+    assert len(run_rules(session, [rule])["findings"]) == 1
+    # 400 MB de mínimo: 300 MB livres não passam mais
+    assert run_rules(session, [rule], limits={"fragmentation_min_mb": 400})["findings"] == []
+
+
+def test_stale_statistics_rule_suggests_analyze_and_respects_limits() -> None:
+    rule = builtin_rule("mysql.tables.stale_statistics")
+    columns = ["table_schema", "table_name", "estimated_rows", "last_update", "age_days"]
+    columns += ["used_size"]
+    rows = QueryResult(
+        columns,
+        [
+            ("shop", "orders", 50_000, "2026-08-01 10:00", 120, "1 GiB"),
+            ("shop", "tiny", 10, "2026-01-01 10:00", 300, "16 KiB"),
+            ("shop", "fresh", 50_000, "2026-12-10 10:00", 5, "1 GiB"),
+        ],
+    )
+    session = FakeSession({rule["query"]["sql"]: rows}, version=parse_mysql_version("8.4.1"))
+    found = run_rules(session, [rule])["findings"]
+    assert [f["object"] for f in found] == ["shop.orders"]  # pequena e recente ficam de fora
+    assert found[0]["severity"] == "warning"  # 120 dias passam dos 90 do aviso
+    assert found[0]["suggested_sql"] == "ANALYZE TABLE `shop`.`orders`;"
+    assert found[0]["suggested_sql_kind"] == "intervention"
+    loose = run_rules(session, [rule], limits={"stale_stats_min_rows": 0})["findings"]
+    assert {f["object"] for f in loose} == {"shop.orders", "shop.tiny"}
+
+
+def test_mysql_doc_links_follow_the_connected_version() -> None:
+    """Conectado num 8.0 os links vão para a documentação 8.0; num 8.4, para a 8.4."""
+    rule = builtin_rule("mysql.clients.idle_in_transaction")
+    on_80 = doc_links(rule, "8.0")
+    assert on_80
+    assert all("/refman/8.0/" in d["url"] and "8.4" not in d["url"] for d in on_80)
+    assert all(d["title"].startswith("MySQL 8.0:") for d in on_80)
+    assert all("/refman/8.4/" in d["url"] for d in doc_links(rule, "8.4"))
+    # regra só da 8.4: mantém os links dela, mesmo com um 8.0 conectado
+    only_84 = {**rule, "versions": {"min": "8.4", "max": "8.4"}}
+    assert doc_links(only_84, "8.0") == doc_links(only_84, "8.4")
+    # PostgreSQL não muda
+    pg = builtin_rule()
+    assert doc_links(pg, None) == [{"url": d["url"], "title": d["title"]} for d in pg["docs"]]
 
 
 def test_builtin_rules_are_valid_for_executor() -> None:

@@ -9,7 +9,7 @@ import { createErSidebar, type ErSidebar } from "../components/er-sidebar";
 import { icon } from "../components/icons";
 import type { Layout } from "../components/layout";
 import { bind, bindAttr, bindText, t } from "../i18n";
-import { askPasswordDialog, ENGINE_LABELS, renderError } from "./connections";
+import { askPasswordDialog, renderError } from "./connections";
 import { formatDateTime, formatNumber } from "./tables-indexes";
 
 export interface ErDiagramDeps {
@@ -229,6 +229,13 @@ export function createErDiagramScreen(layout: Layout, client: BridgeClient, deps
     }
   }
 
+  // trocar a conexão ativa pela barra lateral refaz o diagrama no banco novo
+  let syncing = false;
+  layout.active.subscribe((id) => {
+    if (syncing || id === null || id === currentId || layout.getActiveNav() !== "er-diagram") return;
+    screen.show(id);
+  });
+
   const screen: ErDiagramScreen = {
     inspector: () => inspector,
     selectTable,
@@ -259,16 +266,12 @@ export function createErDiagramScreen(layout: Layout, client: BridgeClient, deps
         );
         return;
       }
-      const select = el("select", "field-input");
-      select.name = "connection";
-      for (const item of records) {
-        const option = el("option", undefined, `${item.name} (${ENGINE_LABELS[item.engine]})`);
-        option.value = String(item.id);
-        select.append(option);
-      }
-      const wanted = connectionId ?? currentId;
-      if (wanted !== null && records.some((r) => r.id === wanted)) select.value = String(wanted);
-      currentId = Number(select.value);
+      // a conexão ativa global (escolhida na barra lateral) é a desta tela
+      const wanted = connectionId ?? layout.active.id() ?? currentId;
+      currentId = wanted !== null && records.some((r) => r.id === wanted) ? wanted : (records[0]?.id ?? 0);
+      syncing = true;
+      layout.active.set(currentId);
+      syncing = false;
 
       refreshButton = el("button", "btn btn-primary btn-small", icon(RefreshCw), bindText(el("span"), "erDiagram.refresh"));
       refreshButton.type = "button";
@@ -311,9 +314,10 @@ export function createErDiagramScreen(layout: Layout, client: BridgeClient, deps
         if (currentId !== null) scheduleSave(currentId, positions);
       });
 
-      const picker = el("label", "field er-picker", bindText(el("span", "field-label"), "erDiagram.connection"), select);
-      const toolbar = el("div", "er-toolbar", header, picker, refreshButton, resetButton, summary);
-      layout.main.replaceChildren(el("section", "er-screen", toolbar, status, scopeBar, hint, el("div", "er-body", side.root, created.root)));
+      const toolbar = el("div", "er-toolbar", header, refreshButton, resetButton, summary);
+      const screenRoot = el("section", "er-screen", toolbar, status, scopeBar, hint, el("div", "er-body", side.root, created.root));
+      screenRoot.dataset.connection = String(currentId);
+      layout.main.replaceChildren(screenRoot);
       layout.setActiveNav("er-diagram");
 
       const open = (id: number): void => {
@@ -339,7 +343,6 @@ export function createErDiagramScreen(layout: Layout, client: BridgeClient, deps
         // conexão ligada: lê sem perguntar nada
         if (deps.isOpen(id)) void refresh();
       };
-      select.addEventListener("change", () => open(Number(select.value)));
       open(currentId);
     },
   };

@@ -101,6 +101,16 @@ export function createCompareScreen(layout: Layout, client: BridgeClient, deps: 
   let b = "";
   let body: HTMLElement | null = null;
   let controls: { action: HTMLSelectElement; a: HTMLSelectElement; b: HTMLSelectElement } | null = null;
+  // trocar a conexão ativa pela barra lateral refaz a Comparativa com o lado do banco novo
+  let seen = layout.active.id();
+  layout.active.subscribe((id) => {
+    if (id === seen) return;
+    seen = id;
+    if (id === null || layout.getActiveNav() !== "compare") return;
+    a = "";
+    b = "";
+    void screen.show();
+  });
 
   function actionTitle(action: CompareAction): string {
     return `${t(`compare.areas.${action.area}` as MessageKey)} · ${action.title[getLanguage()]}`;
@@ -198,8 +208,11 @@ export function createCompareScreen(layout: Layout, client: BridgeClient, deps: 
       if (!first || !second) return;
       // por padrão: o primeiro banco contra o segundo (PostgreSQL 17 e MySQL 8.4 no pacote do MVP)
       actionId = data.actions.find((x) => x.id === actionId)?.id ?? data.actions[0]?.id ?? "";
-      a = data.sides.some((s) => sideKey(s) === a) ? a : sideKey(first);
-      b = data.sides.some((s) => sideKey(s) === b) ? b : sideKey(second);
+      // o lado A é o do banco da conexão ativa (mesmo motor), quando o pacote tem esse lado
+      const mine = data.sides.find((side) => side.engine === layout.active.info()?.engine) ?? first;
+      const other = data.sides.find((side) => sideKey(side) !== sideKey(mine)) ?? second;
+      a = data.sides.some((s) => sideKey(s) === a) ? a : sideKey(mine);
+      b = data.sides.some((s) => sideKey(s) === b) ? b : sideKey(other);
       controls = { action: el("select", "field-input"), a: el("select", "field-input"), b: el("select", "field-input") };
       fillControls();
       controls.action.addEventListener("change", () => choose(controls?.action.value ?? ""));

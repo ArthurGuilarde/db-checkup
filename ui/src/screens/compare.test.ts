@@ -115,3 +115,21 @@ describe("tela comparativa", () => {
     expect(sideLabel({ engine: "mysql", target: "8.4" })).toBe("MySQL 8.4");
   });
 });
+
+describe("conexão ativa global na comparativa", () => {
+  it("o lado A é o do banco da conexão ativa e acompanha a troca", async () => {
+    window.localStorage.clear();
+    const { layout, screen } = setup();
+    layout.active.describe([
+      { id: 1, name: "PG", engine: "postgresql", server_version: "17.2", safe_mode: true } as never,
+      { id: 2, name: "My", engine: "mysql", server_version: "8.4.1", safe_mode: true } as never,
+    ]);
+    layout.active.set(2);
+    await screen.show();
+    const sideA = (): HTMLSelectElement => layout.main.querySelector('select[name="side-a"]') as HTMLSelectElement;
+    expect(sideA().value).toBe("mysql-8.4");
+    layout.setActiveNav("compare");
+    layout.active.set(1);
+    await vi.waitFor(() => expect(sideA().value).toBe("postgresql-17"));
+  });
+});

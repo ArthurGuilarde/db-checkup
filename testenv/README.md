@@ -12,7 +12,7 @@ docker compose -f testenv/compose.yaml down -v        # derruba e apaga os dados
 ```
 
 | Banco | Imagem | Endereço | Usuário / senha | Banco |
-| --- | --- | --- | --- | --- |
+| --- | --- | --- | --- |
 | PostgreSQL | `postgres:17.12` | `127.0.0.1:55432` | `dbcheckup` / `dbcheckup` | `shop` |
 | MySQL | `mysql:8.4.13` | `127.0.0.1:53306` | `dbcheckup` / `dbcheckup` (root: `dbcheckup`) | `shop` |
 
@@ -63,6 +63,47 @@ uv run python -m testenv.scenarios idle --engine postgresql
 
 Ctrl+C encerra antes. Ao sair, tudo é desfeito (rollback). As sessões se identificam como
 `dbcheckup-scenario-<nome>` (`application_name` no PostgreSQL, `program_name` no MySQL).
+
+## Cenários de carga
+
+Os bancos sobem vazios e quietos. Estes comandos criam dados e provocam casos reais para ver o app
+funcionando sem usar produção. Só dados inventados, só no banco `shop`. Funcionam nos três
+bancos: `--engine postgresql` (padrão), `mysql` (8.4) e `mysql80` (precisa do perfil `extra`:
+`docker compose -f testenv/compose.yaml --profile extra up -d --wait`).
+
+```bash
+uv run python -m testenv.carga lista                          # mostra os cenários
+uv run python -m testenv.carga fragmentacao --engine mysql    # prepara e termina
+uv run python -m testenv.carga cadeia-de-bloqueio --seconds 300   # segura até o tempo ou Ctrl+C
+uv run python -m testenv.carga limpar --engine mysql          # desfaz tudo (tabelas carga_*, contas, logs)
+testenv\cenario.cmd volume --engine mysql80                   # atalho no Windows (testenv/cenario.sh no Linux/macOS)
+```
+
+**Preparam e terminam** (o efeito fica até o `limpar`):
+
+| Cenário | O que cria | O que deve aparecer no app |
+| --- | --- | --- |
+| `volume` | 150 tabelas `carga_t001..` (metade sem chave primária, cada uma com índice sem uso) e `carga_eventos` com 400 mil linhas | Centenas de achados: barra de progresso e regra em execução, tempo limite por regra, achados agrupados, exportação com barra, sem rolagem longa. Em `carga_eventos`, rode VACUUM/ANALYZE/CREATE INDEX pelo Executar e veja a janela com tempo e andamento |
+| `fragmentacao` | `carga_fragmentada` com 70% das linhas apagadas, sem VACUUM/OPTIMIZE | MySQL: coluna Espaço livre alta e achado de OPTIMIZE; PostgreSQL: muitas linhas mortas e achado de VACUUM. Rodar a ação mostra o antes e depois |
+| `estatisticas` | `carga_estatistica_velha`: analisada com 2 linhas e depois com 200 mil linhas novas (no MySQL a estatística é datada de 90 dias atrás) | Achado de estatística velha e o botão Analisar (ANALYZE) com antes e depois |
+| `contas` | `carga_ana` (ativa, 40 consultas), `carga_bia` (nunca entrou), `carga_caio` (limite de 2 conexões) e `carga_dani` (bloqueada); senha `carga` | Aba Usuários: ana com muitas interações e tabelas tocadas, bia e dani sem atividade; caio já com limite para editar |
+| `trafego` | 180 varreduras completas em `audit_log` e `customers` e uso de `idx_orders_customer` | Uso recente: tabelas ativas, índice usado e os sem uso |
+| `consultas-pesadas` | Garante `pg_stat_statements` (PostgreSQL) ou o consumidor `statements_digest` (MySQL) e roda 4 consultas lentas (0,5 s) em `carga_consulta_b`, 500 consultas baratas por id e 6 varreduras sem índice em `carga_consulta_a` | Aba Consultas: a lenta lidera por tempo total e médio, a frequente por execuções, a varredura por linhas lidas; filtrar por `carga_consulta_a` esconde a lenta. Guarde um snapshot, rode o cenário de novo e compare |
+| `logs-formato --formato csvlog` (ou `jsonlog`, `stderr`, `csvlog,stderr`) | Troca o formato do log do PostgreSQL e liga o registro de conexões | Logs de acesso lê o formato e diz qual escolheu |
+| `recusas` | Liga o registro de acessos e faz 5 tentativas recusadas (senha errada, conta inexistente, conta bloqueada) | Logs de acesso com as recusas ao lado dos acessos normais |
+| `derrubadas` | 3 sessões encerradas pelo servidor por tempo ocioso e 3 que somem sem se despedir | MySQL: "Aborted connection" no log de erros (aba Usuários); PostgreSQL: encerramentos por tempo no log |
+
+**Seguram até o tempo acabar** (`--seconds`, padrão 180; Ctrl+C sai; ao sair tudo é desfeito):
+
+| Cenário | O que mantém | O que deve aparecer no app |
+| --- | --- | --- |
+| `cadeia-de-bloqueio` | A segura o pedido 1, B segura o pedido 2 e espera A, C espera B | Aba Bloqueios com a cadeia A, B e C; clique numa linha abre a Inspeção |
+| `transacao-longa` | Transação aberta que travou 15 mil pedidos, sem ninguém esperando | Seção Transações segurando locks, antes de alguém ficar esperando |
+| `sessoes-paradas` | 20 sessões: 10 em transação parada (*idle in transaction*) e 10 só conectadas (*idle*/*Sleep*) | Clientes com as sessões paradas e compactas, histórico crescendo |
+| `muitas-conexoes` | 60 conexões ao mesmo tempo | Pico de conexões na aba Servidor |
+
+Para validar no MySQL 8.0, use o mesmo cenário com `--engine mysql80`. Rodar `limpar` entre
+rodadas evita que um cenário misture com o anterior.
 
 ## Outras versões do banco
 

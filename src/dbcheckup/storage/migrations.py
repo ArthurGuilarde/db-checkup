@@ -93,4 +93,120 @@ MIGRATIONS: tuple[Migration, ...] = (
             "CREATE INDEX intervention_log_connection ON intervention_log (connection_id, id)",
         ),
     ),
+    Migration(
+        4,
+        "limites ajustáveis por conexão",
+        (
+            """
+            CREATE TABLE connection_limits (
+                connection_id  INTEGER NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
+                param_id       TEXT NOT NULL,
+                value          REAL NOT NULL,
+                PRIMARY KEY (connection_id, param_id)
+            )
+            """,
+        ),
+    ),
+    Migration(
+        5,
+        "leituras dos contadores de uso das tabelas e índices do MySQL",
+        (
+            """
+            CREATE TABLE usage_snapshots (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                connection_id   INTEGER NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
+                taken_on        TEXT NOT NULL,
+                server_started  INTEGER NOT NULL
+            )
+            """,
+            "CREATE INDEX usage_snapshots_connection ON usage_snapshots (connection_id, taken_on)",
+            """
+            CREATE TABLE usage_counters (
+                snapshot_id  INTEGER NOT NULL REFERENCES usage_snapshots (id) ON DELETE CASCADE,
+                kind         TEXT NOT NULL,
+                schema_name  TEXT NOT NULL,
+                table_name   TEXT NOT NULL,
+                index_name   TEXT NOT NULL,
+                value        INTEGER NOT NULL,
+                PRIMARY KEY (snapshot_id, kind, schema_name, table_name, index_name)
+            ) WITHOUT ROWID
+            """,
+        ),
+    ),
+    Migration(
+        6,
+        "histórico de ações: tipo e duração no registro",
+        (
+            "ALTER TABLE intervention_log ADD COLUMN kind TEXT NOT NULL DEFAULT 'intervention'",
+            "ALTER TABLE intervention_log ADD COLUMN duration_ms INTEGER",
+            "UPDATE intervention_log SET kind = 'finding' WHERE intervention_id LIKE 'finding:%'",
+            "UPDATE intervention_log SET kind = 'grid_edit' WHERE intervention_id = 'editor:grid'",
+            "CREATE INDEX intervention_log_kind ON intervention_log (kind, id)",
+        ),
+    ),
+    Migration(
+        7,
+        "leituras dos contadores de atividade por usuário",
+        (
+            """
+            CREATE TABLE user_snapshots (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                connection_id   INTEGER NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
+                taken_at        TEXT NOT NULL,          -- UTC, ISO 8601 com segundos
+                counted_since   INTEGER NOT NULL        -- início dos contadores (UNIX) ou 0
+            )
+            """,
+            "CREATE INDEX user_snapshots_connection ON user_snapshots (connection_id, taken_at)",
+            # só contagens por conta: nunca texto de consulta nem senha
+            """
+            CREATE TABLE user_counters (
+                snapshot_id  INTEGER NOT NULL REFERENCES user_snapshots (id) ON DELETE CASCADE,
+                user_name    TEXT NOT NULL,
+                statements   INTEGER NOT NULL,
+                connections  INTEGER NOT NULL,
+                PRIMARY KEY (snapshot_id, user_name)
+            ) WITHOUT ROWID
+            """,
+        ),
+    ),
+    Migration(
+        8,
+        "linhas e tabelas travadas por leitura no histórico de clientes",
+        (
+            # só contagens da transação aberta, nunca dados das linhas; NULL = sem transação ou
+            # o banco não informa (PostgreSQL não conta linhas)
+            "ALTER TABLE client_samples ADD COLUMN rows_modified INTEGER",
+            "ALTER TABLE client_samples ADD COLUMN rows_locked INTEGER",
+            "ALTER TABLE client_samples ADD COLUMN tables_locked INTEGER",
+        ),
+    ),
+    Migration(
+        9,
+        "snapshots do ranking de consultas pesadas",
+        (
+            """
+            CREATE TABLE query_snapshots (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                connection_id   INTEGER NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
+                taken_at        TEXT NOT NULL,          -- UTC, ISO 8601 com segundos
+                stats_since     TEXT                    -- início do acumulado no servidor
+            )
+            """,
+            "CREATE INDEX query_snapshots_connection ON query_snapshots (connection_id, taken_at)",
+            # só texto normalizado e contagens: nunca valores de parâmetros nem exemplos de consulta
+            """
+            CREATE TABLE query_snapshot_items (
+                snapshot_id  INTEGER NOT NULL REFERENCES query_snapshots (id) ON DELETE CASCADE,
+                key          TEXT NOT NULL,
+                schema       TEXT NOT NULL,
+                user_name    TEXT,
+                sql          TEXT NOT NULL,
+                calls        INTEGER NOT NULL,
+                total_ms     REAL NOT NULL,
+                rows_read    INTEGER NOT NULL,
+                PRIMARY KEY (snapshot_id, key)
+            ) WITHOUT ROWID
+            """,
+        ),
+    ),
 )

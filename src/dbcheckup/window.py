@@ -27,6 +27,28 @@ class WindowConfig:
     background_color: str = BACKGROUND_COLOR
 
 
+APP_USER_MODEL_ID = "DBCheckup.App"
+
+
+def set_taskbar_identity(platform: str | None = None, windll: Any = None) -> bool:
+    """No Windows, dá ao app a própria identidade na barra de tarefas.
+
+    Sem isso a barra agrupa a janela sob o Python e pode mostrar o ícone dele; com o identificador
+    próprio ela usa o ícone do executável. Fora do Windows não faz nada. Devolve se aplicou.
+    """
+    if (platform or sys.platform) != "win32":
+        return False
+    try:
+        if windll is None:
+            import ctypes  # noqa: PLC0415 - só existe no Windows
+
+            windll = ctypes.windll  # type: ignore[attr-defined]
+        windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except (AttributeError, OSError):
+        return False
+    return True
+
+
 class UiNotBuiltError(FileNotFoundError):
     """A interface ainda não foi compilada (falta `npm run build` em ui/)."""
 
@@ -66,6 +88,7 @@ def open_window(
     config = config or WindowConfig()
     page = index or index_file()
     wv = webview_module or _load_webview()
+    set_taskbar_identity()
     if js_api is None:
         js_api = BridgeApi()
     wv.create_window(

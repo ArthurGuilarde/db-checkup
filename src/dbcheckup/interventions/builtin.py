@@ -222,6 +222,72 @@ PG_VACUUM = register(
     )
 )
 
+MYSQL_ANALYZE = register(
+    Intervention(
+        id="mysql.tables.analyze",
+        engine="mysql",
+        title={"pt": "Atualizar as estatísticas (ANALYZE)", "en": "Update statistics (ANALYZE)"},
+        description={
+            "pt": "Roda ANALYZE TABLE: o InnoDB relê uma amostra da tabela e atualiza as "
+            "estatísticas que o otimizador usa para escolher os planos. Devolve o resultado "
+            "(Table, Op, Msg_type, Msg_text).",
+            "en": "Runs ANALYZE TABLE: InnoDB re-reads a sample of the table and updates the "
+            "statistics the optimizer uses to choose plans. It returns the result "
+            "(Table, Op, Msg_type, Msg_text).",
+        },
+        effect={
+            "pt": "As consultas na tabela passam a usar estatísticas novas. É leve perto do "
+            "OPTIMIZE: lê uma amostra, e a tabela continua aceitando leituras e escritas. Em "
+            "tabela muito grande ainda pode demorar um pouco.",
+            "en": "Queries on the table start using fresh statistics. It is light compared to "
+            "OPTIMIZE: it reads a sample, and the table keeps accepting reads and writes. On a "
+            "very large table it can still take a little while.",
+        },
+        sql="ANALYZE TABLE {schema:ident}.{table:ident}",
+        params=(Param("schema", "ident"), Param("table", "ident")),
+        docs=(
+            (
+                "https://dev.mysql.com/doc/refman/8.4/en/analyze-table.html",
+                "MySQL 8.4: ANALYZE TABLE",
+            ),
+        ),
+        timeout_ms=MAINTENANCE_TIMEOUT_MS,
+    )
+)
+
+MYSQL_OPTIMIZE = register(
+    Intervention(
+        id="mysql.tables.optimize",
+        engine="mysql",
+        title={"pt": "Desfragmentar a tabela (OPTIMIZE)", "en": "Defragment the table (OPTIMIZE)"},
+        description={
+            "pt": "Roda OPTIMIZE TABLE: no InnoDB a tabela é recriada (ALTER TABLE ... FORCE) e "
+            "analisada, devolvendo ao disco o espaço livre preso nela.",
+            "en": "Runs OPTIMIZE TABLE: on InnoDB the table is rebuilt (ALTER TABLE ... FORCE) and "
+            "analyzed, giving the free space stuck in it back to the disk.",
+        },
+        effect={
+            "pt": "ATENÇÃO: o InnoDB recria a tabela inteira numa cópia. Isso pode demorar muito e "
+            "pesar no disco e no servidor em tabelas grandes, precisa de espaço livre em disco "
+            "para a cópia e bloqueia escritas por um instante no começo e no fim. Rode numa janela "
+            "de manutenção.",
+            "en": "WARNING: InnoDB rebuilds the whole table into a copy. This can take very long "
+            "and load the disk and the server on large tables, needs free disk space for the copy "
+            "and blocks writes for a moment at the start and at the end. Run it in a maintenance "
+            "window.",
+        },
+        sql="OPTIMIZE TABLE {schema:ident}.{table:ident}",
+        params=(Param("schema", "ident"), Param("table", "ident")),
+        docs=(
+            (
+                "https://dev.mysql.com/doc/refman/8.4/en/optimize-table.html",
+                "MySQL 8.4: OPTIMIZE TABLE",
+            ),
+        ),
+        timeout_ms=MAINTENANCE_TIMEOUT_MS,
+    )
+)
+
 # --- Log de acesso -------------------------------------------------------------------
 
 ENABLE_LOG_TITLE = {"pt": "Ligar o log de acesso", "en": "Turn on the access log"}
@@ -302,6 +368,130 @@ MYSQL_ENABLE_LOG = register(
             "en": "It applies right away, without a restart. SET GLOBAL does not survive a "
             "restart: after restarting MySQL, the general log is off again. Requires the "
             "SYSTEM_VARIABLES_ADMIN (or SUPER) privilege.",
+        },
+    )
+)
+
+
+MYSQL_ENABLE_HISTORY_LONG = register(
+    Intervention(
+        id="mysql.perf.enable_history_long",
+        engine="mysql",
+        title={
+            "pt": "Ligar o histórico longo de consultas (performance_schema)",
+            "en": "Turn on the long statement history (performance_schema)",
+        },
+        description={
+            "pt": "Liga o consumidor events_statements_history_long, que guarda as últimas "
+            "consultas com usuário, schema e texto. É daí que o DB-Checkup tira os schemas e "
+            "tabelas por usuário.",
+            "en": "Turns on the events_statements_history_long consumer, which keeps the latest "
+            "statements with user, schema and text. This is where DB-Checkup gets the schemas "
+            "and tables per user.",
+        },
+        effect={
+            "pt": "O servidor passa a guardar em memória as últimas consultas de todas as "
+            "sessões (por padrão 10 mil). O custo é pequeno, mas o texto das consultas fica "
+            "legível por quem lê o performance_schema.",
+            "en": "The server starts keeping the latest statements of every session in memory "
+            "(10 thousand by default). The cost is small, but the query text becomes readable "
+            "by anyone who reads performance_schema.",
+        },
+        sql="UPDATE performance_schema.setup_consumers SET ENABLED = 'YES' "
+        "WHERE NAME = 'events_statements_history_long'",
+        docs=(
+            (
+                "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-statement-tables.html",
+                "MySQL 8.4: Performance Schema Statement Event Tables",
+            ),
+        ),
+        applies={
+            "pt": "Vale na hora e só até o servidor reiniciar. Para valer sempre, ponha "
+            "performance_schema_consumer_events_statements_history_long = ON no my.cnf.",
+            "en": "It applies right away and only until the server restarts. To keep it, set "
+            "performance_schema_consumer_events_statements_history_long = ON in my.cnf.",
+        },
+    )
+)
+
+
+MYSQL_ENABLE_STATEMENTS_DIGEST = register(
+    Intervention(
+        id="mysql.perf.enable_statements_digest",
+        engine="mysql",
+        title={
+            "pt": "Ligar o resumo de consultas por digest (performance_schema)",
+            "en": "Turn on the per-digest statement summary (performance_schema)",
+        },
+        description={
+            "pt": "Liga o consumidor statements_digest, que soma execuções, tempo e linhas de "
+            "cada consulta normalizada. É daí que o DB-Checkup tira o ranking das consultas "
+            "mais pesadas.",
+            "en": "Turns on the statements_digest consumer, which sums executions, time and rows "
+            "of each normalized statement. This is where DB-Checkup gets the heaviest-queries "
+            "ranking.",
+        },
+        effect={
+            "pt": "O servidor passa a acumular, em memória, um resumo por consulta normalizada. "
+            "O custo é pequeno e o texto guardado não tem os valores das consultas. Os números "
+            "começam do zero a partir de agora.",
+            "en": "The server starts accumulating, in memory, one summary per normalized "
+            "statement. The cost is small and the stored text has no query values. The numbers "
+            "start from zero now.",
+        },
+        sql="UPDATE performance_schema.setup_consumers SET ENABLED = 'YES' "
+        "WHERE NAME = 'statements_digest'",
+        docs=(
+            (
+                "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-statement-summary-tables.html",
+                "MySQL 8.4: Statement Summary Tables",
+            ),
+        ),
+        applies={
+            "pt": "Vale na hora e só até o servidor reiniciar. Para valer sempre, ponha "
+            "performance_schema_consumer_statements_digest = ON no my.cnf.",
+            "en": "It applies right away and only until the server restarts. To keep it, set "
+            "performance_schema_consumer_statements_digest = ON in my.cnf.",
+        },
+    )
+)
+
+POSTGRES_CREATE_PGSS = register(
+    Intervention(
+        id="postgresql.pgss.create_extension",
+        engine="postgresql",
+        title={
+            "pt": "Criar a extensão pg_stat_statements neste banco",
+            "en": "Create the pg_stat_statements extension in this database",
+        },
+        description={
+            "pt": "Cria a extensão pg_stat_statements, que soma execuções, tempo e linhas de cada "
+            "consulta. É daí que o DB-Checkup tira o ranking das consultas mais pesadas. A "
+            "biblioteca já está carregada no servidor; falta criar a extensão.",
+            "en": "Creates the pg_stat_statements extension, which sums executions, time and rows "
+            "of each query. This is where DB-Checkup gets the heaviest-queries ranking. The "
+            "library is already loaded on the server; the extension is what is missing.",
+        },
+        effect={
+            "pt": "Cria views e funções no schema do banco atual e passa a acumular as consultas "
+            "de todos os bancos. O custo é pequeno. Pede o privilégio de criar extensões "
+            "(superusuário ou extensão confiável).",
+            "en": "Creates views and functions in the current database's schema and starts "
+            "accumulating the queries of all databases. The cost is small. Requires the "
+            "privilege to create extensions (superuser or trusted extension).",
+        },
+        sql="CREATE EXTENSION IF NOT EXISTS pg_stat_statements",
+        docs=(
+            (
+                "https://www.postgresql.org/docs/17/pgstatstatements.html",
+                "PostgreSQL 17: pg_stat_statements",
+            ),
+        ),
+        applies={
+            "pt": "Vale na hora, só neste banco. Se shared_preload_libraries não incluir "
+            "pg_stat_statements, é preciso editar o postgresql.conf e reiniciar o servidor.",
+            "en": "It applies right away, in this database only. If shared_preload_libraries does "
+            "not include pg_stat_statements, edit postgresql.conf and restart the server.",
         },
     )
 )

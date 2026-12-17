@@ -159,6 +159,36 @@ function button(label: MessageKey, className: string, iconNode?: Parameters<type
 }
 
 /** Tela de conexões: lista na barra lateral, formulário e detalhes na área central. */
+/**
+ * Selo curto de cada conexão no menu recolhido: iniciais das palavras do nome e, se duas
+ * conexões ficarem com o mesmo selo, mais letras e por fim um número, para nunca ficarem iguais.
+ */
+export function shortLabels(items: { id: number; name: string }[]): Map<number, string> {
+  const words = (name: string): string[] => name.trim().split(/[\s_\-./]+/).filter(Boolean);
+  const candidates = (name: string): string[] => {
+    const parts = words(name);
+    const letters = name.replace(/[^\p{L}\p{N}]/gu, "");
+    const out = [
+      parts.length > 1 ? parts.map((w) => w[0] ?? "").join("").slice(0, 2) : letters.slice(0, 2),
+      letters.slice(0, 2),
+      parts.map((w) => w[0] ?? "").join("").slice(0, 3),
+      letters.slice(0, 3),
+      letters.slice(0, 4),
+    ];
+    return out.map((c) => c.toUpperCase()).filter((c) => c.length > 0);
+  };
+  const taken = new Set<string>();
+  const result = new Map<number, string>();
+  for (const item of items) {
+    const options = candidates(item.name);
+    let label = options.find((c) => !taken.has(c)) ?? options[0] ?? "?";
+    for (let n = 2; taken.has(label); n += 1) label = `${(options[0] ?? "?").slice(0, 1)}${n}`;
+    taken.add(label);
+    result.set(item.id, label);
+  }
+  return result;
+}
+
 export function createConnectionsScreen(
   layout: Layout,
   client: BridgeClient,
@@ -173,18 +203,17 @@ export function createConnectionsScreen(
 
   const items = el("ul", "conn-list");
   const emptyHint = bindText(el("p", "conn-empty"), "connections.empty");
-  const newButton = button("connections.new", "btn btn-ghost conn-new", Plus);
-  newButton.dataset.action = "new-connection";
-  newButton.addEventListener("click", () => screen.showForm());
   const list = el(
     "section",
     "sidebar-section conn-section",
     bindText(el("h2", "sidebar-title"), "connections.title"),
+    layout.connectionsNav,
     items,
     emptyHint,
-    newButton,
   );
-  layout.sidebar.append(list);
+  layout.sidebar.prepend(list);
+  // a conexão ativa mudou (aqui ou numa lista de uma tela): o destaque acompanha
+  layout.active.subscribe(() => paintList());
   // qualquer aba que receba connection_lost desliga a conexão aqui
   onConnectionLost((id) => screen.markLost(id));
 
@@ -195,14 +224,22 @@ export function createConnectionsScreen(
     return span;
   }
 
+  /** Atualiza o que a conexão ativa sabe das salvas; o desenho da lista vem do aviso dela. */
   function renderList(): void {
+    layout.active.describe(records);
+  }
+
+  function paintList(): void {
     emptyHint.hidden = records.length > 0;
+    const shorts = shortLabels(records.map((r) => ({ id: r.id, name: r.name })));
     items.replaceChildren(
       ...records.map((record) => {
+        const engineBadge = el("span", `engine-badge engine-${record.engine}`, ENGINE_LABELS[record.engine]);
+        engineBadge.dataset.short = shorts.get(record.id) ?? record.name.slice(0, 2).toUpperCase();
         const item = el(
           "button",
           "conn-item",
-          el("span", `engine-badge engine-${record.engine}`, ENGINE_LABELS[record.engine]),
+          engineBadge,
           el("span", "conn-name", record.name),
           versionLabel(record),
         );
@@ -220,9 +257,20 @@ export function createConnectionsScreen(
           item.append(badge);
         }
         item.type = "button";
+        // menu recolhido: só o selo do banco fica; o nome vem da dica e do nome acessível
+        item.title = record.name;
+        item.setAttribute("aria-label", record.name);
         item.dataset.id = String(record.id);
-        if (record.id === selected) item.setAttribute("aria-current", "true");
-        item.addEventListener("click", () => screen.showDetail(record.id));
+        // o destaque é da conexão ativa global (a que todas as telas usam)
+        if (record.id === layout.active.id()) {
+          item.setAttribute("aria-current", "true");
+          item.dataset.active = "true";
+        }
+        item.addEventListener("click", () => {
+          // clicar troca o banco de todas as telas; na tela Conexões também abre os detalhes
+          layout.active.set(record.id);
+          if (layout.getActiveNav() === "connections") screen.showDetail(record.id);
+        });
         return el("li", undefined, item);
       }),
     );
