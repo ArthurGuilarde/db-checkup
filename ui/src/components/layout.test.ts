@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createLayout } from "./layout";
+import { inspectInLayout } from "./inspection";
+import { clampPanelWidth, createLayout, PANEL_MAX_PX, PANEL_MIN_PX } from "./layout";
 
 function click(root: HTMLElement, selector: string): void {
   const target = root.querySelector<HTMLElement>(selector);
@@ -29,18 +30,27 @@ function stubNarrow(narrow: boolean): { fire(narrow: boolean): void } {
 }
 
 describe("createLayout", () => {
-  it("começa com o painel aberto e recolhe pelo botão da barra superior", () => {
+  it("Começa com o painel fechado e abre e fecha pelo botão da barra superior", () => {
     const layout = createLayout();
-    expect(layout.isPanelOpen()).toBe(true);
-    click(layout.root, '[data-action="toggle-panel"]');
     expect(layout.isPanelOpen()).toBe(false);
     expect(layout.panel.hidden).toBe(true);
     click(layout.root, '[data-action="toggle-panel"]');
     expect(layout.isPanelOpen()).toBe(true);
+    click(layout.root, '[data-action="toggle-panel"]');
+    expect(layout.isPanelOpen()).toBe(false);
+  });
+
+  it("Abre sozinho quando um item é selecionado", () => {
+    const layout = createLayout();
+    expect(layout.isPanelOpen()).toBe(false);
+    inspectInLayout(layout, () => ({ kind: "table", title: "orders", fields: [], findings: [] }));
+    expect(layout.isPanelOpen()).toBe(true);
+    expect(layout.panel.textContent).toContain("orders");
   });
 
   it("fecha o painel pelo botão do próprio painel", () => {
     const layout = createLayout();
+    layout.setPanelOpen(true);
     click(layout.root, '[data-action="close-panel"]');
     expect(layout.isPanelOpen()).toBe(false);
     const toggle = layout.root.querySelector('[data-action="toggle-panel"]');
@@ -162,5 +172,44 @@ describe("createLayout", () => {
     click(layout.root, '[data-action="open-connections"]');
     expect(clicked).toBe(true);
     expect(layout.getActiveNav()).toBe("connections");
+  });
+});
+
+describe("Largura da Inspeção", () => {
+  const drag = (layout: ReturnType<typeof createLayout>, dx: number): void => {
+    const bar = layout.root.querySelector<HTMLElement>('[data-action="resize-panel"]');
+    if (!bar) throw new Error("sem alça");
+    bar.dispatchEvent(new MouseEvent("mousedown", { clientX: 500, bubbles: true }));
+    document.dispatchEvent(new MouseEvent("mousemove", { clientX: 500 + dx }));
+    document.dispatchEvent(new MouseEvent("mouseup"));
+  };
+
+  it("clampPanelWidth respeita mínimo, máximo e a grade", () => {
+    expect(clampPanelWidth(100, 1600)).toBe(PANEL_MIN_PX);
+    expect(clampPanelWidth(5000, 1600)).toBe(PANEL_MAX_PX);
+    expect(clampPanelWidth(700, 900)).toBe(420);
+    expect(clampPanelWidth(10, 100)).toBe(PANEL_MIN_PX);
+  });
+
+  it("arrastar a borda muda a largura e ela fica lembrada", () => {
+    vi.stubGlobal("innerWidth", 1600);
+    const layout = createLayout();
+    document.body.append(layout.root);
+    drag(layout, -100); // para a esquerda alarga
+    const width = layout.panel.style.getPropertyValue("--panel-width");
+    expect(width).toBe("484px"); // jsdom mede 0: parte do padrão de 384 px
+    expect(window.localStorage.getItem("dbcheckup.ui.panel-width")).toBe("484");
+    const again = createLayout();
+    expect(again.panel.style.getPropertyValue("--panel-width")).toBe("484px");
+    layout.root.remove();
+  });
+
+  it("duplo clique na borda volta ao padrão", () => {
+    vi.stubGlobal("innerWidth", 1600);
+    const layout = createLayout();
+    drag(layout, -50);
+    layout.root.querySelector<HTMLElement>('[data-action="resize-panel"]')?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(layout.panel.style.getPropertyValue("--panel-width")).toBe("");
+    expect(createLayout().panel.style.getPropertyValue("--panel-width")).toBe("");
   });
 });

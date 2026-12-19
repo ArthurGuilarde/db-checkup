@@ -13,7 +13,7 @@ from dbcheckup.report.builder import (
     build_report,
     report_filename,
 )
-from dbcheckup.report.files import Chooser, save_report
+from dbcheckup.report.files import Chooser, save_report, save_report_bytes
 
 __all__ = [
     "TABS",
@@ -23,4 +23,5 @@ __all__ = [
     "build_report",
     "report_filename",
     "save_report",
+    "save_report_bytes",
 ]

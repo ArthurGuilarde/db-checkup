@@ -32,6 +32,16 @@ ROW_OVERHEAD_BYTES = 80
 MAX_QUERY_CHARS = 500
 # a linha do tempo junta as amostras em no máximo tantos pontos
 MAX_BUCKETS = 240
+#: Tamanhos de ponto que dá para ler ("cada ponto resume 15 min"), em segundos.
+BUCKET_STEPS = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200)
+
+
+def bucket_size(span_seconds: int) -> int:
+    """Menor tamanho redondo de ponto que mantém o período em até MAX_BUCKETS pontos."""
+    need = max(1, -(-span_seconds // MAX_BUCKETS))
+    return next((step for step in BUCKET_STEPS if step >= need), need)
+
+
 MAX_HISTORY_ROWS = 50_000
 
 # do pior para o menos grave: uma sessão desfazendo uma transação vem antes de todas
@@ -46,11 +56,38 @@ STATE_ORDER = ("rolling_back", "idle_in_transaction", "active", "other", "idle")
 
 
 class ClientKey(NamedTuple):
-    """Quem é "um cliente" no histórico: usuário + programa + origem (sem porta)."""
+    """Quem é "um cliente" no histórico: usuário + programa + origem (sem porta).
+
+    `application` e `host` em None valem "qualquer um": o histórico do usuário inteiro.
+    """
+
+    user: str
+    application: str | None
+    host: str | None
+
+
+def _key_filter(key: ClientKey) -> tuple[str, list[object]]:
+    """Condição SQL e argumentos de um cliente; programa e origem em None não filtram."""
+    sql = "user_name = ?"
+    args: list[object] = [key.user]
+    if key.application is not None:
+        sql += " AND application = ?"
+        args.append(key.application)
+    if key.host is not None:
+        sql += " AND client_host = ?"
+        args.append(key.host)
+    return sql, args
+
+
+class SeenClient(TypedDict):
+    """Cliente que aparece no histórico gravado: abre o histórico sem sessão viva."""
 
     user: str
     application: str
-    host: str
+    client_host: str
+    first_seen: str
+    last_seen: str
+    samples: int
 
 
 class SamplingSettings(TypedDict):
@@ -133,8 +170,8 @@ class SessionSample(TypedDict):
 class ClientHistory(TypedDict):
     connection_id: int
     user: str
-    application: str
-    client_host: str
+    application: str | None
+    client_host: str | None
     since: str
     until: str
     bucket_seconds: int
@@ -244,16 +281,13 @@ class _Bucket:
         seconds, xact, query = row["seconds"], row["xact_seconds"], row["query"]
         rank = STATE_ORDER.index(state)
         held = int(seconds) if seconds is not None else 0
+        # Estado, comando e durações do ponto vêm de UMA sessão: a do pior estado
+        # (empate: a que está há mais tempo nele); `worst_pid` diz qual
         if rank < self.worst_rank or (rank == self.worst_rank and held > self.worst_seconds):
             self.worst_rank, self.worst_seconds, self.worst_pid = rank, held, int(row["pid"])
-        if seconds is not None and (self.max_seconds is None or seconds > self.max_seconds):
-            self.max_seconds = int(seconds)
-            if query:
-                self.query, self.query_pid, self.query_state = query, int(row["pid"]), state
-        elif not self.query and query:
-            self.query, self.query_pid, self.query_state = query, int(row["pid"]), state
-        if xact is not None and (self.max_xact is None or xact > self.max_xact):
-            self.max_xact = int(xact)
+            self.max_seconds = None if seconds is None else int(seconds)
+            self.max_xact = None if xact is None else int(xact)
+            self.query, self.query_pid, self.query_state = query or "", int(row["pid"]), state
 
     def _add_locks(self, row: sqlite3.Row) -> None:
         modified, locked, tables = row["rows_modified"], row["rows_locked"], row["tables_locked"]
@@ -469,6 +503,31 @@ class SampleStore:
         )
         return {r["user_name"]: (_parse(r["first"]), _parse(r["last"])) for r in rows}
 
+    def clients_seen(self, connection_id: int) -> list[SeenClient]:
+        """Clientes gravados no histórico da conexão, do visto há menos tempo ao mais antigo.
+
+        vale para quem não tem sessão aberta agora; o histórico guarda só o que o app leu
+        enquanto estava ligado, até a retenção.
+        """
+        rows = self.db.query(
+            "SELECT user_name, application, client_host, min(sampled_at) AS first, "
+            "max(sampled_at) AS last, count(*) AS n FROM client_samples "
+            "WHERE connection_id = ? AND user_name <> '' "
+            "GROUP BY user_name, application, client_host ORDER BY last DESC, user_name",
+            (connection_id,),
+        )
+        return [
+            {
+                "user": r["user_name"],
+                "application": r["application"] or "",
+                "client_host": r["client_host"] or "",
+                "first_seen": r["first"],
+                "last_seen": r["last"],
+                "samples": int(r["n"]),
+            }
+            for r in rows
+        ]
+
     def peak_sessions(self, connection_id: int) -> tuple[int, str, str] | None:
         """Maior número de sessões vistas numa amostra: (pico, quando, início do histórico).
 
@@ -505,25 +564,17 @@ class SampleStore:
         until: dt.datetime,
     ) -> ClientHistory:
         """Linha do tempo de um cliente (usuário + programa + origem) entre `since` e `until`."""
+        where, key_args = _key_filter(key)
         rows = self.db.query(
             "SELECT sampled_at, pid, state, seconds, xact_seconds, query, rows_modified, "
-            "rows_locked, tables_locked FROM client_samples "
-            "WHERE connection_id = ? AND user_name = ? AND application = ? AND client_host = ? "
+            f"rows_locked, tables_locked FROM client_samples WHERE connection_id = ? AND {where} "
             "AND sampled_at >= ? AND sampled_at <= ? ORDER BY sampled_at, pid LIMIT ?",
-            (
-                connection_id,
-                key.user,
-                key.application,
-                key.host,
-                _iso(since),
-                _iso(until),
-                MAX_HISTORY_ROWS + 1,
-            ),
+            (connection_id, *key_args, _iso(since), _iso(until), MAX_HISTORY_ROWS + 1),
         )
         truncated = len(rows) > MAX_HISTORY_ROWS
         rows = rows[:MAX_HISTORY_ROWS]
         span = max(1, int((until - since).total_seconds()))
-        bucket_seconds = max(1, -(-span // MAX_BUCKETS))
+        bucket_seconds = bucket_size(span)
         rollbacks = _rollback_durations(rows)
         buckets: dict[int, _Bucket] = {}
         for n, row in enumerate(rows):
@@ -562,20 +613,13 @@ class SampleStore:
         `pid` filtra uma sessão; `since` e `until` limitam o intervalo (por exemplo, um ponto da
         linha do tempo agrupada). Devolve as linhas e se passou do limite de linhas.
         """
+        where, key_args = _key_filter(key)
         sql = (
             "SELECT sampled_at, pid, state, seconds, xact_seconds, query, rows_modified, "
-            "rows_locked, tables_locked FROM client_samples "
-            "WHERE connection_id = ? AND user_name = ? AND application = ? AND client_host = ? "
+            f"rows_locked, tables_locked FROM client_samples WHERE connection_id = ? AND {where} "
             "AND sampled_at >= ? AND sampled_at <= ?"
         )
-        args: list[object] = [
-            connection_id,
-            key.user,
-            key.application,
-            key.host,
-            _iso(since),
-            _iso(until),
-        ]
+        args: list[object] = [connection_id, *key_args, _iso(since), _iso(until)]
         if pid is not None:
             sql += " AND pid = ?"
             args.append(pid)

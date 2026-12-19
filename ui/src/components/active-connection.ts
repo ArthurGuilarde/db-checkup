@@ -8,6 +8,8 @@ export interface ActiveInfo {
   engine: Engine;
   version: string | null;
   safeMode: boolean;
+  /** Ligada nesta sessão do app. */
+  connected: boolean;
 }
 
 /**
@@ -24,6 +26,9 @@ export interface ActiveConnection {
   describe(records: ConnectionRecord[]): void;
   /** Garante uma conexão ativa que exista entre `ids`: mantém a atual ou usa a primeira. */
   resolve(ids: number[]): number | null;
+  /** Diz quais conexões estão ligadas; quem chama avisa depois (describe/set), este não avisa. */
+  setConnected(ids: number[]): void;
+  isConnected(): boolean;
   subscribe(listener: (id: number | null, info: ActiveInfo | null) => void): () => void;
 }
 
@@ -33,12 +38,13 @@ export function createActiveConnection(): ActiveConnection {
   let current: number | null = null;
   let records: ConnectionRecord[] = [];
   let restored = false;
+  let connectedIds = new Set<number>();
   const listeners = new Set<(id: number | null, info: ActiveInfo | null) => void>();
 
   const info = (): ActiveInfo | null => {
     const record = records.find((r) => r.id === current);
     return record
-      ? { id: record.id, name: record.name, engine: record.engine, version: record.server_version, safeMode: record.safe_mode }
+      ? { id: record.id, name: record.name, engine: record.engine, version: record.server_version, safeMode: record.safe_mode, connected: connectedIds.has(record.id) }
       : null;
   };
   const notify = (): void => {
@@ -67,6 +73,10 @@ export function createActiveConnection(): ActiveConnection {
       if (current !== null && !records.some((r) => r.id === current)) current = null;
       notify();
     },
+    setConnected(ids) {
+      connectedIds = new Set(ids);
+    },
+    isConnected: () => current !== null && connectedIds.has(current),
     resolve(ids) {
       if (current !== null && ids.includes(current)) return current;
       const first = ids[0] ?? null;

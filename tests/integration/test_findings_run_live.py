@@ -10,7 +10,7 @@ from dbcheckup.bridge.api import BridgeApi
 from dbcheckup.dbaccess import ConnectionParams, Session, open_session
 from testenv.settings import SampleDatabase
 
-TEST_INDEX = "idx_test_f045_dup"
+TEST_INDEX = "idx_test_findings_dup"
 
 
 def _admin(db: SampleDatabase) -> Session:
@@ -163,7 +163,7 @@ def test_database_refusal_comes_back_as_a_result(any_db: SampleDatabase) -> None
     try:
         res = api.call(
             "findings.run",
-            {"id": cid, "statements": ["DROP TABLE nao_existe_f045"], "confirmed": True},
+            {"id": cid, "statements": ["DROP TABLE nao_existe_findings"], "confirmed": True},
         )
         assert res["ok"] is True, res
         assert res["result"]["results"][0]["error"] is not None

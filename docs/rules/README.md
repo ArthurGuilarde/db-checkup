@@ -48,7 +48,8 @@ A pasta existe só para facilitar escrever e revisar uma regra por vez.
 | `id` | sim | `banco.área.nome`, único no pacote (ex.: `postgresql.tables.no_primary_key`). No pacote embutido, é também o nome do arquivo. |
 | `engine` | sim | `postgresql` ou `mysql`. |
 | `versions` | sim | Faixa em que a regra vale, inclusive: `{"min": "8.0", "max": "8.4"}`. Sem `max`, vale da `min` em diante. Precisa cobrir pelo menos uma versão de `targets`. |
-| `area` | sim | `indexes`, `tables`, `locks`, `clients`, `logs`, `queries`, `config`, `replication` ou `disk`: a tela onde o achado aparece. |
+| `area` | sim | `indexes`, `tables`, `locks`, `clients`, `logs`, `queries`, `config`, `replication`, `disk` ou `audit`: a tela onde o achado aparece. |
+| `audit_questions` | não | Só em regras da área `audit`: a que perguntas de auditoria o achado responde, entre `who` (quem), `when` (quando), `where` (de onde), `what` (o quê) e `result` (resultado). |
 | `title` | sim | Título curto, `{"pt", "en"}`. |
 | `technical_term` | sim | Nome técnico do banco (visão, variável, conceito). **Nunca é traduzido**. |
 | `query.sql` | sim | Consulta **só de leitura**: começa com `SELECT`, `WITH` ou `SHOW`. Roda em sessão somente leitura e com tempo limite. |
@@ -98,6 +99,23 @@ em `params` e a condição aponta para ele com `param` no lugar de `value`.
   `suggestion`, `finding.object` e `suggested_sql`. A interface mostra o valor como nome técnico.
 - `{coluna:ident}` só vale em `suggested_sql`: entra como identificador entre as aspas do banco
   (`"x"` no PostgreSQL, `` `x` `` no MySQL), para o comando copiado funcionar com qualquer nome.
+
+## Dicas da aba Consultas (`query_hints`)
+
+Campo opcional na raiz do pacote. Cada dica diz o que quer dizer um tipo conhecido de consulta
+(COMMIT, ROLLBACK, SET, SELECT de verificação) para quem vê uma delas no topo do ranking e acha que é um
+SQL lento. A pasta embutida guarda a lista em `query_hints.json`.
+
+| Campo | O que é |
+| --- | --- |
+| `id` | Identificador estável (`commit`, `set`). Único no pacote. |
+| `engines` | Opcional: `postgresql`, `mysql` ou os dois. Sem ele vale nos dois. |
+| `match` | Expressão regular, sem diferenciar maiúsculas, aplicada ao texto normalizado da consulta (sem comentários no começo). A primeira dica que casa vale. |
+| `title` | Etiqueta curta em `pt` e `en`. |
+| `meaning` | Explicação em `pt` e `en`: o que a consulta quer dizer e o que olhar. |
+
+`match` precisa compilar e os ids não se repetem; o resto segue o schema. Um pacote sem `query_hints`
+continua válido e a aba só não mostra dicas.
 
 ## Conferências além do schema
 

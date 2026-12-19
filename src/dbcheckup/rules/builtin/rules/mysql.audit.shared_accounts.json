@@ -1,0 +1,47 @@
+{
+  "id": "mysql.audit.shared_accounts",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "26.10"
+  },
+  "area": "audit",
+  "audit_questions": [
+    "who"
+  ],
+  "title": {
+    "pt": "Conta genérica ou compartilhada em uso",
+    "en": "Generic or shared account in use"
+  },
+  "technical_term": "performance_schema.threads",
+  "query": {
+    "sql": "SELECT CONVERT(t.processlist_user USING utf8mb4) AS account_name, COUNT(*) AS sessions, COUNT(DISTINCT SUBSTRING_INDEX(t.processlist_host, ':', 1)) AS client_addresses FROM performance_schema.threads t WHERE t.type = 'FOREGROUND' AND t.processlist_user IS NOT NULL AND t.processlist_user <> 'event_scheduler' AND t.processlist_id <> CONNECTION_ID() GROUP BY t.processlist_user HAVING CONVERT(t.processlist_user USING utf8mb4) REGEXP '^(root|admin|administrator|sa|user|usuario|test|teste|app|dba|dev|guest|default|system)$' OR COUNT(DISTINCT SUBSTRING_INDEX(t.processlist_host, ':', 1)) >= 3 ORDER BY sessions DESC, account_name",
+    "columns": [
+      "account_name",
+      "sessions",
+      "client_addresses"
+    ]
+  },
+  "finding": {
+    "object": "{account_name}"
+  },
+  "severity": "warning",
+  "explanation": {
+    "pt": "A conta {account_name} tem {sessions} sessão(ões) aberta(s), vindas de {client_addresses} endereço(s). Nome genérico (como root ou admin) ou uso por vários endereços indica uma conta compartilhada: na auditoria, a pergunta \"quem\" fica sem resposta, porque o log mostra a conta, não a pessoa.",
+    "en": "Account {account_name} has {sessions} open session(s), from {client_addresses} address(es). A generic name (such as root or admin) or use from several addresses points to a shared account: for auditing, the question \"who\" goes unanswered, because the log shows the account, not the person."
+  },
+  "suggestion": {
+    "pt": "Crie uma conta nominal para cada pessoa e para cada aplicação (com o mínimo de privilégios) e deixe a conta genérica só para emergências. Depois, retire o acesso da conta genérica de quem não precisa dela.",
+    "en": "Create a named account for each person and each application (with minimum privileges) and keep the generic account for emergencies only. Then remove access to the generic account from those who do not need it."
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-threads-table.html",
+      "title": "MySQL 8.4: The threads Table"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/account-names.html",
+      "title": "MySQL 8.4: Specifying Account Names"
+    }
+  ]
+}

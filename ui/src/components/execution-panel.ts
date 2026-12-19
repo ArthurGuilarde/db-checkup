@@ -2,8 +2,9 @@ import type { BridgeClient } from "../bridge/client";
 import type { ProgressInfo } from "../bridge/commands";
 import { bind, getLanguage, t } from "../i18n";
 import { el } from "./dom";
+import { openModal } from "./modal";
+import { createSqlBlock } from "./sql-block";
 import { newRunId, PROGRESS_POLL_MS } from "./progress";
-import { techName } from "./tech";
 
 export interface ExecutionHandle {
   /** Fecha a janela e para de consultar o andamento. */
@@ -25,7 +26,8 @@ export function showExecution(client: BridgeClient, title: string, runId: string
   spinner.setAttribute("aria-hidden", "true");
   const elapsed = el("p", "execution-elapsed");
   const commandLabel = el("p", "field-label execution-command-label");
-  const command = el("pre", "intervention-sql execution-command");
+  const commandBlock = createSqlBlock({ sql: "", className: "intervention-sql execution-command" });
+  const command = commandBlock.root;
   const dbLine = el("p", "execution-db muted");
   const fill = el("div", "progress-fill");
   const bar = el("div", "progress-bar", fill);
@@ -43,7 +45,7 @@ export function showExecution(client: BridgeClient, title: string, runId: string
     const total = last?.command_total ?? 0;
     commandLabel.textContent = last?.command && total > 1 ? t("execution.command", { index: String(last.command_index), total: String(total) }) : "";
     commandLabel.hidden = commandLabel.textContent === "";
-    command.replaceChildren(last?.command ? techName(last.command) : "");
+    commandBlock.setSql(last?.command ?? "");
     command.hidden = !last?.command;
     const db = last?.db ?? null;
     const known = db !== null && db.percent !== null && db.percent !== undefined;
@@ -68,10 +70,11 @@ export function showExecution(client: BridgeClient, title: string, runId: string
     hide.textContent = t("execution.hide");
   }
 
+  const heading = el("h2", undefined, title);
   const form = el(
     "div",
     "dialog execution-panel",
-    el("h2", undefined, title),
+    heading,
     el("div", "progress-head", spinner, elapsed),
     commandLabel,
     command,
@@ -80,16 +83,16 @@ export function showExecution(client: BridgeClient, title: string, runId: string
     el("p", "muted execution-note", t("execution.closeNote")),
     el("div", "dialog-actions", hide),
   );
-  form.setAttribute("role", "dialog");
-  form.setAttribute("aria-modal", "true");
-  const overlay = el("div", "overlay", form);
-  bind(overlay, () => {
+  bind(form, () => {
     paint();
     const note = form.querySelector(".execution-note");
     if (note) note.textContent = t("execution.closeNote");
   });
-  hide.addEventListener("click", () => overlay.remove());
-  host.append(overlay);
+  // Esc esconde como o botão: o comando continua rodando. Clique fora não esconde.
+  const modal = openModal(form, { closedBy: "closerequest", title: heading, host });
+  hide.addEventListener("click", () => modal.close());
+  hide.autofocus = true;
+  hide.focus();
 
   let stopped = false;
   let busy = false;
@@ -108,7 +111,7 @@ export function showExecution(client: BridgeClient, title: string, runId: string
     stop() {
       stopped = true;
       clearInterval(timer);
-      overlay.remove();
+      modal.close();
     },
   };
 }

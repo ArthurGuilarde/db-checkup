@@ -49,10 +49,12 @@ def no_sampling_threads(
 @pytest.fixture(autouse=True)
 def no_live_connections() -> Iterator[None]:
     """Conexões ligadas vivem no processo: cada teste começa e termina sem nenhuma."""
+    from dbcheckup.listen import listener_manager  # noqa: PLC0415
     from dbcheckup.live import live_connections  # noqa: PLC0415
 
     live_connections().close_all()
     yield
+    listener_manager().stop_all()
     live_connections().close_all()
 
 

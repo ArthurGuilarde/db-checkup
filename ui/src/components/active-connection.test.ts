@@ -22,7 +22,7 @@ describe("conexão ativa global", () => {
     const active = createActiveConnection();
     active.describe([record(1, "Loja", { safe_mode: false }), record(2, "Blog", { engine: "mysql", server_version: "8.4.1" })]);
     active.set(1);
-    expect(active.info()).toEqual({ id: 1, name: "Loja", engine: "postgresql", version: "17.2", safeMode: false });
+    expect(active.info()).toEqual({ id: 1, name: "Loja", engine: "postgresql", version: "17.2", safeMode: false, connected: false });
     active.set(2);
     expect(active.info()?.engine).toBe("mysql");
   });

@@ -1,0 +1,75 @@
+{
+  "id": "mysql.indexes.too_many_per_table",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "26.10"
+  },
+  "area": "indexes",
+  "title": {
+    "pt": "Tabela com índices demais",
+    "en": "Table with too many indexes"
+  },
+  "technical_term": "information_schema.statistics",
+  "query": {
+    "sql": "SELECT s.table_schema AS table_schema, s.table_name AS table_name, COUNT(DISTINCT s.index_name) AS index_count, t.table_rows AS estimated_rows, CONCAT(ROUND(t.index_length / 1048576, 1), ' MB') AS indexes_size FROM information_schema.statistics s JOIN information_schema.tables t ON t.table_schema = s.table_schema AND t.table_name = s.table_name WHERE s.table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') AND t.table_type = 'BASE TABLE' GROUP BY s.table_schema, s.table_name, t.table_rows, t.index_length HAVING COUNT(DISTINCT s.index_name) >= 2 ORDER BY COUNT(DISTINCT s.index_name) DESC, s.table_schema, s.table_name",
+    "columns": [
+      "table_schema",
+      "table_name",
+      "index_count",
+      "estimated_rows",
+      "indexes_size"
+    ]
+  },
+  "finding": {
+    "object": "{table_schema}.{table_name}",
+    "conditions": [
+      {
+        "column": "index_count",
+        "op": "gt",
+        "param": "max_indexes_per_table"
+      }
+    ]
+  },
+  "severity": "info",
+  "params": [
+    {
+      "id": "max_indexes_per_table",
+      "label": {
+        "pt": "Índices por tabela: avisar acima de",
+        "en": "Indexes per table: warn above"
+      },
+      "explanation": {
+        "pt": "Tabela com mais índices que isso é apontada: cada índice deixa INSERT, UPDATE e DELETE mais lentos e ocupa espaço.",
+        "en": "A table with more indexes than this is flagged: every index slows down INSERT, UPDATE and DELETE and takes space."
+      },
+      "group": "indexes",
+      "unit": "índices",
+      "default": 10,
+      "min": 2,
+      "max": 1000
+    }
+  ],
+  "explanation": {
+    "pt": "A tabela {table_name} tem {index_count} índices ({indexes_size} em disco, {estimated_rows} linhas estimadas). Cada índice precisa ser atualizado em todo INSERT, UPDATE e DELETE: quanto mais índices, mais lentas as escritas e mais espaço e memória gastos, e muitos deles costumam ser duplicados, redundantes ou sem uso.",
+    "en": "Table {table_name} has {index_count} indexes ({indexes_size} on disk, {estimated_rows} estimated rows). Every index must be updated on each INSERT, UPDATE and DELETE: the more indexes, the slower the writes and the more space and memory used, and many of them are often duplicate, redundant or unused."
+  },
+  "suggestion": {
+    "pt": "Revise os índices da tabela: apague os duplicados, os redundantes e os sem uso (veja os outros achados de índices) e mantenha só os que as consultas realmente usam.",
+    "en": "Review the table's indexes: drop duplicate, redundant and unused ones (see the other index findings) and keep only those the queries really use."
+  },
+  "suggested_sql": {
+    "sql": "SELECT index_name, GROUP_CONCAT(column_name ORDER BY seq_in_index) AS index_columns FROM information_schema.statistics WHERE table_schema = {table_schema} AND table_name = {table_name} GROUP BY index_name;",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/mysql-indexes.html",
+      "title": "MySQL 8.4: How MySQL Uses Indexes"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/sys-schema-unused-indexes.html",
+      "title": "MySQL 8.4: The schema_unused_indexes View"
+    }
+  ]
+}

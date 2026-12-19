@@ -49,6 +49,8 @@ export interface ErCanvas {
   zoomBy(factor: number, center?: { x: number; y: number }): void;
   /** Destaque da busca e dos filtros: as tabelas em `matches` ficam em evidência (e as colunas que casaram), o resto esmaece; null apaga. */
   setMatches(matches: Map<string, string[]> | null): void;
+  /** Etiqueta no cabeçalho de cada cartão (ex.: distância na linhagem); null apaga todas. */
+  setBadges(badges: Map<string, string> | null): void;
   /** Destaca a relação (e as colunas dela) pelo nome da chave estrangeira; null apaga o destaque. */
   highlightRelation(name: string | null): void;
   select(key: string | null): void;
@@ -409,6 +411,15 @@ export function createErCanvas(options: ErCanvasOptions = {}): ErCanvas {
     }
   }
 
+  function setBadges(badges: Map<string, string> | null): void {
+    for (const [key, card] of cards) {
+      card.querySelector(".er-card-badge")?.remove();
+      const text = badges?.get(key);
+      if (text === undefined) continue;
+      card.querySelector(".er-card-header")?.append(el("span", "er-card-badge", text));
+    }
+  }
+
   function select(key: string | null): void {
     selectedKey = key !== null && cards.has(key) ? key : null;
     for (const [k, card] of cards) card.classList.toggle("selected", k === selectedKey);
@@ -577,6 +588,7 @@ export function createErCanvas(options: ErCanvasOptions = {}): ErCanvas {
     focus,
     highlightRelation,
     setMatches,
+    setBadges,
     resetLayout() {
       positions = layout({});
       for (const key of cards.keys()) placeCard(key);

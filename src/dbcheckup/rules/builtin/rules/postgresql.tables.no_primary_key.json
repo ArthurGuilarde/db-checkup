@@ -2,8 +2,8 @@
   "id": "postgresql.tables.no_primary_key",
   "engine": "postgresql",
   "versions": {
-    "min": "17",
-    "max": "17"
+    "min": "15",
+    "max": "19"
   },
   "area": "tables",
   "title": {

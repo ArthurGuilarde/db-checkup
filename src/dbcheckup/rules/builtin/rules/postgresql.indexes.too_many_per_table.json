@@ -1,0 +1,75 @@
+{
+  "id": "postgresql.indexes.too_many_per_table",
+  "engine": "postgresql",
+  "versions": {
+    "min": "15",
+    "max": "19"
+  },
+  "area": "indexes",
+  "title": {
+    "pt": "Tabela com índices demais",
+    "en": "Table with too many indexes"
+  },
+  "technical_term": "pg_index",
+  "query": {
+    "sql": "SELECT n.nspname AS table_schema, c.relname AS table_name, count(*)::int AS index_count, greatest(c.reltuples, 0)::bigint AS estimated_rows, pg_size_pretty(sum(pg_relation_size(i.indexrelid))::bigint) AS indexes_size FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' GROUP BY n.nspname, c.relname, c.reltuples HAVING count(*) >= 2 ORDER BY count(*) DESC, n.nspname, c.relname",
+    "columns": [
+      "table_schema",
+      "table_name",
+      "index_count",
+      "estimated_rows",
+      "indexes_size"
+    ]
+  },
+  "finding": {
+    "object": "{table_schema}.{table_name}",
+    "conditions": [
+      {
+        "column": "index_count",
+        "op": "gt",
+        "param": "max_indexes_per_table"
+      }
+    ]
+  },
+  "severity": "info",
+  "params": [
+    {
+      "id": "max_indexes_per_table",
+      "label": {
+        "pt": "Índices por tabela: avisar acima de",
+        "en": "Indexes per table: warn above"
+      },
+      "explanation": {
+        "pt": "Tabela com mais índices que isso é apontada: cada índice deixa INSERT, UPDATE e DELETE mais lentos e ocupa espaço.",
+        "en": "A table with more indexes than this is flagged: every index slows down INSERT, UPDATE and DELETE and takes space."
+      },
+      "group": "indexes",
+      "unit": "índices",
+      "default": 10,
+      "min": 2,
+      "max": 1000
+    }
+  ],
+  "explanation": {
+    "pt": "A tabela {table_name} tem {index_count} índices ({indexes_size} em disco, {estimated_rows} linhas estimadas). Cada índice precisa ser atualizado em todo INSERT, UPDATE e DELETE: quanto mais índices, mais lentas as escritas e mais espaço e memória gastos, e muitos deles costumam ser duplicados, redundantes ou sem uso.",
+    "en": "Table {table_name} has {index_count} indexes ({indexes_size} on disk, {estimated_rows} estimated rows). Every index must be updated on each INSERT, UPDATE and DELETE: the more indexes, the slower the writes and the more space and memory used, and many of them are often duplicate, redundant or unused."
+  },
+  "suggestion": {
+    "pt": "Revise os índices da tabela: apague os duplicados, os redundantes e os sem uso (veja os outros achados de índices) e mantenha só os que as consultas realmente usam.",
+    "en": "Review the table's indexes: drop duplicate, redundant and unused ones (see the other index findings) and keep only those the queries really use."
+  },
+  "suggested_sql": {
+    "sql": "SELECT indexrelid::regclass AS index_name, pg_size_pretty(pg_relation_size(indexrelid)) AS size, idx_scan FROM pg_stat_user_indexes WHERE relid = '{table_schema:ident}.{table_name:ident}'::regclass ORDER BY idx_scan;",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/indexes.html",
+      "title": "PostgreSQL 17: Indexes"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-ALL-INDEXES-VIEW",
+      "title": "PostgreSQL 17: pg_stat_all_indexes"
+    }
+  ]
+}

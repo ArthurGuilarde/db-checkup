@@ -1,0 +1,103 @@
+{
+  "id": "postgresql.clients.long_active_transaction",
+  "engine": "postgresql",
+  "versions": {
+    "min": "15",
+    "max": "19"
+  },
+  "area": "clients",
+  "title": {
+    "pt": "Transação longa com a sessão trabalhando",
+    "en": "Long transaction with the session working"
+  },
+  "technical_term": "pg_stat_activity.xact_start",
+  "query": {
+    "sql": "SELECT a.pid AS pid, coalesce(a.usename, '—') AS user_name, coalesce(nullif(a.application_name, ''), '—') AS app, coalesce(host(a.client_addr), 'local') AS client_addr, coalesce(a.datname, '—') AS database_name, coalesce(a.state, '—') AS state, left(coalesce(a.query, ''), 2000) AS query, greatest(0, extract(epoch FROM now() - a.query_start))::bigint AS query_seconds, greatest(0, extract(epoch FROM now() - coalesce(a.xact_start, a.state_change)))::bigint AS xact_seconds FROM pg_catalog.pg_stat_activity a WHERE a.backend_type = 'client backend' AND a.pid <> pg_catalog.pg_backend_pid() AND a.state = 'active' AND a.xact_start IS NOT NULL ORDER BY xact_seconds DESC, a.pid",
+    "columns": [
+      "pid",
+      "user_name",
+      "app",
+      "client_addr",
+      "database_name",
+      "state",
+      "query",
+      "query_seconds",
+      "xact_seconds"
+    ]
+  },
+  "finding": {
+    "object": "{pid} · {user_name}@{client_addr} · {app}",
+    "conditions": [
+      {
+        "column": "xact_seconds",
+        "op": "gte",
+        "param": "long_transaction_seconds"
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "xact_seconds",
+          "op": "gte",
+          "param": "long_transaction_critical_seconds"
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "long_transaction_seconds",
+      "label": {
+        "pt": "Transação longa ativa: avisar a partir de (s)",
+        "en": "Long active transaction: warn from (s)"
+      },
+      "explanation": {
+        "pt": "Transação aberta há mais tempo que isso, com a sessão trabalhando, vira achado.",
+        "en": "A transaction open for longer than this, with the session working, becomes a finding."
+      },
+      "group": "sessions",
+      "unit": "s",
+      "default": 300,
+      "min": 1,
+      "max": 604800
+    },
+    {
+      "id": "long_transaction_critical_seconds",
+      "label": {
+        "pt": "Transação longa ativa: crítico a partir de (s)",
+        "en": "Long active transaction: critical from (s)"
+      },
+      "explanation": {
+        "pt": "A partir deste tempo a severidade sobe para crítica.",
+        "en": "From this time on the severity becomes critical."
+      },
+      "group": "sessions",
+      "unit": "s",
+      "default": 1800,
+      "min": 1,
+      "max": 604800
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {pid} ({user_name}, {app}, de {client_addr}, banco {database_name}) está trabalhando ({state}) dentro de uma transação aberta há {xact_seconds} s. Transação longa segura bloqueios, impede a limpeza de versões antigas das linhas e, se falhar no fim, desfaz tudo de uma vez. Consulta atual: {query}",
+    "en": "Session {pid} ({user_name}, {app}, from {client_addr}, database {database_name}) is working ({state}) inside a transaction open for {xact_seconds} s. A long transaction holds locks, stops old row versions from being cleaned up and, if it fails at the end, rolls everything back at once. Current query: {query}"
+  },
+  "suggestion": {
+    "pt": "Veja se o trabalho é esperado (uma carga, uma migração) e se cabe quebrá-lo em lotes menores, com COMMIT entre eles. Se estiver presa, confirme com quem abriu a sessão ({app}) antes de encerrá-la.",
+    "en": "Check whether the work is expected (a load, a migration) and whether it can be split into smaller batches with a COMMIT between them. If it is stuck, confirm with whoever opened the session ({app}) before ending it."
+  },
+  "suggested_sql": {
+    "sql": "SELECT pid, usename, application_name, state, xact_start, query_start, query FROM pg_stat_activity WHERE pid = {pid};",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW",
+      "title": "PostgreSQL 17: pg_stat_activity"
+    }
+  ]
+}

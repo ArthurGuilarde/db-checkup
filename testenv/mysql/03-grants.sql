@@ -8,4 +8,6 @@ GRANT SELECT ON mysql.innodb_index_stats TO 'dbcheckup'@'%';
 GRANT SELECT ON mysql.innodb_table_stats TO 'dbcheckup'@'%';
 -- logs de acesso: lê o general log quando ele está ligado com log_output=TABLE
 GRANT SELECT ON mysql.general_log TO 'dbcheckup'@'%';
+-- implantação e consulta da auditoria: cria e apaga o schema da trilha e os triggers
+GRANT ALL ON dbcheckup_audit.* TO 'dbcheckup'@'%';
 FLUSH PRIVILEGES;

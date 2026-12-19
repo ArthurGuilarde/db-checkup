@@ -1,11 +1,13 @@
 /** Grade de resultados do editor SQL: rolagem, seleção de célula/linha e copiar.
  * Com `enableEditing` vira uma grade editável: células, NULL, linhas novas e apagadas. */
 import { Ban, Copy, Plus, Save, Trash2, Undo2 } from "lucide";
+import type { BridgeClient } from "../bridge/client";
 import type { EditChanges, EditInfo, EditValue, StatementResult } from "../bridge/commands";
 import { bind, bindText, t, type MessageKey } from "../i18n";
 import { el } from "./dom";
 import { copyText } from "./finding";
 import { icon } from "./icons";
+import { createExportMenu, saveTable, type ExportCell, type ExportOrigin } from "./table-export";
 import { showToast } from "./toast";
 import { techName } from "./tech";
 
@@ -58,7 +60,13 @@ export interface ResultGrid {
 
 type NewRow = (string | null | undefined)[];
 
-export function createResultGrid(result: StatementResult): ResultGrid {
+export interface ResultGridOptions {
+  /** De onde vem o resultado: liga Exportar (CSV ou xlsx) com a origem no arquivo. */
+  exportOrigin?(): ExportOrigin;
+  exportClient?: BridgeClient;
+}
+
+export function createResultGrid(result: StatementResult, options: ResultGridOptions = {}): ResultGrid {
   let selected: { row: number; column: number | null } | null = null;
   const body = el("tbody");
   let cells: HTMLElement[][] = [];
@@ -151,6 +159,15 @@ export function createResultGrid(result: StatementResult): ResultGrid {
 
   // botões da edição, só entram em `enableEditing`
   const tools = el("div", "sql-grid-tools", bindText(el("span", "muted sql-grid-hint"), "sqlEditor.gridHint"), copyCell, copyRow, copyAll);
+  // Exporta o resultado como veio do banco (sem as edições ainda não salvas)
+  const exportOrigin = options.exportOrigin;
+  if (exportOrigin) {
+    tools.append(
+      createExportMenu((format) => {
+        void saveTable(format, exportOrigin(), [...result.columns], result.rows.map((row) => row.map((v) => v as ExportCell)), options.exportClient);
+      }),
+    );
+  }
   const editTools: HTMLButtonElement[] = [];
   const pending = el("span", "sql-pending");
 
@@ -223,6 +240,8 @@ export function createResultGrid(result: StatementResult): ResultGrid {
     };
     input.addEventListener("keydown", (event) => {
       event.stopPropagation();
+      // Durante a composição de um IME (japonês, chinês…), o Enter confirma o texto, não a célula
+      if (event.isComposing) return;
       if (event.key === "Enter") {
         event.preventDefault();
         finish(true);
@@ -377,7 +396,7 @@ export function createResultGrid(result: StatementResult): ResultGrid {
     if (mod && event.key.toLowerCase() === "s") {
       event.preventDefault();
       void saveNow();
-    } else if ((event.key === "Enter" || event.key === "F2") && selected && selected.column !== null) {
+    } else if ((event.key === "Enter" || event.key === "F2") && !event.isComposing && selected && selected.column !== null) {
       event.preventDefault();
       beginEdit(selected.row, selected.column);
     } else if (event.key === "Delete" && selected && selected.column === null) {

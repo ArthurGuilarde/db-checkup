@@ -1,0 +1,129 @@
+/* Painel de Inspeção: título, campos em duas colunas (rótulo e valor), ações agrupadas.
+   Antes o painel herdava o estilo padrão do navegador (dd recuado 40 px, botões soltos). */
+
+.inspection {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.inspection-title {
+  margin: 0 0 14px;
+  color: var(--text-primary);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.inspection-fields {
+  display: grid;
+  grid-template-columns: minmax(84px, max-content) minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.inspection-fields dt {
+  color: var(--text-secondary);
+}
+
+.inspection-fields dd {
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.inspection-heading {
+  margin: 22px 0 8px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.inspection-actions {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.inspection-none {
+  margin: 0;
+  font-size: 13px;
+}
+
+/* Ações de um usuário ou grupo em Acessos: grade de duas colunas, botões da mesma largura */
+.access-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.access-actions:empty {
+  display: none;
+}
+
+.access-actions .btn {
+  justify-content: flex-start;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.access-actions + .access-matrix {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Ação destrutiva na lista (Excluir grupo): contorno e texto em vermelho, sem bloco cheio que
+   grita mais que as outras ações; a confirmação continua no fluxo de intervenção */
+.access-actions .btn-danger {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: transparent;
+  color: var(--danger);
+}
+
+.access-actions .btn-danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: rgba(248, 113, 113, 0.1);
+}
+
+/* a Inspeção se ajusta ao espaço dela (o painel pode ser estreito ou arrastado), não à janela.
+   Estreita, o achado empilha termo técnico e explicação, em vez de espremer as duas colunas. */
+.panel-body {
+  container: inspection / inline-size;
+}
+
+@container inspection (max-width: 460px) {
+  .finding-summary {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .inspection-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .inspection-fields dd {
+    margin-bottom: 6px;
+  }
+
+  /* O nome do objeto do achado desce para a linha de baixo em vez de quebrar letra por letra. */
+  .finding-toggle {
+    flex-wrap: wrap;
+  }
+
+  .finding-toggle .finding-title {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .finding-toggle .tech {
+    order: 1;
+    flex-basis: 100%;
+  }
+}

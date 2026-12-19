@@ -73,6 +73,9 @@ def _classify_query(exc: psycopg.Error, broken: bool = False) -> DbAccessError:
         return DbAccessError(ErrorKind.READ_ONLY, detail)
     if isinstance(exc, pg_errors.InsufficientPrivilege):
         return DbAccessError(ErrorKind.PERMISSION_DENIED, detail)
+    # 55000 (ex.: pg_stat_statements fora do shared_preload_libraries) é falha da consulta, não da conexão
+    if isinstance(exc, pg_errors.ObjectNotInPrerequisiteState):
+        return DbAccessError(ErrorKind.QUERY_FAILED, detail)
     if isinstance(exc, psycopg.OperationalError):
         return _classify(exc)
     return DbAccessError(ErrorKind.QUERY_FAILED, detail)
@@ -141,6 +144,18 @@ class PostgresSession:
         except psycopg.Error as exc:
             raise _classify_query(exc, broken=self._conn.broken or self._conn.closed) from None
         return QueryResult(columns, rows)
+
+    def encrypt_password(self, password: str, user: str = "") -> str | None:
+        """Hash SCRAM-SHA-256 da senha, feito no cliente pelo libpq: o texto puro não
+        chega ao servidor nem ao log dele. `None` quando o driver não consegue."""
+        try:
+            hashed = self._conn.pgconn.encrypt_password(
+                password.encode(), user.encode(), b"scram-sha-256"
+            )
+        except Exception:  # libpq antigo ou sem suporte: cai no texto
+            return None
+        text = hashed.decode()
+        return text if text.startswith("SCRAM-SHA-256$") else None
 
     def run(self, sql: str, limit: int) -> QueryResult:
         try:

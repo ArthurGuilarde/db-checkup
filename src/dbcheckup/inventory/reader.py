@@ -178,7 +178,7 @@ FROM information_schema.tables t
 LEFT JOIN (SELECT object_schema, object_name,
                   SUM(CASE WHEN index_name IS NULL THEN count_read ELSE 0 END) AS full_rows,
                   SUM(CASE WHEN index_name IS NOT NULL THEN count_read ELSE 0 END) AS index_rows
-             FROM performance_schema.table_io_waits_summary_by_index_usage
+             FROM performance_schema.table_io_waits_summary_by_index_usage io
             GROUP BY object_schema, object_name) f
   ON f.object_schema = t.table_schema AND f.object_name = t.table_name
 WHERE t.table_type = 'BASE TABLE' AND t.table_schema NOT IN {_MY_SYSTEM}
@@ -473,6 +473,35 @@ def _mysql_table_stats(session: Session) -> dict[tuple[str, str], tuple[str, int
     }
 
 
+# Sem SELECT em performance_schema (usuário da categoria Leitura): os contadores de leitura
+# por índice viram zero em vez de a aba inteira falhar
+_MY_NO_IO = (
+    "(SELECT CAST(NULL AS CHAR(64)) AS object_schema, CAST(NULL AS CHAR(64)) AS object_name, "
+    "CAST(NULL AS CHAR(64)) AS index_name, 0 AS count_read FROM DUAL WHERE FALSE)"
+)
+_MY_IO_TABLE = "performance_schema.table_io_waits_summary_by_index_usage"
+
+
+def _mysql_fetch_io(session: Session, sql: str) -> tuple[list[tuple[Any, ...]], bool]:
+    """Roda `sql`; sem permissão no performance_schema, de novo sem os contadores (False)."""
+    try:
+        return session.fetch_all(sql), True
+    except DbAccessError as exc:
+        if exc.kind != ErrorKind.PERMISSION_DENIED:
+            raise
+        log.info("sem permissão para ler os contadores de I/O: %s", exc.detail)
+        return session.fetch_all(sql.replace(_MY_IO_TABLE, _MY_NO_IO)), False
+
+
+def _mysql_since(session: Session) -> str | None:
+    try:
+        return _first(session, _MY_SINCE)
+    except DbAccessError as exc:
+        if exc.kind != ErrorKind.PERMISSION_DENIED:
+            raise
+        return None
+
+
 def read_inventory(session: Session) -> Inventory:
     """Lê tabelas e índices do banco da sessão. Levanta `DbAccessError` se uma consulta falhar."""
     if not session.read_only:
@@ -488,11 +517,13 @@ def read_inventory(session: Session) -> Inventory:
     else:
         table_stats = _mysql_table_stats(session)
         stats_available = table_stats is not None
-        tables = _tables(session.fetch_all(_MY_TABLES), table_stats)
+        table_rows, _ = _mysql_fetch_io(session, _MY_TABLES)
+        tables = _tables(table_rows, table_stats)
         sizes = _mysql_index_sizes(session)
         definitions = mysql_index_definitions(session.fetch_all(_MY_INDEX_COLUMNS))
-        indexes = _mysql_indexes(session.fetch_all(_MY_INDEXES), sizes, definitions)
-        since = _first(session, _MY_SINCE)
+        index_rows, _ = _mysql_fetch_io(session, _MY_INDEXES)
+        indexes = _mysql_indexes(index_rows, sizes, definitions)
+        since = _mysql_since(session)
         supported = False
         sizes_available = sizes is not None
     truncated = len(tables) > MAX_TABLES or len(indexes) > MAX_INDEXES

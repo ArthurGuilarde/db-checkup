@@ -8,9 +8,9 @@ Uso (na raiz do repositório, com o ambiente de pé):
 
 Dois tipos de cenário:
   * PREPARAR: muda o banco e termina (volume, fragmentacao, estatisticas, contas, trafego, consultas-pesadas,
-    logs-formato, recusas, derrubadas). O efeito fica até `limpar`.
+    logs-formato, recusas, derrubadas, indices, acessos). O efeito fica até `limpar`.
   * SEGURAR: abre sessões e as mantém pelo tempo pedido (cadeia-de-bloqueio, transacao-longa,
-    sessoes-paradas, muitas-conexoes). Ctrl+C ou o fim do tempo desfaz tudo (rollback).
+    sessoes-paradas, muitas-conexoes, transacao-grande, perto-do-timeout, metadata-lock). Ctrl+C ou o fim do tempo desfaz tudo (rollback).
 Só dados inventados, só no banco `shop` do ambiente de teste. Os objetos criados começam com
 `carga_` (tabelas) para `limpar` saber o que remover.
 """
@@ -29,7 +29,7 @@ from typing import Any
 import psycopg
 import pymysql
 
-from testenv import settings
+from testenv import acessos, settings
 from testenv.settings import SampleDatabase
 
 PASSWORD = "carga"
@@ -483,10 +483,10 @@ def limpar(db: SampleDatabase, _args: argparse.Namespace) -> None:
             )
         ]
     for t in tables:
-        conn.execute(f"DROP TABLE IF EXISTS {t}")
+        conn.execute(f"DROP TABLE IF EXISTS {t}" + (" CASCADE" if _is_pg(db) else ""))
     conn.close()
     admin = _admin(db)
-    for acc in ACCOUNTS:
+    for acc in (*ACCOUNTS, "carga_ocioso"):
         if _is_pg(db):
             if admin.rows(f"SELECT 1 FROM pg_roles WHERE rolname = '{acc}'"):
                 admin.execute(f"DROP OWNED BY {acc}")
@@ -507,6 +507,31 @@ def limpar(db: SampleDatabase, _args: argparse.Namespace) -> None:
         )
     admin.close()
     _say(f"removidas {len(tables)} tabelas carga_*, contas e configurações de teste")
+
+
+def cenario_acessos(db: SampleDatabase, args: argparse.Namespace) -> None:
+    """Módulo Acessos: grupos aninhados, usuários e tabelas de donos diferentes, com um
+    estado inconsistente (tabela sem permissão do grupo). Objetos `acc_`; `--limpar` remove."""
+    admin = _admin(db)
+    try:
+        if args.limpar:
+            if _is_pg(db):
+                acessos.limpar_postgresql(admin)
+            else:
+                acessos.limpar_mysql(admin)
+            _say("acessos: removidos os grupos, usuários e schemas acc_*")
+            return
+        if _is_pg(db):
+            acessos.preparar_postgresql(admin, db.database)
+        else:
+            acessos.preparar_mysql(admin)
+    finally:
+        admin.close()
+    _say(
+        "acessos: grupos acc_leitura <- acc_equipe, usuários acc_ana (no grupo), acc_bia, "
+        f"acc_dono; schema/banco acc_vendas e acc_estoque. Senha: {acessos.PASSWORD}. "
+        "O grupo lê acc_vendas.pedidos mas NÃO acc_vendas.itens (inconsistente de propósito)."
+    )
 
 
 # ---------------------------------------------------------------- cenários que seguram ----------
@@ -600,6 +625,152 @@ def muitas_conexoes(db: SampleDatabase, seconds: float) -> Iterator[str]:
             c.close()
 
 
+# ---------------------------------------------------------------- critérios ampliados ---
+
+
+def _fill(  # noqa: PLR0913, PLR0917
+    conn: Conn, table: str, rows: int, columns: str, expr_pg: str, expr_my: str
+) -> None:
+    """Enche `table` com `rows` linhas geradas pelas expressões de cada banco."""
+    if _is_pg(conn.db):
+        conn.execute(
+            f"INSERT INTO {table} ({columns}) SELECT {expr_pg} FROM generate_series(1, {rows}) g"
+        )
+    else:
+        conn.execute("SET SESSION cte_max_recursion_depth = 1000000")
+        conn.execute(
+            f"INSERT INTO {table} ({columns}) WITH RECURSIVE s(g) AS "
+            f"(SELECT 1 UNION ALL SELECT g + 1 FROM s WHERE g < {rows}) SELECT {expr_my} FROM s"
+        )
+
+
+def indices(db: SampleDatabase, _args: argparse.Namespace) -> None:
+    """Índice de baixa cardinalidade, tabela com índices demais, FK sem índice e invisível."""
+    conn = Conn(db, app="carga-indices")
+    for name in ("carga_filho", "carga_pai", "carga_indices"):
+        conn.execute(f"DROP TABLE IF EXISTS {name}")
+    pg = _is_pg(db)
+    text = "text" if pg else "VARCHAR(40)"
+    conn.execute(
+        f"CREATE TABLE carga_indices (id INT PRIMARY KEY, status {text}, a INT, b INT, c INT, "
+        "d INT, e INT, f INT, g INT, h INT, i INT, j INT, k INT)"
+    )
+    _fill(
+        conn,
+        "carga_indices",
+        20000,
+        "id, status, a, b, c, d, e, f, g, h, i, j, k",
+        "g, (ARRAY['novo','pago','enviado'])[g % 3 + 1], g, g, g, g, g, g, g, g, g, g, g",
+        "g, ELT(g % 3 + 1, 'novo', 'pago', 'enviado'), g, g, g, g, g, g, g, g, g, g, g",
+    )
+    conn.execute("CREATE INDEX carga_ix_status ON carga_indices (status)")  # baixa cardinalidade
+    for col in "abcdefghijk":  # 12 índices com a chave primária: excesso por tabela
+        conn.execute(f"CREATE INDEX carga_ix_{col} ON carga_indices ({col})")
+    if not pg:
+        conn.execute("CREATE INDEX carga_ix_invisivel ON carga_indices (a, b) INVISIBLE")
+    conn.execute("CREATE TABLE carga_pai (id INT PRIMARY KEY)")
+    conn.execute("INSERT INTO carga_pai VALUES (1)")
+    if pg:  # PostgreSQL não cria índice sozinho na coluna da FK (no MySQL o InnoDB cria)
+        conn.execute(
+            "CREATE TABLE carga_filho (id INT PRIMARY KEY, pai_id INT REFERENCES carga_pai (id))"
+        )
+        conn.execute("INSERT INTO carga_filho VALUES (1, 1)")
+    if pg:
+        conn.execute("ANALYZE carga_indices")
+    else:
+        conn.execute("ANALYZE TABLE carga_indices")
+    conn.close()
+    _say(
+        "criadas carga_indices (baixa cardinalidade em carga_ix_status, 12 índices"
+        + ("" if pg else ", índice invisível carga_ix_invisivel")
+        + ")"
+        + (" e carga_filho (FK sem índice)" if pg else "")
+        + "; veja Diagnóstico > Índices e tabelas"
+    )
+
+
+@contextlib.contextmanager
+def transacao_grande(db: SampleDatabase, seconds: float) -> Iterator[str]:
+    """Transação que mexe em 100 mil linhas e fica trabalhando (ativa, não parada)."""
+    setup = Conn(db, app="carga-grande-prep")
+    setup.execute("DROP TABLE IF EXISTS carga_grande")
+    setup.execute("CREATE TABLE carga_grande (id INT PRIMARY KEY, v INT)")
+    _fill(setup, "carga_grande", 100000, "id, v", "g, 0", "g, 0")
+    setup.close()
+    conn = Conn(db, app="carga-transacao-grande", autocommit=False)
+    conn.execute("UPDATE carga_grande SET v = v + 1")  # 100 mil linhas modificadas e travadas
+    nap = f"SELECT pg_sleep({int(seconds)})" if _is_pg(db) else f"SELECT SLEEP({int(seconds)})"
+    worker = threading.Thread(target=_quietly, args=(lambda: conn.rows(nap),))
+    worker.start()  # a sessão segue ativa dentro da transação
+    try:
+        yield (
+            "transação ativa com 100 mil linhas alteradas; baixe 'transação longa' em "
+            "Configurações (ex.: 5 s) para ela aparecer logo"
+        )
+    finally:
+        worker.join(timeout=seconds + 5)
+        _quietly(conn.rollback)
+        conn.close()
+
+
+@contextlib.contextmanager
+def perto_do_timeout(db: SampleDatabase, _seconds: float) -> Iterator[str]:
+    """3 sessões paradas com limite de ociosidade de 90 s; passam de 80% em 72 s."""
+    sessions: list[Conn] = []
+    if _is_pg(db):  # o limite fica no papel (é onde a regra o lê), não num SET da própria sessão
+        admin = _admin(db)
+        admin.execute("DROP ROLE IF EXISTS carga_ocioso")
+        admin.execute(f"CREATE ROLE carga_ocioso LOGIN PASSWORD '{PASSWORD}'")
+        admin.execute("ALTER ROLE carga_ocioso SET idle_session_timeout = '90s'")
+        admin.close()
+    for i in range(3):
+        if _is_pg(db):
+            c = Conn(db, user="carga_ocioso", password=PASSWORD, app=f"carga-timeout-{i}")
+        else:
+            c = Conn(db, app=f"carga-timeout-{i}")
+            c.execute("SET SESSION wait_timeout = 90")
+        c.rows("SELECT 1")
+        sessions.append(c)
+    try:
+        yield "3 sessões paradas com limite de 90 s: aparecem como 'perto do limite' após ~72 s"
+    finally:
+        for c in sessions:
+            c.close()
+        if _is_pg(db):
+            admin = _admin(db)
+            admin.execute("DROP ROLE IF EXISTS carga_ocioso")
+            admin.close()
+
+
+@contextlib.contextmanager
+def metadata_lock(db: SampleDatabase, seconds: float) -> Iterator[str]:
+    """A lê a tabela numa transação aberta; B tenta ALTER TABLE e espera o lock de tabela."""
+    setup = Conn(db, app="carga-mdl-prep")
+    setup.execute("DROP TABLE IF EXISTS carga_mdl")
+    setup.execute("CREATE TABLE carga_mdl (id INT PRIMARY KEY, v INT)")
+    setup.execute("INSERT INTO carga_mdl VALUES (1, 1)")
+    setup.close()
+    a = Conn(db, app="carga-mdl-A", autocommit=False)
+    a.rows("SELECT * FROM carga_mdl")  # segura o lock de leitura da tabela até o fim da transação
+    b = Conn(db, app="carga-mdl-B", autocommit=True)
+    if _is_pg(db):
+        b.execute("SET lock_timeout = 0")
+    else:
+        b.execute(f"SET SESSION lock_wait_timeout = {max(1, int(seconds) + 5)}")
+    waiter = threading.Thread(
+        target=_quietly, args=(lambda: b.execute("ALTER TABLE carga_mdl ADD COLUMN extra INT"),)
+    )
+    waiter.start()
+    time.sleep(1)
+    try:
+        yield "A segura carga_mdl numa transação aberta e B espera o lock para fazer ALTER TABLE"
+    finally:
+        _quietly(a.rollback)
+        waiter.join(timeout=10)
+        a.close()
+        b.close()
+
+
 PREPARE: dict[str, Callable[[SampleDatabase, argparse.Namespace], None]] = {
     "volume": volume,
     "fragmentacao": fragmentacao,
@@ -607,9 +778,11 @@ PREPARE: dict[str, Callable[[SampleDatabase, argparse.Namespace], None]] = {
     "contas": contas,
     "trafego": trafego,
     "consultas-pesadas": consultas_pesadas,
+    "indices": indices,
     "logs-formato": logs_formato,
     "recusas": recusas,
     "derrubadas": derrubadas,
+    "acessos": cenario_acessos,
     "limpar": limpar,
 }
 HOLD: dict[str, Callable[[SampleDatabase, float], contextlib.AbstractContextManager[str]]] = {
@@ -617,6 +790,9 @@ HOLD: dict[str, Callable[[SampleDatabase, float], contextlib.AbstractContextMana
     "transacao-longa": transacao_longa,
     "sessoes-paradas": sessoes_paradas,
     "muitas-conexoes": muitas_conexoes,
+    "transacao-grande": transacao_grande,
+    "perto-do-timeout": perto_do_timeout,
+    "metadata-lock": metadata_lock,
 }
 
 
@@ -631,6 +807,9 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         default=180.0,
         help="quanto tempo os cenários que seguram ficam ativos",
+    )
+    parser.add_argument(
+        "--limpar", action="store_true", help="acessos: remove o cenário em vez de criar"
     )
     parser.add_argument(
         "--formato", default="csvlog", help="logs-formato: stderr, csvlog, jsonlog ou lista"

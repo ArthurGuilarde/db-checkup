@@ -1,0 +1,45 @@
+{
+  "id": "mysql.indexes.invisible",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "26.10"
+  },
+  "area": "indexes",
+  "title": {
+    "pt": "Índice invisível",
+    "en": "Invisible index"
+  },
+  "technical_term": "INVISIBLE INDEX",
+  "query": {
+    "sql": "SELECT s.table_schema AS index_schema, s.table_name AS table_name, s.index_name AS index_name, GROUP_CONCAT(s.column_name ORDER BY s.seq_in_index SEPARATOR ', ') AS index_columns FROM information_schema.statistics s WHERE s.table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') AND s.is_visible = 'NO' GROUP BY s.table_schema, s.table_name, s.index_name ORDER BY s.table_schema, s.table_name, s.index_name",
+    "columns": [
+      "index_schema",
+      "table_name",
+      "index_name",
+      "index_columns"
+    ]
+  },
+  "finding": {
+    "object": "{index_schema}.{index_name}"
+  },
+  "severity": "info",
+  "explanation": {
+    "pt": "O índice {index_name} da tabela {table_name} ({index_columns}) está invisível: o MySQL continua mantendo o índice a cada escrita, mas o otimizador não o usa nas consultas. Isso costuma ser um teste esquecido antes de apagar o índice.",
+    "en": "Index {index_name} on table {table_name} ({index_columns}) is invisible: MySQL still maintains it on every write, but the optimizer does not use it in queries. This is usually a forgotten test before dropping the index."
+  },
+  "suggestion": {
+    "pt": "Se as consultas continuam boas sem ele, apague o índice para parar de pagar o custo nas escritas. Se alguma consulta piorou, torne-o visível de novo.",
+    "en": "If queries are still fine without it, drop the index to stop paying its write cost. If some query got slower, make it visible again."
+  },
+  "suggested_sql": {
+    "sql": "ALTER TABLE {index_schema:ident}.{table_name:ident} ALTER INDEX {index_name:ident} VISIBLE;",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/invisible-indexes.html",
+      "title": "MySQL 8.4: Invisible Indexes"
+    }
+  ]
+}

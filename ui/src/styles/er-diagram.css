@@ -12,7 +12,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
-  padding: 10px 16px;
+  /* mesmo recuo lateral e mesma altura de título das outras telas, ações à direita */
+  padding: 16px 24px;
   background: var(--surface-panel);
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -35,7 +36,7 @@
 
 .er-hint {
   margin: 0;
-  padding: 10px 16px;
+  padding: 10px 24px;
 }
 
 .er-hint[hidden] {
@@ -277,6 +278,8 @@
   position: absolute;
   left: 12px;
   bottom: 12px;
+  /* não passa por cima do minimapa (180 px + margens) */
+  max-width: calc(100% - 180px - 36px);
   padding: 8px 12px;
   font-size: 12px;
   border-radius: var(--radius);
@@ -290,14 +293,15 @@
 }
 
 .er-legend-note {
-  max-width: 240px;
+  max-width: 420px;
   margin: 6px 0;
   color: var(--text-muted);
 }
 
 .er-legend ul {
-  display: grid;
-  gap: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -321,17 +325,137 @@
   min-height: 0;
 }
 
-.er-side {
+.er-side-column {
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 8px;
   width: 260px;
   min-height: 0;
-  padding: 10px;
   background: var(--surface-panel);
   border-right: 1px solid var(--border-subtle);
 }
+
+.er-side {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 10px;
+}
+
+.er-tree-box {
+  flex: none;
+  max-height: 45%;
+  padding: 8px 10px;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.er-tree-title {
+  margin: 0;
+  font-size: 1em;
+  font-weight: 600;
+}
+
+/* sem diagrama lido, a árvore ocupa a coluna inteira */
+.er-side[hidden] {
+  display: none;
+}
+
+.er-side-column:has(> .er-side[hidden]) > .er-tree-box {
+  flex: 1;
+  max-height: none;
+}
+
+.table-tree-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85em;
+  cursor: pointer;
+}
+
+/* canvas em branco com a mensagem de escolher na árvore */
+.er-blank {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 24px;
+  color: var(--text-secondary);
+  text-align: center;
+  pointer-events: none;
+}
+
+.er-blank[hidden],
+.er-canvas[data-blank] > :not(.er-blank) {
+  display: none;
+}
+
+.table-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.table-tree-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.table-tree-count {
+  margin: 0;
+  font-size: 0.85em;
+}
+
+.table-tree-list {
+  margin: 0;
+  padding: 0 0 0 14px;
+  list-style: none;
+}
+
+.table-tree > .table-tree-list {
+  padding-left: 0;
+}
+
+.table-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.table-tree-chevron {
+  display: inline-flex;
+  padding: 0;
+  color: var(--text-muted);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.table-tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.table-tree-meta {
+  font-size: 0.8em;
+}
+
+.table-tree-leaf {
+  padding-left: 18px;
+}
+
 
 .er-side-searchbox {
   display: flex;
@@ -591,4 +715,72 @@
 .er-insp-open,
 .er-insp-copy {
   margin-top: 10px;
+}
+
+.er-lineage {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+}
+
+.er-lineage [hidden],
+.er-lineage[hidden],
+.er-lineage-controls[hidden] {
+  display: none;
+}
+
+.er-lineage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.er-lineage-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.er-lineage-field .field-input {
+  width: auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 28px 0 10px;
+  font-size: 13px;
+}
+
+.er-lineage-summary {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.er-lineage-legend {
+  flex: 1 1 220px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.er-card-badge {
+  margin-left: auto;
+  padding: 0 6px;
+  color: var(--text-muted);
+  font-size: 0.8em;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+}
+
+/* Carregamento do diagrama: a área cobre a árvore e o canvas, a barra de cima segue usável */
+.er-loading {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.er-loading > .loading-content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
 }

@@ -1,4 +1,4 @@
-import { RefreshCw } from "lucide";
+import { History, RefreshCw } from "lucide";
 import type { BridgeClient } from "../bridge/client";
 import type {
   ConnectionRecord,
@@ -12,18 +12,20 @@ import type {
   UserState,
   UsersResult,
 } from "../bridge/commands";
-import { columnTools } from "../components/column-tools";
+import { createDataGrid, type DataGrid, type GridColumn } from "../components/data-grid";
+import { diagnosticsModule } from "../components/table-export";
 import { el } from "../components/dom";
+import { createInlineLoading, createLoadingArea, withLoadingArea } from "../components/loading";
 import { icon } from "../components/icons";
 import { openDialog } from "../components/dialog";
 import { runIntervention } from "../components/intervention";
 import { formatLimitText, ZERO_IS_NONE } from "../components/limit-format";
 import type { InspectionItem } from "../components/inspection";
-import { rowSelection } from "../components/row-select";
 import { bind, bindText, t, type MessageKey } from "../i18n";
 import { renderError } from "./connections";
 import { parseLimitInput, TIME_UNITS } from "./server";
 import { formatDateTime, formatNumber } from "./tables-indexes";
+import { gateIntervention } from "../components/privileges";
 
 export type UserFilter = "all" | UserState;
 export const USER_FILTERS: UserFilter[] = [
@@ -66,6 +68,8 @@ export interface UsersDeps {
   askPassword: (record: ConnectionRecord) => Promise<string | null>;
   /** Mostra o item selecionado na Inspeção; null limpa. */
   inspect?: (build: (() => InspectionItem) | null) => void;
+  /** Abre o histórico de sessões gravado deste usuário em Sessões. */
+  openHistory?: (user: string) => void;
 }
 
 export interface UsersView {
@@ -86,7 +90,6 @@ export function createUsersView(
   let filter: UserFilter = "all";
   let search = "";
   const typed = new Map<number, string>();
-  const gridColumns = columnTools("users");
 
   const refreshLabel = bindText(el("span"), "users.refresh");
   const refreshButton = el(
@@ -102,15 +105,16 @@ export function createUsersView(
 
   const filterSelect = el("select", "field-input users-filter");
   filterSelect.name = "users-filter";
+  // As opções entram antes do bind: senão a primeira passada não acha nenhuma e o rótulo fica "all"
+  for (const value of USER_FILTERS)
+    filterSelect.append(
+      Object.assign(el("option", undefined, value), { value }),
+    );
   bind(filterSelect, (node) => {
     node.setAttribute("aria-label", t("users.filterLabel"));
     for (const option of [...node.options])
       option.textContent = t(`users.filter.${option.value}` as MessageKey);
   });
-  for (const value of USER_FILTERS)
-    filterSelect.append(
-      Object.assign(el("option", undefined, value), { value }),
-    );
   filterSelect.addEventListener("change", () => {
     filter = filterSelect.value as UserFilter;
     render();
@@ -131,6 +135,8 @@ export function createUsersView(
   status.hidden = true;
   const body = el("div", "ti-body users-body");
   body.hidden = true;
+  const loading = createLoadingArea({ timeoutMs: 120_000, onRetry: () => void view.refresh() });
+  loading.content.append(body);
   const root = el(
     "div",
     "users-view",
@@ -145,7 +151,7 @@ export function createUsersView(
     ),
     bindText(el("p", "muted lock-intro"), "users.intro"),
     status,
-    body,
+    loading.root,
   );
   bind(root, () => {
     if (current) render();
@@ -219,7 +225,10 @@ export function createUsersView(
       const own = objects?.users.find((x) => x.user === u.user)?.objects.filter((o) => o.kind === kind) ?? [];
       if (own.length) fields.push({ label: t(`users.objects.kind.${kind}` as MessageKey), value: objectsText(own) });
     }
-    return { kind: "user", title: u.user, fields, findings: [], actions: limitsBlock(u) };
+    const limits = limitsBlock(u);
+    const history = historyButton(u.user, deps.openHistory);
+    const actions = history || limits ? el("div", "user-inspect-actions", ...[history, limits].filter((x): x is HTMLElement => x !== null)) : null;
+    return { kind: "user", title: u.user, fields, findings: [], actions };
   }
 
   // --- Limites do usuário ---------------------------------------------------------------
@@ -314,10 +323,12 @@ export function createUsersView(
       const edit = el("button", "btn btn-small", t("users.limits.edit"));
       edit.type = "button";
       edit.dataset.action = "edit-user-limit";
+      gateIntervention(edit, deps.connectionId, `${info.engine}.user.set_${limit.name}`);
       edit.addEventListener("click", () => void changeLimit(info, limit, false));
       const reset = el("button", "btn btn-small", t("users.limits.reset"));
       reset.type = "button";
       reset.dataset.action = "reset-user-limit";
+      gateIntervention(reset, deps.connectionId, `${info.engine}.user.reset_${limit.name}`);
       reset.disabled = limit.user_value === null;
       reset.addEventListener("click", () => void changeLimit(info, limit, true));
       const row = el(
@@ -361,7 +372,9 @@ export function createUsersView(
       const known = limitInfo.get(key);
       if (known) paint(known);
       else {
-        section.append(el("p", "muted user-limits-body", t("users.limits.loading")));
+        const wait = createInlineLoading("users.limits.loading");
+        wait.classList.add("user-limits-body");
+        section.append(wait);
         void client.call("users.limits", { id: deps.connectionId(), user: u.user, host }).then((res) => {
           if (!res.ok) {
             section.querySelector(".user-limits-body")?.replaceWith(el("p", "rules-warning user-limits-body", t("users.limits.failed")));
@@ -411,6 +424,7 @@ export function createUsersView(
       enable.type = "button";
       enable.dataset.action = "enable-history-long";
       enable.title = t("users.objects.enableHint");
+      gateIntervention(enable, deps.connectionId, "mysql.perf.enable_history_long");
       enable.addEventListener("click", () => void enableHistory());
       parts.push(enable);
     }
@@ -440,91 +454,63 @@ export function createUsersView(
     return el("section", "server-card users-objects-section", ...parts);
   }
 
-  const selection = rowSelection(
-    (tr) => tr.dataset.user,
-    (key) => {
-      const user =
-        key === null
-          ? undefined
-          : current?.users.users.find((u) => u.user === key);
-      if (user) deps.inspect?.(() => userItem(user));
-      else deps.inspect?.(null);
-    },
-  );
+  let usersGrid: { signature: string; grid: DataGrid<UserActivity> } | null = null;
+
+  function userColumns(mysql: boolean): GridColumn<UserActivity>[] {
+    const count = (n: number | null): string => (n === null ? "—" : formatNumber(n));
+    return [
+      {
+        key: "user",
+        label: "users.col.user",
+        value: (u) => u.user,
+        render: (u) =>
+          el("span", "users-name", u.user, ...(u.registered === false ? [el("span", "muted", ` (${t("users.notRegistered")})`)] : [])),
+      },
+      {
+        key: "state",
+        label: "users.col.state",
+        value: (u) => t(`users.state.${u.state}` as MessageKey),
+        render: (u) => el("span", `users-state users-state-${u.state}`, t(`users.state.${u.state}` as MessageKey)),
+      },
+      { key: "last", label: "users.col.last", value: (u) => u.last_active_at ?? null, render: (u) => el("span", "users-last", lastText(u)) },
+      { key: "interactions", label: "users.col.interactions", numeric: true, value: (u) => u.interactions, render: (u) => count(u.interactions) },
+      ...(mysql
+        ? ([
+            { key: "connections", label: "users.col.connections", numeric: true, value: (u) => u.connections, render: (u) => count(u.connections) },
+            { key: "from", label: "users.col.from", value: (u) => u.hosts.join(", "), render: (u) => u.hosts.join(", ") || "—" },
+          ] satisfies GridColumn<UserActivity>[])
+        : ([{ key: "databases", label: "users.col.databases", numeric: true, value: (u) => u.databases, render: (u) => count(u.databases) }] satisfies GridColumn<UserActivity>[])),
+      { key: "aborted", label: "users.col.aborted", numeric: true, value: (u) => abortedBy(u.user) || 0, render: (u) => String(abortedBy(u.user) || "") },
+    ];
+  }
 
   function usersTable(users: UserActivity[]): HTMLElement {
     const mysql = current?.users.engine === "mysql";
-    const heads = [
-      t("users.col.user"),
-      t("users.col.state"),
-      t("users.col.last"),
-      t("users.col.interactions"),
-      ...(mysql
-        ? [t("users.col.connections"), t("users.col.from")]
-        : [t("users.col.databases")]),
-      t("users.col.aborted"),
-    ];
-    const rows = users.map((u) => {
-      const cells = [
-        el(
-          "td",
-          "users-name",
-          u.user,
-          ...(u.registered === false
-            ? [el("span", "muted", ` (${t("users.notRegistered")})`)]
-            : []),
-        ),
-        el(
-          "td",
-          undefined,
-          el(
-            "span",
-            `users-state users-state-${u.state}`,
-            t(`users.state.${u.state}` as MessageKey),
-          ),
-        ),
-        el("td", undefined, lastText(u)),
-        el(
-          "td",
-          "num",
-          u.interactions === null ? "—" : formatNumber(u.interactions),
-        ),
-        ...(mysql
-          ? [
-              el(
-                "td",
-                "num",
-                u.connections === null ? "—" : formatNumber(u.connections),
-              ),
-              el("td", undefined, u.hosts.join(", ") || "—"),
-            ]
-          : [
-              el(
-                "td",
-                "num",
-                u.databases === null ? "—" : formatNumber(u.databases),
-              ),
-            ]),
-        el("td", "num", String(abortedBy(u.user) || "")),
-      ];
-      const tr = el("tr", undefined, ...cells);
-      tr.dataset.user = u.user;
-      tr.dataset.state = u.state;
-      return tr;
-    });
-    const table = el(
-      "table",
-      "ti-table users-table",
-      el(
-        "thead",
-        undefined,
-        el("tr", undefined, ...heads.map((h) => el("th", undefined, h))),
-      ),
-      el("tbody", undefined, ...rows),
-    );
-    gridColumns.apply(table);
-    selection.attach(table);
-    return el("div", "ti-table-wrap", table);
+    const signature = mysql ? "mysql" : "postgresql";
+    if (!usersGrid || usersGrid.signature !== signature) {
+      usersGrid = {
+        signature,
+        grid: createDataGrid<UserActivity>({
+          id: "users",
+          // Exportar na barra da grade, com módulo e tabela no arquivo
+          exportOrigin: () => ({ module: diagnosticsModule("users"), table: t("tableExport.tables.users") }),
+          exportClient: client,
+          // Origem e conexões feitas ficam no seletor de colunas, para a grade caber com a Inspeção aberta
+          defaultHidden: ["connections", "from"],
+          columns: userColumns(mysql),
+          rowKey: (u) => u.user,
+          rowAttrs: (u) => ({ user: u.user, state: u.state }),
+          tableClass: "users-table",
+          rowSignature: (u) => JSON.stringify([u, abortedBy(u.user)]),
+          onSelect(user) {
+            if (user) deps.inspect?.(() => userItem(user));
+            else deps.inspect?.(null);
+          },
+        }),
+      };
+    }
+    usersGrid.grid.setRows(users);
+    return el("div", "ti-table-wrap", usersGrid.grid.root);
   }
 
   function abortedSection(): HTMLElement | null {
@@ -552,46 +538,31 @@ export function createUsersView(
       parts.push(el("p", "diag-empty", t("users.abortedNone")));
     } else {
       parts.push(el("p", "muted", t("users.abortedIntro")));
-      const head = el(
-        "tr",
-        undefined,
-        ...(
-          ["at", "session", "user", "from", "database", "reason"] as const
-        ).map((k) =>
-          el("th", undefined, t(`users.abortCol.${k}` as MessageKey)),
-        ),
+      type Entry = (typeof errorLog.entries)[number];
+      const cell = (v: string | null | undefined): string => v || "—";
+      const grid = createDataGrid<Entry & { index: number }>({
+        id: "users-aborted",
+        // Exportar na barra da grade, com módulo e tabela no arquivo
+        exportOrigin: () => ({ module: diagnosticsModule("users"), table: t("tableExport.tables.usersAborted") }),
+        exportClient: client,
+        columns: [
+          { key: "at", label: "users.abortCol.at", value: (e) => e.at ?? null, render: (e) => (e.at ? formatDateTime(e.at) : "—") },
+          { key: "session", label: "users.abortCol.session", numeric: true, value: (e) => e.thread_id, render: (e) => (e.thread_id === null ? "—" : String(e.thread_id)) },
+          { key: "user", label: "users.abortCol.user", value: (e) => e.user, render: (e) => cell(e.user) },
+          { key: "from", label: "users.abortCol.from", value: (e) => e.host, render: (e) => cell(e.host) },
+          { key: "database", label: "users.abortCol.database", value: (e) => e.database, render: (e) => cell(e.database) },
+          { key: "reason", label: "users.abortCol.reason", value: (e) => abortReasonText(e), render: (e) => abortReasonText(e) },
+        ],
+        rowKey: (e) => String(e.index),
+        rowAttrs: (e) => ({ kind: e.kind, reason: e.reason }),
+        tableClass: "users-aborted",
+      });
+      grid.setRows(
+        errorLog.entries
+          .map((e, index) => ({ ...e, index }))
+          .filter((e) => e.kind === "aborted_connection" || e.kind === "auth_failed"),
       );
-      const rows = errorLog.entries
-        .filter(
-          (e) => e.kind === "aborted_connection" || e.kind === "auth_failed",
-        )
-        .map((e) => {
-          const tr = el(
-            "tr",
-            undefined,
-            el("td", undefined, e.at ? formatDateTime(e.at) : "—"),
-            el("td", "num", e.thread_id === null ? "—" : String(e.thread_id)),
-            el("td", undefined, e.user || "—"),
-            el("td", undefined, e.host || "—"),
-            el("td", undefined, e.database || "—"),
-            el("td", undefined, abortReasonText(e)),
-          );
-          tr.dataset.kind = e.kind;
-          tr.dataset.reason = e.reason;
-          return tr;
-        });
-      parts.push(
-        el(
-          "div",
-          "ti-table-wrap",
-          el(
-            "table",
-            "ti-table users-aborted",
-            el("thead", undefined, head),
-            el("tbody", undefined, ...rows),
-          ),
-        ),
-      );
+      parts.push(el("div", "ti-table-wrap", grid.root));
       if (errorLog.truncated)
         parts.push(el("p", "muted", t("users.abortedTruncated")));
     }
@@ -691,7 +662,6 @@ export function createUsersView(
     async refresh() {
       limitInfo.clear();
       refreshButton.disabled = true;
-      bindText(refreshLabel, "users.refreshing");
       status.hidden = true;
       const res = await call("users.list", {});
       let result: UsersResult | null = null;
@@ -706,9 +676,20 @@ export function createUsersView(
         render();
       }
       refreshButton.disabled = false;
-      bindText(refreshLabel, "users.refresh");
       return result;
     },
   };
+  view.refresh = withLoadingArea(loading, view.refresh, () => t("users.loadingStep"));
   return view;
+}
+
+/** Botão "Ver histórico de sessões" da Inspeção de um usuário; some sem o destino. */
+export function historyButton(user: string, open: ((user: string) => void) | undefined): HTMLElement | null {
+  if (!open || !user) return null;
+  const button = el("button", "btn btn-small", icon(History), el("span", undefined, t("users.openHistory")));
+  button.type = "button";
+  button.dataset.action = "open-user-history";
+  button.dataset.user = user;
+  button.addEventListener("click", () => open(user));
+  return button;
 }

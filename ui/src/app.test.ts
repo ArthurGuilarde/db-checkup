@@ -153,6 +153,7 @@ describe("startApp", () => {
       "settings.get": () => ({ ok: true, result: { language: "pt", supported_languages: ["pt", "en"] } }),
       "app.info": () => ({ ok: true, result: info }),
       "connections.list": () => ({ ok: true, result: [other, conn] }),
+      "connections.close": () => ({ ok: true, result: null }),
       "connections.open": () => ({
         ok: true,
         result: {
@@ -164,7 +165,11 @@ describe("startApp", () => {
       "rules.status": () => ({ ok: true, result: { active: null, builtin: null, imported: null, errors: [] } }),
     });
     const layout = await startApp(root, client);
+    // Clicar na conexão já liga; Desconectar e Conectar de novo leva ao diagnóstico
     root.querySelector<HTMLElement>('.conn-item[data-id="7"]')?.click();
+    await vi.waitFor(() => expect(root.querySelector('[data-action="close"]')).not.toBeNull());
+    root.querySelector<HTMLElement>('[data-action="close"]')?.click();
+    await vi.waitFor(() => expect(root.querySelector('[data-action="open"]:not([disabled])')).not.toBeNull());
     root.querySelector<HTMLElement>('[data-action="open"]')?.click();
     await vi.waitFor(() => expect(layout.main.querySelector("[data-connection]")).not.toBeNull());
     expect(layout.main.querySelector<HTMLElement>("[data-connection]")?.dataset.connection).toBe("7");
@@ -190,6 +195,7 @@ describe("startApp", () => {
     });
     const layout = await startApp(root, client);
     root.querySelector<HTMLElement>('.conn-item[data-id="7"]')?.click();
+    await vi.waitFor(() => expect(layout.main.querySelector(".conn-detail")).not.toBeNull());
     root.querySelector<HTMLElement>('[data-action="open"]')?.click();
     await vi.waitFor(() => expect(layout.main.querySelector(".conn-status-error")).not.toBeNull());
     expect(layout.main.querySelector(".conn-detail")).not.toBeNull();

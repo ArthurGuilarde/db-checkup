@@ -1,8 +1,10 @@
 import { Check, Copy, ExternalLink } from "lucide";
 import type { Finding, IndexInfo, SchemaRelation, SchemaTable, TablesIndexesResult } from "../bridge/commands";
-import { bind, bindText, t, type MessageKey } from "../i18n";
+import { bind, bindAttr, bindText, t, type MessageKey } from "../i18n";
 import { findingsByObject, formatBytes, formatNumber, indexKey, quality, tableKey } from "../screens/tables-indexes";
 import { el } from "./dom";
+import { setupTabs } from "./tabs";
+import { createInlineLoading } from "./loading";
 import { copyText } from "./finding";
 import { icon } from "./icons";
 import { showToast } from "./toast";
@@ -69,8 +71,10 @@ export function createErInspector(options: ErInspectorOptions = {}): ErInspector
     return button;
   });
   const tabs = el("div", "er-insp-tabs", ...tabButtons);
-  tabs.setAttribute("role", "tablist");
+  bindAttr(tabs, "aria-label", "erDiagram.inspector.tabsLabel");
+  const tabsKeys = setupTabs(tabs);
   const body = el("div", "er-insp-body");
+  body.setAttribute("role", "tabpanel");
   const root = el("div", "er-inspector", title, tabs, body);
   root.hidden = true;
 
@@ -158,7 +162,7 @@ export function createErInspector(options: ErInspectorOptions = {}): ErInspector
     open.addEventListener("click", () => options.openIndexes?.(current.schema, current.name));
     const note = (text: MessageKey, warning = false): HTMLElement => bindText(el("p", warning ? "rules-warning" : "muted"), text);
     if (usage === "loading") {
-      host.append(note("erDiagram.inspector.loadingUsage"));
+      host.append(createInlineLoading("erDiagram.inspector.loadingUsage"));
     } else if (usage === null) {
       host.append(note("erDiagram.inspector.usageFailed", true));
     }
@@ -206,6 +210,9 @@ export function createErInspector(options: ErInspectorOptions = {}): ErInspector
     if (!current) return;
     title.replaceChildren(techName(key(current.schema, current.name)));
     for (const button of tabButtons) button.setAttribute("aria-selected", String(button.dataset.tab === tab));
+    tabsKeys.sync();
+    const selectedTab = tabButtons.find((b) => b.dataset.tab === tab);
+    if (selectedTab) tabsKeys.linkPanel(selectedTab, body);
     body.dataset.tab = tab;
     if (tab === "columns") body.replaceChildren(columnsTab(current));
     else if (tab === "relations") body.replaceChildren(relationsTab(current));

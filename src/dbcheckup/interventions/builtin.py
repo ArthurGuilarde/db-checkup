@@ -113,6 +113,86 @@ MYSQL_TERMINATE = register(
     )
 )
 
+# --- Sessões em lote ----------------------------------------------------------------
+
+CANCEL_MANY_TITLE = {
+    "pt": "Cancelar as consultas das sessões marcadas",
+    "en": "Cancel the queries of the selected sessions",
+}
+TERMINATE_MANY_TITLE = {
+    "pt": "Encerrar as sessões marcadas",
+    "en": "Terminate the selected sessions",
+}
+MANY_NOTE = {
+    "pt": " Roda um comando por sessão, na ordem da lista; se uma sessão já tinha saído, o erro "
+    "fica no passo dela e as outras seguem.",
+    "en": " Runs one command per session, in list order; if a session had already gone, the error "
+    "stays on its step and the others go on.",
+}
+
+
+def _many(texts: dict[str, str]) -> dict[str, str]:
+    return {lang: texts[lang] + MANY_NOTE[lang] for lang in ("pt", "en")}
+
+
+def _batch(base: Intervention, title: dict[str, str], description: dict[str, str]) -> Intervention:
+    """A mesma intervenção de sessão, para várias sessões de uma vez."""
+    return register(
+        Intervention(
+            id=f"{base.id}_many",
+            engine=base.engine,
+            title=title,
+            description=description,
+            effect=_many(dict(base.effect)),
+            sql=base.sql,
+            params=(Param("pid", "ints", minimum=0),),
+            docs=base.docs,
+            session_param="pid",
+            repeat_param="pid",
+            keep_going=True,
+        )
+    )
+
+
+PG_CANCEL_MANY = _batch(
+    PG_CANCEL,
+    CANCEL_MANY_TITLE,
+    {
+        "pt": "Pede ao PostgreSQL para cancelar a consulta atual de cada sessão marcada (pid) com "
+        "pg_cancel_backend. Cada comando devolve true quando o pedido foi enviado.",
+        "en": "Asks PostgreSQL to cancel the current query of each selected session (pid) with "
+        "pg_cancel_backend. Each command returns true when the request was sent.",
+    },
+)
+PG_TERMINATE_MANY = _batch(
+    PG_TERMINATE,
+    TERMINATE_MANY_TITLE,
+    {
+        "pt": "Pede ao PostgreSQL para encerrar cada sessão marcada (pid) com "
+        "pg_terminate_backend. Devolve false para a sessão que já tinha saído.",
+        "en": "Asks PostgreSQL to terminate each selected session (pid) with "
+        "pg_terminate_backend. Returns false for a session that had already gone.",
+    },
+)
+MYSQL_CANCEL_MANY = _batch(
+    MYSQL_CANCEL,
+    CANCEL_MANY_TITLE,
+    {
+        "pt": "Pede ao MySQL para interromper o comando atual de cada sessão marcada "
+        "(id da conexão) com KILL QUERY.",
+        "en": "Asks MySQL to stop the current statement of each selected session (connection id) "
+        "with KILL QUERY.",
+    },
+)
+MYSQL_TERMINATE_MANY = _batch(
+    MYSQL_TERMINATE,
+    TERMINATE_MANY_TITLE,
+    {
+        "pt": "Pede ao MySQL para encerrar cada sessão marcada (id da conexão) com KILL.",
+        "en": "Asks MySQL to terminate each selected session (connection id) with KILL.",
+    },
+)
+
 # --- Índices e tabelas -------------------------------------------------------------
 
 # manutenção pode demorar em tabela grande: uma hora, em vez dos 15 s das leituras

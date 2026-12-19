@@ -227,3 +227,36 @@ describe("clicar na linha abre a Inspeção", () => {
     document.body.replaceChildren();
   });
 });
+
+describe("Grade única", () => {
+  it("Os acessos recentes usam a grade única", async () => {
+    const { view } = setup({ "logs.access": () => ({ ok: true, result: result(accessLog()) }) });
+    await view.refresh();
+    expect(view.root.querySelector('[data-grid="access-log"] .dg-toolbar')).not.toBeNull();
+    // ordenar, mover, redimensionar, escolher colunas e paginar: tudo do componente único
+    expect(view.root.querySelector('[data-grid="access-log"] [data-action="choose-columns"]')).not.toBeNull();
+    expect(view.root.querySelector('[data-grid="access-log"] [data-action="page-size"]')).not.toBeNull();
+  });
+});
+
+describe("Carregamento padrão", () => {
+  it("Lê com o indicador da área (etapa, botão sem 'Lendo...') e termina limpo", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { view } = setup({ "logs.access": async () => {
+      await gate;
+      return { ok: true, result: result(accessLog()) };
+    } });
+    const pending = view.refresh();
+    const area = view.root.querySelector(".loading-area");
+    expect(area?.getAttribute("data-state")).toBe("loading");
+    expect(area?.querySelector(".loading-step")?.textContent).toBe("Lendo o log de acessos");
+    expect(view.root.querySelector('[data-action="refresh-access-log"]')?.textContent).toBe("Atualizar");
+    release();
+    await pending;
+    expect(area?.getAttribute("data-state")).toBe("idle");
+  });
+});
+

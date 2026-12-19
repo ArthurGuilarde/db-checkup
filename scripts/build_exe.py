@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,6 +27,32 @@ NAME = "DB-Checkup.exe" if sys.platform == "win32" else "DB-Checkup"
 def run(cmd: list[str], cwd: Path) -> None:
     print("$", " ".join(cmd), flush=True)
     subprocess.run(cmd, cwd=cwd, check=True)
+
+
+def expected_version() -> str:
+    """Versão declarada no pyproject.toml: a única fonte da versão do app."""
+    with (ROOT / "pyproject.toml").open("rb") as fh:
+        return str(tomllib.load(fh)["project"]["version"])
+
+
+def installed_version() -> str | None:
+    try:
+        return version("dbcheckup")
+    except PackageNotFoundError:
+        return None
+
+
+def ensure_version(expected: str) -> None:
+    """O .exe leva a versão dos metadados instalados (copy_metadata), não do pyproject.
+
+    Se o ambiente foi instalado antes da troca de versão, o .exe sairia com a versão velha.
+    """
+    found = installed_version()
+    if found != expected:
+        sys.exit(
+            f"Versão instalada do dbcheckup ({found}) difere do pyproject.toml ({expected}): "
+            "rode `uv sync --group build` e gere de novo."
+        )
 
 
 def build_ui() -> None:
@@ -67,10 +95,14 @@ def check(exe: Path) -> dict[str, object]:
 
 
 def main() -> None:
+    expected = expected_version()
+    ensure_version(expected)
     if "--skip-ui" not in sys.argv:
         build_ui()
     exe = build_exe()
     report = check(exe)
+    if report.get("version") != expected:
+        sys.exit(f"O executável gerado diz versão {report.get('version')}, esperado {expected}.")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     (DIST / "build-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 

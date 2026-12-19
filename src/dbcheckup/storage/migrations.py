@@ -209,4 +209,144 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        10,
+        "escuta de tabelas: conjuntos e eventos",
+        (
+            """
+            CREATE TABLE listen_sets (
+                id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                connection_id  INTEGER NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
+                name           TEXT NOT NULL,
+                tables         TEXT NOT NULL,          -- lista JSON de "schema.tabela"
+                created_at     TEXT NOT NULL,          -- UTC, ISO 8601 com segundos
+                UNIQUE (connection_id, name)
+            )
+            """,
+            # quem tocou a tabela em cada leitura; o SQL é cortado e fica só neste computador
+            """
+            CREATE TABLE listen_events (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                set_id       INTEGER NOT NULL REFERENCES listen_sets (id) ON DELETE CASCADE,
+                sampled_at   TEXT NOT NULL,            -- UTC, ISO 8601 com segundos
+                kind         TEXT NOT NULL,            -- access | lock | wait | mdl | mdl_wait
+                table_name   TEXT NOT NULL,
+                pid          INTEGER NOT NULL,
+                user_name    TEXT NOT NULL,
+                host         TEXT NOT NULL,
+                application  TEXT NOT NULL,
+                state        TEXT NOT NULL,
+                detail       TEXT NOT NULL,
+                query        TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX listen_events_set ON listen_events (set_id, sampled_at)",
+        ),
+    ),
+    Migration(
+        11,
+        "escuta de tabelas: I/O por tabela",
+        (
+            # diferença entre duas leituras dos contadores do servidor, só números
+            """
+            CREATE TABLE listen_io (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                set_id      INTEGER NOT NULL REFERENCES listen_sets (id) ON DELETE CASCADE,
+                sampled_at  TEXT NOT NULL,             -- UTC, ISO 8601 com segundos
+                table_name  TEXT NOT NULL,
+                reads       INTEGER NOT NULL,
+                writes      INTEGER NOT NULL,
+                disk_reads  INTEGER NOT NULL
+            )
+            """,
+            "CREATE INDEX listen_io_set ON listen_io (set_id, sampled_at)",
+        ),
+    ),
+    Migration(
+        12,
+        "acompanhar consulta: acompanhamentos, versões e execuções",
+        (
+            # digest do servidor nos snapshots (vazio nos antigos)
+            "ALTER TABLE query_snapshot_items ADD COLUMN digest TEXT",
+            """
+            CREATE TABLE trackings (
+                id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                connection_id  INTEGER NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
+                name           TEXT NOT NULL,
+                mode           TEXT NOT NULL CHECK (mode IN ('digest', 'text')),
+                snippet        TEXT NOT NULL DEFAULT '',   -- trecho do texto (modo text)
+                active         INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+                created_at     TEXT NOT NULL,              -- UTC, ISO 8601 com segundos
+                UNIQUE (connection_id, name)
+            )
+            """,
+            # só texto normalizado e contagens: o exemplo vem sem valores
+            """
+            CREATE TABLE tracking_versions (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                tracking_id      INTEGER NOT NULL REFERENCES trackings (id) ON DELETE CASCADE,
+                number           INTEGER NOT NULL,
+                query_key        TEXT NOT NULL DEFAULT '',  -- chave da aba Consultas
+                digest           TEXT,                      -- MySQL DIGEST ou PostgreSQL queryid
+                schema_name      TEXT NOT NULL DEFAULT '',
+                sql_text         TEXT NOT NULL,
+                example          TEXT,
+                tables           TEXT NOT NULL DEFAULT '[]', -- lista JSON de {schema, name}
+                role             TEXT NOT NULL CHECK (role IN ('previous', 'current', 'older')),
+                first_seen       TEXT,
+                last_seen        TEXT,
+                base_executions  INTEGER NOT NULL DEFAULT 0, -- resumo importado da aba Consultas
+                base_mean_ms     REAL NOT NULL DEFAULT 0,
+                base_max_ms      REAL NOT NULL DEFAULT 0,
+                base_rows_read   INTEGER NOT NULL DEFAULT 0,
+                UNIQUE (tracking_id, number)
+            )
+            """,
+            "CREATE INDEX tracking_versions_digest ON tracking_versions (digest)",
+            """
+            CREATE TABLE tracking_suggestions (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                tracking_id  INTEGER NOT NULL REFERENCES trackings (id) ON DELETE CASCADE,
+                digest       TEXT NOT NULL,
+                query_key    TEXT NOT NULL DEFAULT '',
+                schema_name  TEXT NOT NULL DEFAULT '',
+                sql_text     TEXT NOT NULL,
+                tables       TEXT NOT NULL DEFAULT '[]',
+                calls        INTEGER NOT NULL DEFAULT 0,
+                mean_ms      REAL NOT NULL DEFAULT 0,
+                max_ms       REAL NOT NULL DEFAULT 0,
+                rows_read    INTEGER NOT NULL DEFAULT 0,
+                status       TEXT NOT NULL DEFAULT 'pending'
+                             CHECK (status IN ('pending', 'ignored', 'accepted')),
+                seen_at      TEXT NOT NULL,
+                UNIQUE (tracking_id, digest)
+            )
+            """,
+            """
+            CREATE TABLE tracking_executions (
+                id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                connection_id  INTEGER NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
+                tracking_id    INTEGER NOT NULL REFERENCES trackings (id) ON DELETE CASCADE,
+                version_id     INTEGER NOT NULL REFERENCES tracking_versions (id) ON DELETE CASCADE,
+                started_at     TEXT NOT NULL,              -- UTC, ISO 8601 com segundos
+                ended_at       TEXT NOT NULL,
+                duration_ms    REAL NOT NULL,              -- no lote, a média de cada execução
+                rows_read      INTEGER,
+                rows_sent      INTEGER,
+                rows_affected  INTEGER,
+                rows_locked    INTEGER,
+                tables_locked  INTEGER,
+                session_pid    INTEGER,
+                origin         TEXT NOT NULL CHECK (origin IN ('execution', 'batch', 'history')),
+                batch_count    INTEGER NOT NULL DEFAULT 1, -- quantas execuções o lote soma
+                source_key     TEXT NOT NULL,              -- sem repetir a execução
+                UNIQUE (version_id, source_key)
+            )
+            """,
+            "CREATE INDEX tracking_executions_tracking ON tracking_executions "
+            "(tracking_id, ended_at)",
+            "CREATE INDEX tracking_executions_connection ON tracking_executions "
+            "(connection_id, ended_at)",
+        ),
+    ),
 )

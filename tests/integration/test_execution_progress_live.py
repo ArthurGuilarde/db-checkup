@@ -49,7 +49,9 @@ def big_table(any_db: SampleDatabase) -> Iterator[str]:
                 f"CREATE TABLE {TABLE} (id INT PRIMARY KEY AUTO_INCREMENT, c CHAR(32))"
             )
             session.fetch_all(
-                f"INSERT INTO {TABLE} (c) SELECT MD5(RAND()) FROM information_schema.columns a, "
+                # MD5() não existe no MySQL 9.7 e 26.10; SHA2 existe em todas as versões
+                f"INSERT INTO {TABLE} (c) SELECT LEFT(SHA2(RAND(), 256), 32) "
+                "FROM information_schema.columns a, "
                 "information_schema.columns b LIMIT 500000"
             )
             yield f"ALTER TABLE {TABLE} ADD INDEX ix_progresso (c)"

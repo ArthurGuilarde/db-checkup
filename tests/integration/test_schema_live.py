@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dbcheckup.dbaccess import ConnectionParams, open_session
-from dbcheckup.schema import SchemaView, read_schema
+from dbcheckup.schema import SchemaView, read_schema, read_schema_names
 from testenv.settings import SampleDatabase
 
 
@@ -65,3 +65,25 @@ def test_schema_ddl_is_faithful(any_db: SampleDatabase) -> None:
     assert orders["ddl"].startswith("CREATE TABLE")
     assert "customer_id" in orders["ddl"]
     assert "idx_orders_status_created" in orders["ddl"]
+
+
+def test_names_tree_is_light_and_matches_full_schema(any_db: SampleDatabase) -> None:
+    """A consulta leve de nomes, nos dois bancos, bate com o esquema completo."""
+    session = open_session(
+        ConnectionParams(
+            engine="postgresql" if any_db.engine == "postgresql" else "mysql",
+            host=any_db.host,
+            port=any_db.port,
+            username=any_db.user,
+            password=any_db.password,
+            database=any_db.database,
+        )
+    )
+    try:
+        names = read_schema_names(session)
+    finally:
+        session.close()
+    light = {(s["name"], t) for s in names["schemas"] for t in s["tables"]}
+    full = {(t["schema"], t["name"]) for t in _read(any_db)["tables"]}
+    assert light == full
+    assert {"orders", "customers"} <= {t for _, t in light}

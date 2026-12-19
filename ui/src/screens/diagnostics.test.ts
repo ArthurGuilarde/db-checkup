@@ -74,12 +74,16 @@ describe("abas", () => {
     screen.show();
     expect([...layout.main.querySelectorAll(".diag-tab")].map((b) => b.textContent)).toEqual([
       "Inventário",
-      "Clientes",
+      "Sessões",
       "Logs de acesso",
       "Bloqueios",
       "Servidor",
       "Usuários",
+      "Acessos",
       "Consultas",
+      "Auditoria",
+      "Escuta",
+      "Acompanhar",
       "Achados",
     ]);
     expect(layout.main.querySelector('[data-tab="tables-indexes"]')?.getAttribute("aria-selected")).toBe("true");
@@ -89,6 +93,22 @@ describe("abas", () => {
     layout.main.querySelector<HTMLElement>('[data-tab="overview"]')?.click();
     layout.main.querySelector<HTMLElement>('[data-tab="tables-indexes"]')?.click();
     expect(calls.filter(([c]) => c === "inventory.tables_indexes")).toHaveLength(1);
+  });
+
+  it("Exportar/imprimir ficam no cabeçalho e o pacote de regras só aparece em Achados", () => {
+    const { layout, screen } = setup({
+      "inventory.tables_indexes": () => ({ ok: true, result: tablesIndexesResult() }),
+    });
+    screen.show();
+    const tabs = layout.main.querySelector(".diag-tabs");
+    expect(tabs?.querySelector(".report-export")).toBeNull();
+    expect(layout.main.querySelector(".conn-detail-header .report-export")).not.toBeNull();
+    const rules = layout.main.querySelector<HTMLElement>(".rules-package");
+    expect(rules?.hidden).toBe(true);
+    layout.main.querySelector<HTMLElement>('[data-tab="overview"]')?.click();
+    expect(rules?.hidden).toBe(false);
+    layout.main.querySelector<HTMLElement>('[data-tab="clients"]')?.click();
+    expect(rules?.hidden).toBe(true);
   });
 
   it("show(id, aba) abre direto na aba; trocar de conexão lê a nova", async () => {
@@ -106,7 +126,7 @@ describe("abas", () => {
 });
 
 describe("aba de bloqueios", () => {
-  it("abre lendo os bloqueios; sair da aba desliga a atualização automática", async () => {
+  it("Abre lendo os bloqueios; sair da aba mantém a atualização automática em segundo plano", async () => {
     const { layout, screen, calls } = setup({
       "diagnostics.run": () => ({ ok: true, result: diagnosticsResult({ area: "locks", findings: [] }) }),
     });
@@ -116,7 +136,8 @@ describe("aba de bloqueios", () => {
     screen.locks()?.setAuto(5);
     expect(layout.main.querySelector<HTMLInputElement>('input[name="auto-refresh"]')?.checked).toBe(true);
     layout.main.querySelector<HTMLElement>('[data-tab="overview"]')?.click();
-    expect(layout.main.querySelector<HTMLInputElement>('input[name="auto-refresh"]')?.checked).toBe(false);
+    expect(layout.main.querySelector<HTMLInputElement>('input[name="auto-refresh"]')?.checked).toBe(true);
+    screen.locks()?.stop();
   });
 });
 

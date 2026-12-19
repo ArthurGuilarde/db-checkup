@@ -82,7 +82,7 @@ def test_bad_values_and_missing_account_are_refused(
 
 
 def test_every_user_limit_has_both_languages_when_text_and_docs() -> None:
-    items = [i for i in all_interventions() if ".user." in i.id]
+    items = [i for i in all_interventions() if ".user." in i.id and ".access." not in i.id]
     assert len(items) == 2 * (4 + 3)
     for item in items:
         assert item.applies

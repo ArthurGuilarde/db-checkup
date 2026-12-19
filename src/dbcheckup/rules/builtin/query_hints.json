@@ -1,0 +1,122 @@
+[
+  {
+    "id": "commit",
+    "match": "^(commit|end)\\b",
+    "title": {
+      "pt": "COMMIT / END",
+      "en": "COMMIT"
+    },
+    "meaning": {
+      "pt": "Fecha uma transação. Aparecer no topo não quer dizer que existe um SQL lento: costuma ser sinal de muitas transações pequenas, cada uma gravando o log em disco ao fechar (flush). O tempo total soma todas elas. Agrupar várias alterações na mesma transação reduz esse custo.",
+      "en": "Closes a transaction. Showing at the top does not mean a slow SQL: it usually means many small transactions, each flushing the log to disk when it closes. The total time adds them all up. Grouping several changes in one transaction lowers this cost."
+    }
+  },
+  {
+    "id": "rollback",
+    "match": "^rollback\\b(?!\\s+to\\b)",
+    "title": {
+      "pt": "ROLLBACK",
+      "en": "ROLLBACK"
+    },
+    "meaning": {
+      "pt": "Desfaz uma transação. Muitos ROLLBACK costumam vir de erros da aplicação (conflito, deadlock, tempo esgotado) ou de testes de conexão que abrem e desistem. Vale ver quem abre essas transações e por que desiste.",
+      "en": "Undoes a transaction. Many ROLLBACKs usually come from application errors (conflict, deadlock, timeout) or from connection checks that open and give up. Look at who opens these transactions and why they give up."
+    }
+  },
+  {
+    "id": "begin",
+    "match": "^(begin|start\\s+transaction)\\b",
+    "title": {
+      "pt": "BEGIN / START TRANSACTION",
+      "en": "BEGIN / START TRANSACTION"
+    },
+    "meaning": {
+      "pt": "Abre uma transação. É barata sozinha; o custo está no que vem depois dela. Muitas execuções mostram só que a aplicação trabalha em transações curtas.",
+      "en": "Opens a transaction. It is cheap by itself; the cost is in what comes after. Many executions only show that the application works in short transactions."
+    }
+  },
+  {
+    "id": "savepoint",
+    "match": "^(savepoint|release\\s+savepoint|rollback\\s+to)\\b",
+    "title": {
+      "pt": "SAVEPOINT",
+      "en": "SAVEPOINT"
+    },
+    "meaning": {
+      "pt": "Marca um ponto dentro da transação para desfazer só uma parte. Muitos savepoints vêm do driver ou do framework, que os cria sozinho a cada comando. Em excesso, pesam no PostgreSQL.",
+      "en": "Marks a point inside a transaction to undo only part of it. Many savepoints come from the driver or framework creating them on every statement. In excess they weigh on PostgreSQL."
+    }
+  },
+  {
+    "id": "set",
+    "match": "^set\\b",
+    "title": {
+      "pt": "SET",
+      "en": "SET"
+    },
+    "meaning": {
+      "pt": "Ajusta uma configuração da sessão (autocommit, fuso horário, charset). A aplicação costuma mandar isso toda vez que pega uma conexão do pool. Muitas execuções indicam conexões sendo recriadas ou reinicializadas o tempo todo.",
+      "en": "Changes a session setting (autocommit, time zone, charset). The application usually sends this every time it takes a connection from the pool. Many executions mean connections are being recreated or reset all the time."
+    }
+  },
+  {
+    "id": "show",
+    "match": "^show\\b",
+    "title": {
+      "pt": "SHOW",
+      "en": "SHOW"
+    },
+    "meaning": {
+      "pt": "Lê uma configuração ou um status do servidor. Em geral vem de ferramentas de monitoramento, painéis e drivers. Muitas execuções indicam um monitor consultando com frequência.",
+      "en": "Reads a server setting or status. It usually comes from monitoring tools, dashboards and drivers. Many executions mean a monitor polling often."
+    }
+  },
+  {
+    "id": "check_select",
+    "match": "^select\\s+(1|\\?|\\$1|version\\(\\)|@@[a-z_.]+|current_(database|schema|user)(\\(\\))?|now\\(\\)|current_timestamp)\\s*(;|$|as\\b|limit\\b|from\\s+dual\\b)",
+    "title": {
+      "pt": "SELECT de verificação",
+      "en": "Verification SELECT"
+    },
+    "meaning": {
+      "pt": "Teste de conexão ou leitura de uma informação simples (SELECT 1, SELECT version()). O pool de conexões ou o driver faz isso para saber se a conexão está viva. É barato, mas milhões de execuções somam; veja se o pool testa a conexão com mais frequência que o necessário.",
+      "en": "Connection check or a read of a simple value (SELECT 1, SELECT version()). The connection pool or driver does this to know the connection is alive. It is cheap, but millions of executions add up; check whether the pool tests connections more often than needed."
+    }
+  },
+  {
+    "id": "session_cleanup",
+    "match": "^(deallocate|discard|reset)\\b",
+    "title": {
+      "pt": "DEALLOCATE / DISCARD",
+      "en": "DEALLOCATE / DISCARD"
+    },
+    "meaning": {
+      "pt": "Limpa comandos preparados ou o estado da sessão. Vem do driver ou do pool ao devolver a conexão. Muitas execuções acompanham muitas conexões reaproveitadas.",
+      "en": "Cleans up prepared statements or session state. It comes from the driver or pool when a connection is returned. Many executions go with many reused connections."
+    }
+  },
+  {
+    "id": "maintenance",
+    "match": "^(analyze|vacuum|optimize\\s+table|analyze\\s+table)\\b",
+    "title": {
+      "pt": "Manutenção (ANALYZE, VACUUM, OPTIMIZE)",
+      "en": "Maintenance (ANALYZE, VACUUM, OPTIMIZE)"
+    },
+    "meaning": {
+      "pt": "Manutenção das tabelas: atualiza estatísticas ou reorganiza o espaço. Pesa de verdade quando roda em tabelas grandes ou em horário de uso; confira se é a rotina programada.",
+      "en": "Table maintenance: updates statistics or reorganizes space. It weighs when run on large tables or during busy hours; check that it is the scheduled routine."
+    }
+  },
+  {
+    "id": "catalog_read",
+    "match": "\\b(information_schema|pg_catalog|performance_schema|sys)\\.",
+    "title": {
+      "pt": "Leitura do catálogo do banco",
+      "en": "Database catalog read"
+    },
+    "meaning": {
+      "pt": "Consulta as tabelas internas do banco (lista de tabelas, colunas, sessões). Costuma vir de clientes gráficos, ORMs e ferramentas de monitoramento. Se pesa, veja qual ferramenta está lendo o catálogo e com que frequência.",
+      "en": "Queries the database's internal tables (table list, columns, sessions). It usually comes from graphical clients, ORMs and monitoring tools. If it weighs, find which tool is reading the catalog and how often."
+    }
+  }
+]

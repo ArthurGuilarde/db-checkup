@@ -94,7 +94,7 @@ const noLog: ErrorLogResult = {
   truncated: false,
 };
 
-function setup(handlers: Record<string, Handler>) {
+function setup(handlers: Record<string, Handler>, openHistory?: (user: string) => void) {
   const { client, calls } = fakeClient(handlers);
   const inspected: (InspectionItem | null)[] = [];
   const view = createUsersView(client, {
@@ -102,6 +102,7 @@ function setup(handlers: Record<string, Handler>) {
     connection: () => record,
     askPassword: vi.fn(),
     inspect: (build) => inspected.push(build ? build() : null),
+    ...(openHistory ? { openHistory } : {}),
   });
   document.body.append(view.root);
   return { view, calls, inspected };
@@ -145,6 +146,25 @@ describe("aba Usuários", () => {
     expect(filterUsers(users, "all", "").length).toBe(3);
   });
 
+  it("O seletor de estado mostra rótulos traduzidos, não o código", () => {
+    const { view } = setup({});
+    const select = view.root.querySelector<HTMLSelectElement>(".users-filter") as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(["Todos", "Ativos", "Parados", "Inativos", "Sem dados"]);
+  });
+
+  it("No MySQL, Origem e Conexões feitas começam escondidas", async () => {
+    const { view } = setup({
+      "users.list": () => ({ ok: true, result: result(info({ engine: "mysql", source: "performance_schema" })) }),
+      "users.error_log": () => ({ ok: true, result: noLog }),
+    });
+    await view.refresh();
+    const heads = [...view.root.querySelectorAll<HTMLElement>(".users-table thead th")].map((th) => th.dataset.col);
+    expect(heads).toContain("aborted");
+    expect(heads).toContain("interactions");
+    expect(heads).not.toContain("from");
+    expect(heads).not.toContain("connections");
+  });
+
   it("filtra a grade pelo seletor de estado", async () => {
     const { view } = setup({
       "users.list": () => ({ ok: true, result: result(info()) }),
@@ -177,7 +197,34 @@ describe("aba Usuários", () => {
     ).toContain("5.000 chamadas");
   });
 
-  it("mostra as conexões derrubadas com o motivo explicado", async () => {
+  it("Inspeção do usuário tem Ver histórico de sessões, que abre o histórico dele", async () => {
+    const openHistory = vi.fn();
+    const { view, inspected } = setup(
+      {
+        "users.list": () => ({ ok: true, result: result(info()) }),
+        "users.error_log": () => ({ ok: true, result: noLog }),
+      },
+      openHistory,
+    );
+    await view.refresh();
+    (view.root.querySelector('tr[data-user="app"] td') as HTMLElement).click();
+    const button = inspected.at(-1)?.actions?.querySelector<HTMLButtonElement>('[data-action="open-user-history"]');
+    expect(button?.textContent).toBe("Ver histórico de sessões");
+    button?.click();
+    expect(openHistory).toHaveBeenCalledWith("app");
+  });
+
+  it("Sem destino para o histórico, a Inspeção não mostra o botão", async () => {
+    const { view, inspected } = setup({
+      "users.list": () => ({ ok: true, result: result(info()) }),
+      "users.error_log": () => ({ ok: true, result: noLog }),
+    });
+    await view.refresh();
+    (view.root.querySelector('tr[data-user="app"] td') as HTMLElement).click();
+    expect(inspected.at(-1)?.actions?.querySelector('[data-action="open-user-history"]') ?? null).toBeNull();
+  });
+
+  it("Mostra as conexões derrubadas com o motivo explicado", async () => {
     const log: ErrorLogResult = {
       engine: "mysql",
       available: true,
@@ -384,3 +431,39 @@ describe("aba Usuários", () => {
     expectOnlyLanguageTexts(view.root);
   });
 });
+
+describe("Grade única", () => {
+  it("As contas usam a grade única", async () => {
+    const { view } = setup({
+      "users.list": () => ({ ok: true, result: result(info()) }),
+      "users.error_log": () => ({ ok: true, result: noLog }),
+    });
+    await view.refresh();
+    expect(view.root.querySelector('[data-grid="users"] .dg-toolbar')).not.toBeNull();
+    // ordenar, mover, redimensionar, escolher colunas e paginar: tudo do componente único
+    expect(view.root.querySelector('[data-grid="users"] [data-action="choose-columns"]')).not.toBeNull();
+    expect(view.root.querySelector('[data-grid="users"] [data-action="page-size"]')).not.toBeNull();
+  });
+});
+
+describe("Carregamento padrão", () => {
+  it("Lê com o indicador da área (etapa, botão sem 'Lendo...') e termina limpo", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { view } = setup({ "users.error_log": () => ({ ok: true, result: noLog }), "users.list": async () => {
+      await gate;
+      return { ok: true, result: result(info()) };
+    } });
+    const pending = view.refresh();
+    const area = view.root.querySelector(".loading-area");
+    expect(area?.getAttribute("data-state")).toBe("loading");
+    expect(area?.querySelector(".loading-step")?.textContent).toBe("Lendo as contas e o uso");
+    expect(view.root.querySelector('[data-action="refresh-users"]')?.textContent).toBe("Atualizar");
+    release();
+    await pending;
+    expect(area?.getAttribute("data-state")).toBe("idle");
+  });
+});
+

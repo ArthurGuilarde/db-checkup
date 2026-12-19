@@ -39,9 +39,30 @@ def test_builtin_package_is_valid(package: dict[str, Any]) -> None:
     assert engines == {"postgresql", "mysql"}
 
 
-def test_builtin_covers_pg17_mysql80_and_mysql84(package: dict[str, Any]) -> None:
+def test_builtin_covers_all_supported_targets(package: dict[str, Any]) -> None:
+    """PostgreSQL 15 a 19 e MySQL 8.0, 8.4, 9.7 e 26.10."""
     targets = {(t["engine"], t["version"]) for t in package["manifest"]["targets"]}
-    assert targets == {("postgresql", "17"), ("mysql", "8.0"), ("mysql", "8.4")}
+    assert targets == {
+        *(("postgresql", v) for v in ("15", "16", "17", "18", "19")),
+        *(("mysql", v) for v in ("8.0", "8.4", "9.7", "26.10")),
+    }
+
+
+def test_every_rule_applies_to_every_target_of_its_engine(package: dict[str, Any]) -> None:
+    """Toda regra do pacote vale em todas as versões do seu banco."""
+    from dbcheckup.rules.catalog import rule_applies  # noqa: PLC0415
+
+    for t in package["manifest"]["targets"]:
+        for rule in package["rules"]:
+            if rule["engine"] == t["engine"]:
+                assert rule_applies(rule, t["engine"], t["version"]), (rule["id"], t["version"])
+
+
+def test_parse_target_handles_calendar_versions() -> None:
+    """26.10 > 9.7 > 8.4 > 8.0, comparando principal e depois menor."""
+    assert parse_target("26.10") == (26, 10)
+    assert parse_target("26.10") > parse_target("9.7") > parse_target("8.4") > parse_target("8.0")
+    assert parse_target("26.10") > parse_target("26.7")  # 10 > 7 como número, não como texto
 
 
 def test_every_rule_has_both_languages_and_official_docs(package: dict[str, Any]) -> None:
@@ -108,7 +129,7 @@ def test_rejects_ident_placeholder_in_texts(package: dict[str, Any]) -> None:
 
 
 def test_rejects_rule_outside_manifest_targets(package: dict[str, Any]) -> None:
-    package["rules"][0]["versions"] = {"min": "18"}
+    package["rules"][0]["versions"] = {"min": "27"}  # acima de PostgreSQL 19 e MySQL 26.10
     assert any("targets" in e for e in errors_of(package))
 
 

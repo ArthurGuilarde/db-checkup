@@ -75,8 +75,12 @@ def test_mysql_inventory_has_maintenance_columns_and_postgres_does_not(
     assert orders["stats_age_days"] >= 0
 
 
-def test_postgres_17_reports_last_use_and_counts(pg_db: SampleDatabase) -> None:
-    """No PostgreSQL 17 o inventário traz a data do último acesso e as contagens."""
+def test_postgres_reports_last_use_and_counts(pg_db: SampleDatabase) -> None:
+    """Do PostgreSQL 16 em diante o inventário traz o último acesso e as contagens.
+
+    no 15 (sem `last_seq_scan`/`last_idx_scan`) o app não quebra: traz as contagens,
+    declara `usage_supported` falso e deixa o selo de uso como "unknown".
+    """
     session = open_session(
         ConnectionParams(
             engine="postgresql",
@@ -91,10 +95,18 @@ def test_postgres_17_reports_last_use_and_counts(pg_db: SampleDatabase) -> None:
         # garante pelo menos uma leitura por varredura em `customers`
         session.fetch_all("SELECT count(*) FROM public.customers")
         inventory = apply_usage(read_inventory(session), {})
+        session_major = session.server_version.major
     finally:
         session.close()
-    assert inventory["usage_supported"] is True
     customers = next(t for t in inventory["tables"] if t["name"] == "customers")
+    if session_major < 16:
+        assert inventory["usage_supported"] is False
+        assert customers["inserts"] is not None
+        assert {t["usage_status"] for t in inventory["tables"]} == {"unknown"}
+        assert {i["usage_status"] for i in inventory["indexes"]} <= {"unknown"}
+        assert all(t["last_used_at"] is None for t in inventory["tables"])
+        return
+    assert inventory["usage_supported"] is True
     # o valor é a contagem do servidor; ela zera depois de uma recuperação de falha, então só
     # se confere que veio um número
     assert customers["inserts"] is not None

@@ -1,5 +1,6 @@
 import { t, type MessageKey } from "../i18n";
 import { el } from "./dom";
+import { openModal } from "./modal";
 
 export interface DialogOptions {
   /** Textos já traduzidos (use t()). */
@@ -18,7 +19,7 @@ export interface DialogOptions {
 }
 
 /**
- * Diálogo modal. Resolve com o texto digitado (quando há `input`), `true` ao confirmar sem
+ * Diálogo modal nativo (`<dialog>`). Resolve com o texto digitado (quando há `input`), `true` ao confirmar sem
  * input, ou `null` ao cancelar (botão, Esc ou clique fora).
  */
 export function openDialog(options: DialogOptions): Promise<string | true | null> {
@@ -36,34 +37,27 @@ export function openDialog(options: DialogOptions): Promise<string | true | null
       cancel.type = "button";
       cancel.dataset.action = "cancel";
     }
+    const title = el("h2", undefined, options.title);
     const form = el(
       "form",
       "dialog",
-      el("h2", undefined, options.title),
+      title,
       ...(options.body ? [el("p", undefined, options.body)] : []),
       ...(options.content ? [options.content] : []),
       ...(input ? [input] : []),
       el("div", "dialog-actions", ...(cancel ? [cancel] : []), confirm),
     );
-    form.setAttribute("role", "dialog");
-    form.setAttribute("aria-modal", "true");
-    const overlay = el("div", "overlay", form);
-    const close = (value: string | true | null): void => {
-      overlay.remove();
-      resolve(value);
-    };
+    let result: string | true | null = null;
+    // Esc e clique fora fecham sem resposta (null); o navegador devolve o foco a quem abriu.
+    const modal = openModal(form, { closedBy: "any", title, host: options.host, onClose: () => resolve(result) });
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      close(input ? input.value : true);
+      result = input ? input.value : true;
+      modal.close();
     });
-    cancel?.addEventListener("click", () => close(null));
-    overlay.addEventListener("click", (event) => {
-      if (event.target === overlay) close(null);
-    });
-    form.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") close(null);
-    });
-    (options.host ?? document.body).append(overlay);
-    (input ?? cancel ?? confirm).focus();
+    cancel?.addEventListener("click", () => modal.close());
+    const first = input ?? cancel ?? confirm;
+    first.autofocus = true;
+    first.focus();
   });
 }

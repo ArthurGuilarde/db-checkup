@@ -3,9 +3,10 @@ import type { BridgeClient } from "../bridge/client";
 import type { CompareAction, CompareEntry, RulesCompare } from "../bridge/commands";
 import { el } from "../components/dom";
 import { copyText } from "../components/finding";
+import { formatSql } from "../components/sql-format";
+import { createSqlBlock } from "../components/sql-block";
 import { icon } from "../components/icons";
 import type { Layout } from "../components/layout";
-import { showToast } from "../components/toast";
 import { bind, bindText, getLanguage, t, type MessageKey } from "../i18n";
 import { ENGINE_LABELS } from "./connections";
 
@@ -40,55 +41,57 @@ function entryVersions(entry: CompareEntry): string {
     : t("compare.versionsOpen", { min: entry.versions.min });
 }
 
-function codeBlock(sql: string, copy: (text: string) => Promise<boolean>): HTMLElement {
-  const button = el("button", "btn btn-small cmp-copy");
-  button.type = "button";
-  button.dataset.action = "compare-copy";
-  bind(button, (node) => {
-    node.textContent = t("compare.copy");
-  });
-  button.addEventListener("click", () => {
-    void copy(sql).then((ok) => {
-      showToast(t(ok ? "compare.copied" : "compare.copyFailed"), { kind: ok ? "success" : "error" });
-    });
-  });
-  const pre = el("pre", "cmp-sql");
-  pre.textContent = sql;
-  return el("div", "cmp-code", pre, button);
+function codeBlock(
+  sql: string,
+  engine: string,
+  copy: (text: string) => Promise<boolean>,
+): HTMLElement {
+  // SQL em linhas por cláusula, sem quebra no meio da instrução; o Copiar leva o SQL original
+  const dialect = engine === "mysql" ? "mysql" : "postgresql";
+  return createSqlBlock({
+    sql,
+    expanded: true,
+    display: (text) => formatSql(text, dialect) ?? text,
+    copy,
+    copyAction: "compare-copy",
+    className: "cmp-sql",
+  }).root;
 }
 
 function heading(key: MessageKey): HTMLElement {
   return bindText(el("h4", "cmp-heading"), key);
 }
 
+function section(...children: Node[]): HTMLElement {
+  return el("div", "cmp-section", ...children);
+}
+
 function renderSide(
   label: string,
+  side: { engine: string; target: string } | undefined,
   entry: CompareEntry | null,
   copy: (text: string) => Promise<boolean>,
 ): HTMLElement {
   const column = el("section", "card cmp-side");
   column.dataset.side = label;
-  column.append(el("h3", "cmp-side-title", label));
+  const engine = side?.engine ?? "";
   if (!entry) {
-    column.append(el("p", "muted cmp-missing", t("compare.notCovered", { side: label })));
+    column.append(section(el("h3", "cmp-side-title", label)), el("p", "muted cmp-missing", t("compare.notCovered", { side: label })));
     return column;
   }
   const language = getLanguage();
   column.append(
-    el("p", "cmp-title", entry.title[language]),
-    el("p", "muted cmp-versions", entryVersions(entry)),
-    heading("compare.technicalTerm"),
-    el("code", "tech", entry.technical_term),
-    heading("compare.suggestion"),
-    el("p", undefined, readable(entry.suggestion[language])),
-    heading("compare.command"),
+    section(el("h3", "cmp-side-title", label), el("p", "cmp-title", entry.title[language]), el("p", "muted cmp-versions", entryVersions(entry))),
+    section(heading("compare.technicalTerm"), el("code", "tech", entry.technical_term)),
+    section(heading("compare.suggestion"), el("p", "cmp-text", readable(entry.suggestion[language]))),
+    section(
+      heading("compare.command"),
+      ...(entry.suggested_sql
+        ? [codeBlock(entry.suggested_sql, engine, copy), el("p", "muted cmp-note", t("compare.placeholderNote"))]
+        : [el("p", "muted", t("compare.noCommand"))]),
+    ),
+    section(heading("compare.query"), codeBlock(entry.sql, engine, copy)),
   );
-  if (entry.suggested_sql) {
-    column.append(codeBlock(entry.suggested_sql, copy), el("p", "muted cmp-note", t("compare.placeholderNote")));
-  } else {
-    column.append(el("p", "muted", t("compare.noCommand")));
-  }
-  column.append(heading("compare.query"), codeBlock(entry.sql, copy));
   return column;
 }
 
@@ -100,6 +103,7 @@ export function createCompareScreen(layout: Layout, client: BridgeClient, deps: 
   let a = "";
   let b = "";
   let body: HTMLElement | null = null;
+  let shownCard: HTMLElement | null = null;
   let controls: { action: HTMLSelectElement; a: HTMLSelectElement; b: HTMLSelectElement } | null = null;
   // trocar a conexão ativa pela barra lateral refaz a Comparativa com o lado do banco novo
   let seen = layout.active.id();
@@ -109,11 +113,15 @@ export function createCompareScreen(layout: Layout, client: BridgeClient, deps: 
     if (id === null || layout.getActiveNav() !== "compare") return;
     a = "";
     b = "";
+    shownCard = null;
     void screen.show();
   });
 
   function actionTitle(action: CompareAction): string {
-    return `${t(`compare.areas.${action.area}` as MessageKey)} · ${action.title[getLanguage()]}`;
+    const key = `compare.areas.${action.area}` as MessageKey;
+    const area = t(key);
+    // área sem tradução: mostra o id da área em vez da chave crua
+    return `${area === key ? action.area : area} · ${action.title[getLanguage()]}`;
   }
 
   function renderBody(): void {
@@ -130,8 +138,8 @@ export function createCompareScreen(layout: Layout, client: BridgeClient, deps: 
             el(
               "div",
               "cmp-grid",
-              renderSide(labelOf(a), action.sides[a] ?? null, copy),
-              renderSide(labelOf(b), action.sides[b] ?? null, copy),
+              renderSide(labelOf(a), sides.find((x) => sideKey(x) === a), action.sides[a] ?? null, copy),
+              renderSide(labelOf(b), sides.find((x) => sideKey(x) === b), action.sides[b] ?? null, copy),
             ),
           ]
         : []),
@@ -185,6 +193,11 @@ export function createCompareScreen(layout: Layout, client: BridgeClient, deps: 
     async show() {
       layout.setActiveNav("compare");
       layout.setPanelContent(null);
+      // Voltar à Comparativa mostra a escolha e a comparação como estavam
+      if (shownCard) {
+        layout.main.replaceChildren(shownCard);
+        return;
+      }
       const header = el(
         "header",
         "conn-detail-header",
@@ -193,6 +206,7 @@ export function createCompareScreen(layout: Layout, client: BridgeClient, deps: 
       );
       const card = el("section", "card diag-card cmp-screen", header, bindText(el("p", "muted"), "compare.intro"));
       layout.main.replaceChildren(card);
+      shownCard = card;
       const res = await client.call("rules.compare");
       if (!res.ok) {
         card.append(el("p", "conn-status conn-status-error", res.error.message));

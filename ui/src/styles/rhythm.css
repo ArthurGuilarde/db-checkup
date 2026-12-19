@@ -1,0 +1,81 @@
+/*
+ * ritmo de espaçamento entre os blocos das telas.
+ *
+ * Antes, cada bloco (faixa de explicação, linha do Atualizar, filtros, faixa "Mostrando só a tabela",
+ * notas, grade, "Achados de…") trazia a sua própria margem, de 0 a 14 px, e vários ficavam colados.
+ * Agora quem empilha blocos é o contêiner, com um espaço só (--space-block), que cresce com a largura
+ * da janela: ~14 px em 1280, ~16 px em 1600, ~18 px em 1920. As margens próprias dos blocos
+ * empilhados zeram, para o espaço não somar nem sumir. Notas curtas umas sob as outras usam o passo
+ * menor (--space-tight). O ":is(*, p)" dá a especificidade de uma tag, para ganhar de regras como
+ * ".ti-notes p { margin: 10px 0 0 }".
+ */
+:root {
+  --space-block: clamp(12px, 0.5rem + 0.5vw, 22px);
+  --space-tight: clamp(6px, 0.25rem + 0.25vw, 10px);
+}
+
+/* contêineres que empilham blocos: as abas do Diagnóstico e as partes delas. Configurações,
+   Histórico de ações, Editor SQL, Diagrama ER e Comparativa já tinham espaçamento próprio
+   coerente e ficam como estão (conferido em 1600 px). */
+.diag-panel,
+.diag-panel > [class*="-view"],
+.diag-panel .audit-readiness,
+.diag-panel .loading-area,
+.diag-panel .loading-content,
+.diag-panel .ti-body,
+.diag-panel .lock-output,
+.diag-output {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-block);
+}
+
+.diag-panel {
+  padding-top: var(--space-block);
+}
+
+:is(
+    .diag-panel,
+    .diag-panel > [class*="-view"],
+    .diag-panel .audit-readiness,
+    .diag-panel .loading-area,
+    .diag-panel .loading-content,
+    .diag-panel .ti-body,
+    .diag-panel .lock-output,
+    .diag-output
+  )
+  > :is(*, p) {
+  margin-block: 0;
+}
+
+/* um bloco vazio (ex.: notas sem nenhuma nota) não abre espaço à toa */
+:is(.diag-panel .ti-body, .diag-panel .loading-content, .diag-panel > [class*="-view"]) > div:empty {
+  display: none;
+}
+
+/* botão solto na pilha mantém a própria largura */
+:is(.diag-panel, .diag-panel > [class*="-view"], .diag-panel .ti-body, .diag-output) > :is(button, .btn, select, input, label.check) {
+  align-self: flex-start;
+}
+
+/* notas e avisos curtos, um sob o outro */
+.ti-notes,
+.listen-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-tight);
+}
+
+.ti-notes > :is(*, p),
+.listen-warnings > :is(*, p) {
+  margin-block: 0;
+}
+
+/* cartões lado a lado (Auditoria): o mesmo passo entre eles, sem a margem própria do .card */
+.audit-cards {
+  gap: var(--space-block);
+}
+
+.audit-cards > .card {
+  margin: 0;
+}

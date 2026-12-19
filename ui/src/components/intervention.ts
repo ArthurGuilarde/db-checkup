@@ -1,6 +1,7 @@
 import type { BridgeClient, BridgeError } from "../bridge/client";
 import type {
   ConnectionRecord,
+  GroupCheck,
   InterventionFailure,
   InterventionParams,
   InterventionPreview,
@@ -12,10 +13,13 @@ import { getLanguage, t, type MessageKey } from "../i18n";
 import { openDialog } from "./dialog";
 import { withExecution } from "./execution-panel";
 import { el } from "./dom";
+import { createSecretField } from "./secret-field";
+import { createSqlBlock } from "./sql-block";
 import { formatLimitText } from "./limit-format";
 import { maintenanceReport } from "./maintenance-report";
 import { techName } from "./tech";
 import { showToast } from "./toast";
+import { interventionBlockReason } from "./privileges";
 
 export interface InterventionDeps {
   /** Pede a senha quando ela não está no cofre; `null` = cancelou. */
@@ -23,6 +27,12 @@ export interface InterventionDeps {
   host?: HTMLElement;
   /** Conteúdo a mais no diálogo de confirmação (ex.: o comando para recriar o índice). */
   extra?: () => HTMLElement;
+  /**
+   * Parâmetro `secret` da intervenção (a senha): o diálogo pede o valor (com mostrar/ocultar
+   * e Gerar senha) antes da prévia e o põe em `params[name]`. Ele só existe na memória da tela e
+   * é apagado ao fim, seja qual for o resultado.
+   */
+  secret?: { name: string; subject?: string };
 }
 
 export type InterventionOutcome = "done" | "cancelled" | "blocked" | "failed";
@@ -35,12 +45,35 @@ function errorText(error: BridgeError): string {
   return error.message;
 }
 
+/** Excluir grupo: quantos membros e objetos dependem do grupo e, se for o caso, por que não roda. */
+export function groupCheckNote(check: GroupCheck): HTMLElement {
+  const lang = getLanguage();
+  const box = el("div", "intervention-group-check");
+  box.dataset.blocked = String(check.blocked);
+  if (check.message) {
+    box.append(el("p", check.blocked ? "rules-warning" : "muted", check.message[lang]));
+  } else if (check.supported && check.exists !== false) {
+    box.append(
+      el(
+        "p",
+        undefined,
+        t("interventions.groupCheck.counts", {
+          members: String(check.members ?? 0),
+          objects: String(check.owned_objects ?? 0),
+          privileges: String(check.privileges ?? 0),
+        }),
+      ),
+    );
+  }
+  if (check.blocked && !check.message) box.append(el("p", "rules-warning", t("interventions.groupCheck.blocked")));
+  return box;
+}
+
 /** O que o diálogo de confirmação mostra: descrição, efeito esperado e o comando exato. */
 export function interventionDetails(preview: InterventionPreview): HTMLElement {
   const lang = getLanguage();
   const info = preview.intervention;
-  const command = el("pre", "intervention-sql", techName(preview.sql));
-  command.dataset.sql = preview.sql;
+  const command = createSqlBlock({ sql: preview.sql, expanded: true, className: "intervention-sql" }).root;
   const applies = info.applies
     ? [el("p", "field-label", t("interventions.applies")), el("p", "intervention-applies", info.applies[lang])]
     : [];
@@ -53,6 +86,10 @@ export function interventionDetails(preview: InterventionPreview): HTMLElement {
     ...applies,
     el("p", "field-label", t("interventions.command")),
     command,
+    ...(preview.group_check ? [groupCheckNote(preview.group_check)] : []),
+    ...(info.engine === "mysql" && info.params.some((p) => p.kind === "secret")
+      ? [el("p", "rules-warning intervention-secret-log", t("interventions.secret.mysqlLog"))]
+      : []),
     el("p", "intervention-logged", t("interventions.logged")),
   );
 }
@@ -69,6 +106,48 @@ export async function runIntervention(
   params: InterventionParams,
   deps: InterventionDeps,
 ): Promise<InterventionOutcome> {
+  if (!deps.secret) return runWithParams(client, connectionId, interventionId, params, deps);
+  const field = createSecretField();
+  const own: InterventionParams = { ...params };
+  try {
+    for (;;) {
+      const asked = await openDialog({
+        title: deps.secret.subject
+          ? t("interventions.secret.title", { name: deps.secret.subject })
+          : t("interventions.secret.label"),
+        body: t("interventions.secret.body"),
+        content: field.root,
+        confirm: "interventions.secret.next",
+        cancel: "interventions.cancel",
+        host: deps.host,
+      });
+      if (asked === null) return "cancelled";
+      if (field.value() !== "") break;
+      showToast(t("interventions.secret.empty"), { kind: "error" });
+    }
+    own[deps.secret.name] = field.value();
+    // o campo some da tela já aqui: daqui em diante o valor só vive em `own`
+    field.clear();
+    return await runWithParams(client, connectionId, interventionId, own, deps);
+  } finally {
+    field.clear();
+    own[deps.secret.name] = "";
+  }
+}
+
+async function runWithParams(
+  client: BridgeClient,
+  connectionId: number,
+  interventionId: string,
+  params: InterventionParams,
+  deps: InterventionDeps,
+): Promise<InterventionOutcome> {
+  // Rede de segurança para qualquer botão que não esteja opaco: sem permissão, nem chega ao banco
+  const reason = interventionBlockReason(connectionId, interventionId);
+  if (reason) {
+    showToast(reason, { kind: "warning" });
+    return "blocked";
+  }
   const previewRes = await client.call("interventions.preview", {
     id: connectionId,
     intervention: interventionId,
@@ -120,7 +199,9 @@ export async function runIntervention(
     });
     return "failed";
   }
-  showToast(t("interventions.done", { title, result: res.result.result }), { kind: "success" });
+  // Lote com algum comando que falhou: o aviso sai como erro, com quantos deram certo
+  const partial = res.result.steps.some((step) => step.error);
+  showToast(t("interventions.done", { title, result: res.result.result }), { kind: partial ? "error" : "success" });
   void openDialog({
     title: t("interventions.result.doneTitle", { title, name: record.name }),
     body: "",
@@ -133,9 +214,18 @@ export async function runIntervention(
 
 function stepItem(step: InterventionStep): HTMLElement {
   const item = el("li", "intervention-step");
+  if (step.error) {
+    // Lote: este comando falhou e os outros seguiram
+    item.dataset.status = "error";
+    item.append(
+      createSqlBlock({ sql: step.sql, className: "intervention-sql" }).root,
+      el("p", "intervention-answer intervention-step-error", t("interventions.result.stepError", { ms: String(step.duration_ms) }), " ", techName(step.error)),
+    );
+    return item;
+  }
   item.dataset.status = "ok";
   item.append(
-    el("pre", "intervention-sql", techName(step.sql)),
+    createSqlBlock({ sql: step.sql, className: "intervention-sql" }).root,
     el(
       "p",
       "intervention-answer",
@@ -206,7 +296,7 @@ export function failureReport(error: BridgeError): HTMLElement {
   if (details.failed_sql) {
     const failed = el("li", "intervention-step");
     failed.dataset.status = "error";
-    failed.append(el("pre", "intervention-sql", techName(details.failed_sql)));
+    failed.append(createSqlBlock({ sql: details.failed_sql, className: "intervention-sql" }).root);
     parts.push(el("p", "field-label", t("interventions.result.refused")), el("ol", "intervention-steps", failed));
   }
   if (details.detail) parts.push(el("p", "field-label", t("interventions.result.dbMessage")), el("pre", "intervention-error", techName(details.detail)));

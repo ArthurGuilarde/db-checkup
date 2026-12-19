@@ -10,6 +10,7 @@ import {
   type Language,
 } from "../i18n";
 import { el } from "./dom";
+import { openModal } from "./modal";
 import { icon } from "./icons";
 
 /** Botões PT | EN da barra superior. */
@@ -48,22 +49,23 @@ export function chooseLanguage(preselected: Language, host: HTMLElement = docume
       button.type = "button";
       button.dataset.language = language;
       button.addEventListener("click", () => {
-        overlay.remove();
+        modal.close();
         resolve(language);
       });
       return button;
     });
+    const heading = el("h2", undefined, `${pt.language.choose} · ${en.language.choose}`);
     const dialog = el(
       "div",
       "lang-dialog",
-      el("h2", undefined, `${pt.language.choose} · ${en.language.choose}`),
+      heading,
       el("p", undefined, `${pt.language.chooseHint} · ${en.language.chooseHint}`),
       el("div", "lang-choices", ...options),
     );
-    dialog.setAttribute("role", "dialog");
-    dialog.setAttribute("aria-modal", "true");
-    const overlay = el("div", "overlay", dialog);
-    host.append(overlay);
-    options.find((b) => b.dataset.language === preselected)?.focus();
+    // Primeiro uso: só fecha escolhendo um idioma (nem Esc nem clique fora).
+    const modal = openModal(dialog, { closedBy: "none", title: heading, host });
+    const first = options.find((b) => b.dataset.language === preselected);
+    if (first) first.autofocus = true;
+    first?.focus();
   });
 }

@@ -1,0 +1,97 @@
+{
+  "id": "mysql.indexes.low_cardinality",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "26.10"
+  },
+  "area": "indexes",
+  "title": {
+    "pt": "Índice de baixa cardinalidade",
+    "en": "Low-cardinality index"
+  },
+  "technical_term": "CARDINALITY",
+  "query": {
+    "sql": "SELECT x.index_schema, x.table_name, x.index_name, x.column_name, x.distinct_values, t.table_rows AS estimated_rows FROM (SELECT s.table_schema AS index_schema, s.table_name AS table_name, s.index_name AS index_name, MAX(s.column_name) AS column_name, MAX(s.cardinality) AS distinct_values, COUNT(*) AS column_count, MAX(s.non_unique) AS non_unique, MAX(s.index_type) AS index_type FROM information_schema.statistics s WHERE s.table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') AND s.index_name <> 'PRIMARY' GROUP BY s.table_schema, s.table_name, s.index_name) x JOIN information_schema.tables t ON t.table_schema = x.index_schema AND t.table_name = x.table_name WHERE t.table_type = 'BASE TABLE' AND x.column_count = 1 AND x.non_unique = 1 AND x.index_type = 'BTREE' AND x.distinct_values <= 1000 AND NOT EXISTS (SELECT 1 FROM information_schema.key_column_usage k WHERE k.table_schema = x.index_schema AND k.table_name = x.table_name AND k.referenced_table_name IS NOT NULL AND k.ordinal_position = 1 AND k.column_name = x.column_name) ORDER BY x.index_schema, x.table_name, x.index_name",
+    "columns": [
+      "index_schema",
+      "table_name",
+      "index_name",
+      "column_name",
+      "distinct_values",
+      "estimated_rows"
+    ]
+  },
+  "finding": {
+    "object": "{index_schema}.{index_name}",
+    "conditions": [
+      {
+        "column": "distinct_values",
+        "op": "lte",
+        "param": "low_cardinality_max_distinct"
+      },
+      {
+        "column": "estimated_rows",
+        "op": "gte",
+        "param": "low_cardinality_min_rows"
+      }
+    ]
+  },
+  "severity": "info",
+  "params": [
+    {
+      "id": "low_cardinality_max_distinct",
+      "label": {
+        "pt": "Baixa cardinalidade: no máximo de valores distintos",
+        "en": "Low cardinality: maximum distinct values"
+      },
+      "explanation": {
+        "pt": "Índice de uma coluna com até esta quantidade de valores diferentes é apontado como de baixa cardinalidade.",
+        "en": "A single-column index whose column has up to this many different values is flagged as low cardinality."
+      },
+      "group": "indexes",
+      "unit": "valores",
+      "default": 10,
+      "min": 1,
+      "max": 1000
+    },
+    {
+      "id": "low_cardinality_min_rows",
+      "label": {
+        "pt": "Baixa cardinalidade: tabela com pelo menos (linhas)",
+        "en": "Low cardinality: table with at least (rows)"
+      },
+      "explanation": {
+        "pt": "Em tabelas menores que isso a baixa cardinalidade do índice não é apontada.",
+        "en": "On tables smaller than this, low index cardinality is not flagged."
+      },
+      "group": "indexes",
+      "unit": "linhas",
+      "default": 10000,
+      "min": 1000,
+      "max": 1000000000000
+    }
+  ],
+  "explanation": {
+    "pt": "O índice {index_name} da tabela {table_name} está na coluna {column_name}, que tem só cerca de {distinct_values} valores diferentes em {estimated_rows} linhas. Um índice assim quase nunca ajuda: o MySQL prefere ler a tabela inteira a seguir milhares de linhas do índice, e ele ainda ocupa espaço e deixa cada escrita mais lenta. A cardinalidade é uma estimativa das estatísticas do InnoDB.",
+    "en": "Index {index_name} on table {table_name} covers column {column_name}, which has only about {distinct_values} different values across {estimated_rows} rows. An index like this rarely helps: MySQL prefers reading the whole table to following thousands of rows through the index, and it still takes space and slows down every write. Cardinality is an estimate from InnoDB statistics."
+  },
+  "suggestion": {
+    "pt": "Confira nas consultas se ele é mesmo usado. Para testar sem risco, deixe-o invisível (ALTER TABLE … ALTER INDEX … INVISIBLE): as consultas deixam de usá-lo e dá para voltar na hora. Se nada piorar, apague. Rode ANALYZE TABLE antes se as estatísticas estiverem velhas.",
+    "en": "Check in the queries whether it is really used. To test safely, make it invisible (ALTER TABLE … ALTER INDEX … INVISIBLE): queries stop using it and you can switch back instantly. If nothing gets worse, drop it. Run ANALYZE TABLE first if the statistics are stale."
+  },
+  "suggested_sql": {
+    "sql": "ALTER TABLE {index_schema:ident}.{table_name:ident} ALTER INDEX {index_name:ident} INVISIBLE;",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/information-schema-statistics-table.html",
+      "title": "MySQL 8.4: The INFORMATION_SCHEMA STATISTICS Table"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/invisible-indexes.html",
+      "title": "MySQL 8.4: Invisible Indexes"
+    }
+  ]
+}

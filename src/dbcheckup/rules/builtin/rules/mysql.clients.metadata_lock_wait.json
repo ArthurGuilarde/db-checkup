@@ -1,0 +1,110 @@
+{
+  "id": "mysql.clients.metadata_lock_wait",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "26.10"
+  },
+  "area": "clients",
+  "title": {
+    "pt": "Sessão esperando bloqueio de metadados (tabela)",
+    "en": "Session waiting on a metadata (table) lock"
+  },
+  "technical_term": "sys.schema_table_lock_waits",
+  "query": {
+    "sql": "SELECT t.processlist_id AS pid, COALESCE(CONVERT(t.processlist_user USING utf8mb4), '—') AS user_name, COALESCE(CONVERT(pa.attr_value USING utf8mb4), '—') AS app, COALESCE(CONVERT(t.processlist_host USING utf8mb4), '—') AS client_addr, COALESCE(CONVERT(t.processlist_db USING utf8mb4), '—') AS database_name, CONCAT(t.processlist_command, COALESCE(CONCAT(' · ', t.processlist_state), '')) AS state, LEFT(COALESCE(t.processlist_info, (SELECT es.sql_text FROM performance_schema.events_statements_current es WHERE es.thread_id = t.thread_id ORDER BY es.event_id DESC LIMIT 1), ''), 2000) AS query, w.wait_seconds AS wait_seconds, w.lock_mode AS lock_mode, w.locked_object AS locked_object, w.blocking_pids AS blocking_pids, COALESCE(TIMESTAMPDIFF(SECOND, x.trx_started, NOW()), 0) AS xact_seconds FROM (SELECT m.waiting_pid AS pid, MAX(COALESCE(m.waiting_query_secs, 0)) AS wait_seconds, MIN(COALESCE(m.waiting_lock_type, '—')) AS lock_mode, MIN(CONCAT(m.object_schema, '.', m.object_name)) AS locked_object, GROUP_CONCAT(DISTINCT m.blocking_pid ORDER BY m.blocking_pid SEPARATOR ', ') AS blocking_pids FROM sys.schema_table_lock_waits m WHERE m.waiting_pid <> m.blocking_pid GROUP BY m.waiting_pid) w JOIN performance_schema.threads t ON t.processlist_id = w.pid LEFT JOIN performance_schema.session_connect_attrs pa ON pa.processlist_id = t.processlist_id AND pa.attr_name = 'program_name' LEFT JOIN information_schema.innodb_trx x ON x.trx_mysql_thread_id = t.processlist_id WHERE t.processlist_id <> CONNECTION_ID() ORDER BY wait_seconds DESC, pid",
+    "columns": [
+      "pid",
+      "user_name",
+      "app",
+      "client_addr",
+      "database_name",
+      "state",
+      "query",
+      "wait_seconds",
+      "lock_mode",
+      "locked_object",
+      "blocking_pids",
+      "xact_seconds"
+    ]
+  },
+  "finding": {
+    "object": "{pid} · {user_name}@{client_addr} · {app}",
+    "conditions": [
+      {
+        "column": "wait_seconds",
+        "op": "gte",
+        "param": "lock_session_min_seconds"
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "wait_seconds",
+          "op": "gte",
+          "param": "lock_wait_critical_seconds"
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "lock_session_min_seconds",
+      "label": {
+        "pt": "Sessão em espera por bloqueio: avisar a partir de (s)",
+        "en": "Session waiting on a lock: warn from (s)"
+      },
+      "explanation": {
+        "pt": "Espera por um bloqueio (ou bloqueio causando espera) por mais tempo que isso vira achado.",
+        "en": "Waiting on a lock (or holding one that makes others wait) for longer than this becomes a finding."
+      },
+      "group": "locks",
+      "unit": "s",
+      "default": 5,
+      "min": 0,
+      "max": 86400
+    },
+    {
+      "id": "lock_wait_critical_seconds",
+      "label": {
+        "pt": "Espera por bloqueio: crítico a partir de (s)",
+        "en": "Lock wait: critical from (s)"
+      },
+      "explanation": {
+        "pt": "Esperar por um bloqueio por mais tempo que isso vira crítico.",
+        "en": "Waiting on a lock for longer than this becomes critical."
+      },
+      "group": "locks",
+      "unit": "s",
+      "default": 60,
+      "min": 1,
+      "max": 86400
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {pid} ({user_name}, {app}, de {client_addr}, banco {database_name}) espera há {wait_seconds} s para usar {locked_object} ({lock_mode}). O bloqueio está nas mãos da sessão {blocking_pids}, geralmente uma transação aberta que já usou a tabela, e quem espera pode travar também as sessões que vêm atrás dela. Consulta: {query}",
+    "en": "Session {pid} ({user_name}, {app}, from {client_addr}, database {database_name}) has been waiting for {wait_seconds} s to use {locked_object} ({lock_mode}). The lock is held by session {blocking_pids}, usually an open transaction that already used the table, and the waiter can also stall the sessions queued behind it. Query: {query}"
+  },
+  "suggestion": {
+    "pt": "Descubra a sessão que segura o bloqueio ({blocking_pids}): normalmente uma transação esquecida aberta. Termine a transação dela (COMMIT ou ROLLBACK). Mudanças de estrutura (ALTER TABLE) devem ser feitas fora do horário de pico e com um tempo limite curto de espera.",
+    "en": "Find the session that holds the lock ({blocking_pids}): usually a forgotten open transaction. End its transaction (COMMIT or ROLLBACK). Structure changes (ALTER TABLE) should run outside peak hours and with a short lock wait timeout."
+  },
+  "suggested_sql": {
+    "sql": "SELECT * FROM sys.schema_table_lock_waits WHERE waiting_pid = {pid};",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/metadata-locking.html",
+      "title": "MySQL 8.4: Metadata Locking"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/sys-schema-table-lock-waits.html",
+      "title": "MySQL 8.4: The schema_table_lock_waits and x$schema_table_lock_waits Views"
+    }
+  ]
+}

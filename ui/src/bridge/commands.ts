@@ -134,7 +134,8 @@ export type DiagnosticArea =
   | "queries"
   | "config"
   | "replication"
-  | "disk";
+  | "disk"
+  | "audit";
 
 /** Achado de uma regra. Textos já no idioma escolhido; `*_template` + `values` para destacar valores. */
 export interface Finding {
@@ -198,6 +199,106 @@ export interface DbProgress {
   unavailable?: string | null;
 }
 
+export type AuditQuestion = "who" | "when" | "where" | "what" | "result";
+export type AuditStatus = "meets" | "partial" | "fails";
+
+/** O que falta numa pergunta de auditoria: achado da regra, regra que não leu, ou pedido de marcar tabelas. */
+export interface AuditMissing {
+  rule_id: string;
+  kind: "finding" | "error" | "mark_tables";
+  object: string;
+  title: string;
+  suggestion: string;
+  severity: Severity;
+}
+
+export interface AuditQuestionState {
+  question: AuditQuestion;
+  status: AuditStatus;
+  rules_total: number;
+  rules_ok: number;
+  missing: AuditMissing[];
+}
+
+/** Item do plano de implantação da auditoria: aplicável (comandos) ou passo a passo. */
+export interface AuditRolloutItem {
+  id: string;
+  kind: "apply" | "manual";
+  title: string;
+  description: string;
+  statements: string[];
+  steps: string[];
+  rule_ids: string[];
+  object: string;
+}
+
+export interface AuditRolloutResult {
+  connection: ConnectionRecord;
+  engine: string;
+  items: AuditRolloutItem[];
+  tables: string[];
+  /** O modo seguro barra os itens aplicáveis até ser desligado (ADR-008). */
+  safe_mode: boolean;
+}
+
+/** Filtros da consulta do rastro. Horários em America/Sao_Paulo, com milissegundos. */
+export interface AuditTrailQuery {
+  user?: string;
+  start?: string;
+  end?: string;
+  object?: string;
+  action?: string;
+  result?: string;
+  source?: "all" | "trail" | "log";
+  limit?: number;
+}
+
+export interface AuditTrailEvent {
+  key: string;
+  source: "trail" | "log";
+  at: string;
+  at_local: string;
+  user: string;
+  host: string;
+  application: string;
+  schema: string;
+  table: string;
+  object: string;
+  action: string;
+  result: string;
+  rows: number | null;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  changed: string[];
+}
+
+export interface AuditTrailResult {
+  connection: ConnectionRecord;
+  read_at: string;
+  trail_exists: boolean;
+  trail_error: string | null;
+  events: AuditTrailEvent[];
+  truncated: boolean;
+  limit: number;
+  log: { enabled: boolean; readable: boolean; reason: string | null } | null;
+  zone: string;
+}
+
+export interface AuditReadinessResult {
+  connection: ConnectionRecord;
+  version: ServerVersion;
+  rules: RulesSelection;
+  language: string;
+  read_at: string;
+  questions: AuditQuestionState[];
+  /** Tabelas críticas da conexão ("schema.tabela"), lembradas no SQLite local. */
+  critical_tables: string[];
+  rules_run: number;
+  errors: RuleError[];
+  duration_ms: number;
+}
+
+
 export interface DiagnosticsResult {
   connection: ConnectionRecord;
   version: ServerVersion;
@@ -210,6 +311,29 @@ export interface DiagnosticsResult {
   duration_ms: number;
   /** O usuário cancelou no meio: só as regras já rodadas entram. */
   cancelled: boolean;
+  /** Uptime, idade dos contadores e recursos ligados; null se não deu para ler. */
+  context?: CounterContext | null;
+}
+
+/** Contexto dos contadores no topo do diagnóstico. */
+export interface CounterContext {
+  engine: "postgresql" | "mysql";
+  started_at: string | null;
+  uptime_seconds: number | null;
+  counters_since: string | null;
+  counters_age_seconds: number | null;
+  /** `stats_reset` (PostgreSQL), `server_start` ou `unknown`. */
+  counters_source: "stats_reset" | "server_start" | "unknown";
+  /** Limite (dias): contadores mais novos que isso avisam. */
+  min_age_days: number;
+  young: boolean;
+  features: {
+    id: "pg_stat_statements" | "performance_schema" | "sys_schema";
+    state: "on" | "off" | "unknown";
+    reason: string;
+  }[];
+  /** Regras cujos achados dependem dos contadores. */
+  counter_rules: string[];
 }
 
 /** Tabela do inventário. Uso em linhas lidas desde `stats_since`. */
@@ -349,6 +473,129 @@ export interface SchemaView {
   tables: SchemaTable[];
   relations: SchemaRelation[];
   truncated: boolean;
+  /** Tabelas do banco dentro do filtro pedido. */
+  total_tables: number;
+  /** Quantas passaram do limite de leitura e ficaram de fora. */
+  omitted: number;
+}
+
+/** Escuta de tabelas. */
+export interface ListenSet {
+  id: number;
+  connection_id: number;
+  name: string;
+  /** "schema.tabela" */
+  tables: string[];
+  created_at: string;
+}
+export interface ListenerStatus {
+  set_id: number;
+  running: boolean;
+  started_at: string | null;
+  last_read_at: string | null;
+  reads: number;
+  events: number;
+  io_rows: number;
+  /** Avisos do que o servidor não deixa ver: query_hidden, locks_unavailable, io_unavailable. */
+  notes: string[];
+  last_error: string | null;
+}
+export interface ListenSetsResult {
+  sets: ListenSet[];
+  statuses: ListenerStatus[];
+  interval_seconds: number;
+  retention_days: number;
+}
+export type ListenEventKind = "access" | "lock" | "wait" | "mdl" | "mdl_wait";
+export interface ListenEventRow {
+  sampled_at: string;
+  kind: ListenEventKind;
+  table: string;
+  pid: number;
+  user: string;
+  host: string;
+  application: string;
+  state: string;
+  detail: string;
+  sql: string;
+}
+export interface ListenEventsResult {
+  set: ListenSet;
+  since: string;
+  until: string;
+  events: ListenEventRow[];
+  truncated: boolean;
+}
+/** Soma do I/O de uma tabela no período, como diferença entre leituras. */
+export interface ListenIoTotal {
+  table: string;
+  reads: number;
+  writes: number;
+  disk_reads: number;
+}
+export interface ListenIoRow extends ListenIoTotal {
+  sampled_at: string;
+}
+export interface ListenIoResult {
+  set: ListenSet;
+  since: string;
+  until: string;
+  totals: ListenIoTotal[];
+  rows: ListenIoRow[];
+}
+/** Linha do tempo do período: janelas com acessos, locks, esperas, leituras e escritas. */
+export interface ListenCounts {
+  access: number;
+  locks: number;
+  waits: number;
+  reads: number;
+  writes: number;
+}
+export interface ListenTimelinePoint {
+  start: string;
+  end: string;
+  total: ListenCounts;
+  tables: Record<string, ListenCounts>;
+}
+export interface ListenTimelineResult {
+  since: string;
+  until: string;
+  bucket_seconds: number;
+  tables: string[];
+  points: ListenTimelinePoint[];
+  totals: Record<string, ListenCounts>;
+}
+/** O que o servidor deixa ler para a escuta. */
+export interface ListenSources {
+  locks: boolean;
+  statements: boolean;
+  io: boolean;
+}
+
+/** Uma chave estrangeira declarada, só com as pontas: um salto da linhagem. */
+export interface SchemaEdge {
+  name: string;
+  child_schema: string;
+  child_table: string;
+  parent_schema: string;
+  parent_table: string;
+}
+
+export interface SchemaNeighborsResult {
+  connection: ConnectionRecord;
+  read_at: string;
+  edges: SchemaEdge[];
+}
+
+export interface SchemaNamesResult {
+  connection: ConnectionRecord;
+  read_at: string;
+  names: {
+    engine: Engine;
+    database: string;
+    schemas: { name: string; tables: string[] }[];
+    truncated: boolean;
+  };
 }
 
 export interface SchemaResult {
@@ -394,6 +641,18 @@ export interface Clients {
   truncated: boolean;
 }
 
+/** Parâmetro do servidor que limita sessões num estado; `seconds` null = sem limite. */
+export interface SessionLimit {
+  name: string;
+  seconds: number | null;
+}
+
+export interface SessionLimits {
+  active: SessionLimit | null;
+  idle: SessionLimit | null;
+  idle_in_transaction: SessionLimit | null;
+}
+
 export interface ClientsResult {
   connection: ConnectionRecord;
   version: ServerVersion;
@@ -404,6 +663,10 @@ export interface ClientsResult {
   clients: Clients;
   /** Amostragem do histórico desta conexão. */
   sampling: SamplerStatus;
+  /** Limite de tempo do servidor por estado, referência do filtro de Duração; null se não leu. */
+  session_limits?: SessionLimits | null;
+  /** Margem em % para mais e para menos em torno do limite (Configurações). */
+  duration_margin_pct?: number;
   findings: Finding[];
   errors: RuleError[];
   rules_run: number;
@@ -531,13 +794,30 @@ export interface SessionHistory {
 export interface ClientHistory {
   connection_id: number;
   user: string;
-  application: string;
-  client_host: string;
+  /** null: todos os programas do usuário. */
+  application: string | null;
+  /** null: todas as origens do usuário. */
+  client_host: string | null;
   since: string;
   until: string;
   bucket_seconds: number;
   buckets: HistoryBucket[];
   truncated: boolean;
+}
+
+/** Um cliente (usuário + programa + origem) gravado no histórico. */
+export interface SeenClient {
+  user: string;
+  application: string;
+  client_host: string;
+  first_seen: string;
+  last_seen: string;
+  samples: number;
+}
+
+export interface HistoryClients {
+  connection_id: number;
+  clients: SeenClient[];
 }
 
 /** Por que os acessos não aparecem (accesslog.Reason). */
@@ -594,8 +874,13 @@ export interface SettingChange {
   before: string | null;
   after: string | null;
   pending_restart: boolean;
+  /** `grants`: permissões diretas do alvo, separadas por vírgula; `name` é o nível. */
+  /**
+   * `user` com `name` `account_login` / `account_password_expiry`: estado da conta,
+   * `active`/`inactive` ou a validade (ISO) / `no_expiry`.
+   */
   /** `user`: limite de um usuário; texto vazio = ele não tem o seu e segue o do servidor. */
-  scope: "server" | "user";
+  scope: "server" | "user" | "grants";
 }
 
 /** Limites e conexões do servidor. */
@@ -648,6 +933,71 @@ export interface ServerInfo {
   overrides: ServerOverride[];
   overrides_readable: boolean;
   started_at: string | null;
+}
+
+/** Permissões por recurso. `requires` e `partial_without`: grupos E de alternativas OU de ids de verificação. */
+export type PrivilegeCategoryId = "leitura" | "monitoramento" | "operacao" | "administracao";
+export type PrivilegeGroups = string[][];
+
+export interface PrivilegeText {
+  pt: string;
+  en: string;
+}
+
+export interface PrivilegeCategory {
+  id: PrivilegeCategoryId;
+  name: PrivilegeText;
+  description: PrivilegeText;
+  privileges: PrivilegeText[];
+  grant_script: PrivilegeText;
+  checks: PrivilegeGroups;
+}
+
+export interface PrivilegeFeature {
+  id: string;
+  kind: "screen" | "tab" | "action";
+  name: PrivilegeText;
+  category: PrivilegeCategoryId;
+  requires: PrivilegeGroups;
+  partial_without: PrivilegeGroups;
+  partial_note: PrivilegeText | null;
+}
+
+export interface PrivilegeCatalog {
+  engine: Engine;
+  /** Rótulo legível de cada id de verificação (os ids de `missing`). */
+  check_labels: Record<string, PrivilegeText>;
+  /** Id da intervenção do motor -> grupo de ações (`sessions.kill`, `maintenance`...). */
+  intervention_groups: Record<string, string>;
+  /** Segmento do id de uma regra (`<motor>.<segmento>.…`) -> grupo de ações; vale para achados. */
+  segment_groups: Record<string, string>;
+  categories: PrivilegeCategory[];
+  features: PrivilegeFeature[];
+}
+
+export interface PrivilegeFeatureStatus {
+  status: "ok" | "partial" | "blocked";
+  /** Um item por grupo que falta; alternativas ("A ou B") vêm unidas por "|". */
+  missing: string[];
+  /** Grupos que não deu para verificar: não bloqueiam. */
+  unknown: string[];
+}
+
+export interface PrivilegeReport {
+  engine: Engine;
+  /** true/false; null = não deu para verificar. */
+  checks: Record<string, boolean | null>;
+  features: Record<string, PrivilegeFeatureStatus>;
+  /** Maior categoria atendida em sequência; null se nada foi lido. */
+  level: PrivilegeCategoryId | null;
+  categories: Record<string, { met: boolean | null; missing: string[] }>;
+  notes: string[];
+}
+
+export interface PrivilegesResult {
+  connection: ConnectionRecord;
+  version: ServerVersion;
+  report: PrivilegeReport;
 }
 
 export interface ServerResult {
@@ -721,6 +1071,80 @@ export interface ObjectsResult {
   sampled: boolean;
 }
 
+export type GrantOrigin = "direct" | "inherited" | "public" | "other" | "superuser";
+
+export interface GrantSource {
+  origin: GrantOrigin;
+  /** Grupos da cadeia, do mais próximo do papel até o que guarda a permissão (vazio se direta). */
+  via: string[];
+  grantable: boolean;
+  grantor: string;
+  /** A herança está valendo (PostgreSQL: INHERIT na cadeia; MySQL: role ativa). */
+  active: boolean;
+  /** Nível em que a permissão está guardada (MySQL: global, database, table). */
+  level: string;
+}
+
+export interface GrantPrivilege {
+  privilege: string;
+  effective: boolean;
+  sources: GrantSource[];
+}
+
+export interface GrantObject {
+  /** PostgreSQL: database, schema, table, sequence; MySQL: global, database, table. */
+  kind: string;
+  database: string;
+  schema: string;
+  name: string;
+  owner: string;
+  relkind: string;
+  privileges: GrantPrivilege[];
+  columns: { column: string; privilege: string; origin: GrantOrigin; via: string[]; active: boolean }[];
+}
+
+export interface GrantMembership {
+  group: string;
+  path: string[];
+  inherits: boolean;
+  default_role: boolean;
+}
+
+export interface GrantDefaultPrivileges {
+  owner: string;
+  owner_origin: GrantOrigin;
+  /** null = todos os schemas. */
+  schema: string | null;
+  object_type: string;
+  grants: { grantee: string; privilege: string; grantable: boolean; origin: GrantOrigin; via: string[] }[];
+}
+
+export interface GrantsResult {
+  engine: Engine;
+  subject: {
+    name: string;
+    host: string;
+    kind: "user" | "group";
+    inherit: boolean;
+    superuser: boolean;
+    login: boolean | null;
+    locked: boolean | null;
+  };
+  memberships: GrantMembership[];
+  objects: GrantObject[];
+  default_privileges: GrantDefaultPrivileges[];
+  total_objects: number;
+  returned: number;
+  /** Quantos objetos ficaram de fora (limite e deslocamento). */
+  omitted: number;
+  limit: number;
+  offset: number;
+  filters: { database: string | null; schema: string | null; table: string | null };
+  warnings: string[];
+  /** MySQL: SHOW GRANTS ... USING. */
+  grants_sql: string[];
+}
+
 export type QuerySort = "total_time" | "mean_time" | "calls" | "rows_read";
 
 export interface HeavyQuery {
@@ -741,6 +1165,10 @@ export interface HeavyQuery {
   truncated: boolean;
   first_seen: string | null;
   last_seen: string | null;
+  /** O que quer dizer um tipo conhecido de consulta (COMMIT, SET...), do pacote de regras. */
+  hint: { id: string; title: { pt: string; en: string }; meaning: { pt: string; en: string } } | null;
+  /** Identificador no servidor (MySQL DIGEST, PostgreSQL queryid); null quando o servidor não diz. */
+  digest?: string | null;
 }
 
 export interface HeavyQueriesResult {
@@ -801,6 +1229,46 @@ export interface UserLimitsInfo {
   limits: UserLimit[];
 }
 
+export type AccessKind = "user" | "group";
+
+export interface AccessPassword {
+  /** Sem validade, com data que ainda não chegou ou expirada. */
+  state: "no_expiry" | "valid" | "expired";
+  /** Data de expiração (ISO 8601 UTC); null sem validade. */
+  expires_at: string | null;
+}
+
+export interface AccessRole {
+  name: string;
+  /** MySQL: host da conta; PostgreSQL: vazio. */
+  host: string;
+  kind: AccessKind;
+  can_login: boolean;
+  inactive: boolean;
+  superuser: boolean;
+  /** Papel de sistema do PostgreSQL (pg_*). */
+  system: boolean;
+  password: AccessPassword;
+  /** Grupos de que participa. */
+  groups: string[];
+  /** Para um grupo, os membros. */
+  members: string[];
+}
+
+export interface AccessNotice {
+  code: "permission_denied" | "groups_unavailable" | "groups_unreadable";
+  message: string;
+}
+
+export interface AccessRolesResult {
+  engine: Engine;
+  readable: boolean;
+  groups_available: boolean;
+  users: AccessRole[];
+  groups: AccessRole[];
+  warnings: AccessNotice[];
+}
+
 export type AbortReason = "net_write" | "net_read" | "read_timeout" | "idle_timeout" | "other" | "";
 
 export interface ErrorLogEntry {
@@ -837,6 +1305,82 @@ export interface VaultStatus {
   backend: string;
 }
 
+export type ReconcileModel = "read" | "read_write" | "all";
+
+/** Um objeto sem a permissão esperada, ou um schema sem permissão padrão para um dono. */
+export interface ReconcileItem {
+  kind: "missing_grant" | "missing_default";
+  /** `schema` ou `schema.objeto`. */
+  object: string;
+  type: "schema" | "table" | "view" | "sequence";
+  owner: string;
+  missing: string[];
+}
+
+/** Uma execução de intervenção de permissão, na ordem em que deve rodar (pelo `interventions.run`). */
+export interface ReconcileAction {
+  intervention: string;
+  params: Record<string, unknown>;
+  summary: string;
+}
+
+export interface ReconcilePlan {
+  engine: string;
+  applicable: boolean;
+  group: string;
+  schema: string | null;
+  model: ReconcileModel;
+  items: ReconcileItem[];
+  actions: ReconcileAction[];
+  /** "mysql_not_applicable" | "superuser_owner". */
+  warnings: string[];
+  explanation: { pt?: string; en?: string };
+}
+
+/** Aviso do plano de clone: o que não é clonado, com a contagem e os números de apoio. */
+export interface CloneWarning {
+  /**
+   * attributes_not_cloned | owned_objects | grant_option | column_privileges | routine_privileges |
+   * other_database | superuser | global_defaults | unknown_privilege | self_membership |
+   * role_host | no_roles.
+   */
+  code: string;
+  count: number;
+  /** `source`/`target` (contagens de cada lado), `privileges` (unknown_privilege)... */
+  details: Record<string, unknown>;
+}
+
+/** Uma mudança do plano de clone, por objeto. */
+export interface CloneItem {
+  kind: "grant" | "revoke" | "join" | "leave";
+  /** database | schema | table | sequence | default_tables | default_sequences | group | global. */
+  type: string;
+  object: string;
+  /** PostgreSQL: dono das permissões padrão. */
+  owner: string;
+  privileges: string[];
+  /** Posição da ação que executa o item em `actions`. */
+  action: number;
+}
+
+/** Uma intervenção do catálogo com os parâmetros prontos; `summary` é o comando exato. */
+export interface CloneAction {
+  intervention: string;
+  params: Record<string, unknown>;
+  summary: string;
+}
+
+export interface ClonePlan {
+  engine: string;
+  source: string;
+  target: string;
+  items: CloneItem[];
+  /** Na ordem de execução: entrar nos grupos, conceder, revogar, sair dos grupos. */
+  actions: CloneAction[];
+  warnings: CloneWarning[];
+  counts: { grant: number; revoke: number; join: number; leave: number };
+}
+
 /** Códigos de erro ao conectar (dbaccess.ErrorKind) e do cadastro. */
 export const ConnectionErrorCode = [
   "host_unreachable",
@@ -860,7 +1404,7 @@ export interface InterventionInfo {
   description: Record<"pt" | "en", string>;
   effect: Record<"pt" | "en", string>;
   sql_template: string;
-  params: { name: string; kind: "int" | "ident" | "text"; minimum?: number; maximum?: number }[];
+  params: { name: string; kind: "int" | "ident" | "text" | "secret" | "privs" | "ints"; minimum?: number; maximum?: number }[];
   docs: { url: string; title: string }[];
   /** Parâmetro com o id de uma sessão do servidor: o app recusa as próprias. */
   session_param: string | null;
@@ -901,7 +1445,8 @@ export interface EditorRunResult {
   max_rows: number;
 }
 
-export type InterventionParams = Record<string, string | number>;
+/** Valores dos parâmetros; lista de inteiros só nas intervenções em lote. */
+export type InterventionParams = Record<string, string | number | number[]>;
 
 export interface InterventionPreview {
   connection: ConnectionRecord;
@@ -911,6 +1456,28 @@ export interface InterventionPreview {
   safe_mode: boolean;
   /** Com o modo seguro ligado a intervenção não roda (erro safe_mode_on). */
   blocked: boolean;
+  /** Intervenções de grupo: membros, dependentes e o motivo de não poder rodar. */
+  group_check?: GroupCheck | null;
+  /**
+   * Inativar usuário: sessões abertas da conta, que a inativação não derruba; a tela
+   * oferece encerrá-las com as intervenções de sessão (`pid`). null se não deu para ler.
+   */
+  open_sessions?: { pid: number; detail: string }[] | null;
+}
+
+/** O que existe em volta de um grupo e se o servidor tem grupos. */
+export interface GroupCheck {
+  engine: string;
+  supported: boolean;
+  server: string;
+  group: string | null;
+  exists: boolean | null;
+  members: number | null;
+  owned_objects: number | null;
+  privileges: number | null;
+  blocked: boolean;
+  reason: "unsupported_version" | "has_objects" | null;
+  message: { pt: string; en: string } | null;
 }
 
 /** Uma intervenção executada, no registro local. */
@@ -946,6 +1513,8 @@ export interface InterventionStep {
   /** Resposta do banco ao comando (linhas devolvidas, ou "ok"). */
   result: string;
   duration_ms: number;
+  /** Num lote, a mensagem do banco quando este comando falhou e os outros seguiram. */
+  error?: string | null;
 }
 
 /** O que ANALYZE, VACUUM ou OPTIMIZE mudaram na tabela, antes e depois. */
@@ -1058,6 +1627,182 @@ export interface EditTarget {
   changes: EditChanges;
 }
 
+// --- Acompanhar consulta ---
+
+export type TrackingMode = "digest" | "text";
+export type TrackingRole = "previous" | "current" | "older";
+export type TrackingOrigin = "execution" | "batch" | "history";
+export type TrackingHours = 24 | 168 | 720;
+
+/** O que se sabe de uma consulta ao virar versão: vem da aba Consultas (HeavyQuery) ou de um snapshot. */
+export type TrackingVersionInput = Pick<HeavyQuery, "sql"> &
+  Partial<Pick<HeavyQuery, "key" | "digest" | "schema" | "sample_sql" | "tables" | "calls" | "mean_ms" | "max_ms" | "rows_read" | "first_seen" | "last_seen">>;
+
+export interface TrackingSummary {
+  id: number;
+  name: string;
+  mode: TrackingMode;
+  snippet: string;
+  active: boolean;
+  created_at: string;
+  versions: number;
+  executions: number;
+  pending_suggestions: number;
+  last_execution_at: string | null;
+  current_sql: string;
+}
+
+export interface TrackingCollectorStatus {
+  last_round_at: string | null;
+  rounds: number;
+  notes: string[];
+  last_error: string | null;
+}
+
+export interface TrackingListResult {
+  trackings: TrackingSummary[];
+  /** A amostragem da conexão está rodando: a coleta pega carona nela. */
+  collecting: boolean;
+  interval_seconds: number;
+  collector: TrackingCollectorStatus | null;
+}
+
+export interface TrackingVersionStats {
+  executions: number;
+  /** recorded = coletadas pelo app; imported = resumo da aba Consultas. */
+  source: "recorded" | "imported" | "none";
+  mean_ms: number | null;
+  max_ms: number | null;
+  rows_read_avg: number | null;
+  rows_locked_max: number | null;
+  tables_locked_max: number | null;
+  batched: number;
+}
+
+export interface TrackingVersion {
+  id: number;
+  tracking_id: number;
+  number: number;
+  key: string;
+  digest: string | null;
+  schema: string;
+  sql: string;
+  example: string | null;
+  tables: { schema: string; name: string }[];
+  role: TrackingRole;
+  first_seen: string | null;
+  last_seen: string | null;
+  base_executions: number;
+  base_mean_ms: number;
+  base_max_ms: number;
+  base_rows_read: number;
+  stats: TrackingVersionStats;
+}
+
+export interface TrackingComparison {
+  available: boolean;
+  previous_number: number | null;
+  current_number: number | null;
+  /** Quantas vezes a atual é mais rápida (>1) ou mais lenta (<1). */
+  ratio: number | null;
+  direction: "faster" | "slower" | "same" | null;
+  duration_pct: number | null;
+  rows_read_pct: number | null;
+  rows_locked_pct: number | null;
+  tables_locked_pct: number | null;
+  low_sample: boolean;
+}
+
+export interface TrackingExecution {
+  id: number;
+  version_id: number;
+  version_number: number;
+  started_at: string;
+  ended_at: string;
+  duration_ms: number;
+  rows_read: number | null;
+  rows_sent: number | null;
+  rows_affected: number | null;
+  rows_locked: number | null;
+  tables_locked: number | null;
+  session_pid: number | null;
+  origin: TrackingOrigin;
+  batch_count: number;
+}
+
+export interface TrackingSuggestion {
+  id: number;
+  tracking_id: number;
+  digest: string;
+  key: string;
+  schema: string;
+  sql: string;
+  tables: { schema: string; name: string }[];
+  calls: number;
+  mean_ms: number;
+  max_ms: number;
+  rows_read: number;
+  status: string;
+  seen_at: string;
+}
+
+export interface TrackingDetail {
+  tracking: { id: number; connection_id: number; name: string; mode: TrackingMode; snippet: string; active: boolean; created_at: string };
+  versions: TrackingVersion[];
+  comparison: TrackingComparison;
+  suggestions: TrackingSuggestion[];
+  hours: number;
+  since: string;
+  until: string;
+  executions: TrackingExecution[];
+  truncated: boolean;
+  rows_read_kind: "rows_examined" | "blocks";
+}
+
+export interface TrackingSourceStatus {
+  engine: Engine;
+  available: boolean;
+  /** digest_off | history_off | permission_denied | not_available | pgss_missing | pgss_needs_restart */
+  missing: string[];
+  notes: string[];
+  howto: string | null;
+  intervention: string | null;
+  history: boolean;
+  session_digest: boolean;
+}
+
+export interface TrackingPreviousCandidate {
+  source: "current" | "snapshot";
+  snapshot_id: number | null;
+  taken_at: string | null;
+  writes_target: boolean;
+  query: HeavyQuery;
+}
+
+export interface TrackingJoinSuggestion {
+  tracking_id: number;
+  name: string;
+  already_version: boolean;
+  reason: string;
+}
+
+export interface TrackingSessionInfo {
+  digest: string | null;
+  digest_source: "statement_digest" | "query_id" | "text" | null;
+  sql: string;
+  tables: { schema: string; name: string }[];
+  query: HeavyQuery | null;
+  join: TrackingJoinSuggestion | null;
+  candidates: TrackingPreviousCandidate[];
+  source: TrackingSourceStatus;
+}
+
+export interface TrackingExported {
+  path: string | null;
+  cancelled: boolean;
+  rows: number;
+}
+
 export interface Commands {
   "app.info": { params: Record<string, never>; result: AppInfo };
   "app.ping": { params: { message?: string }; result: { message: string } };
@@ -1082,18 +1827,116 @@ export interface Commands {
   };
   "connections.test": {
     params: { connection: ConnectionForm; password?: string | null; id?: number | null };
-    result: { version: ServerVersion; rules: RulesSelection };
+    /** `privileges`: o que o usuário testado pode fazer; null se a verificação falhou. */
+    result: { version: ServerVersion; rules: RulesSelection; privileges?: PrivilegeReport | null };
   };
+  /** Categorias de permissão e recursos do motor, sem conexão. */
+  "privileges.catalog": { params: { engine: Engine | "mariadb" }; result: PrivilegeCatalog };
+  /** O que o usuário da conexão pode fazer: verificações, recursos e nível. */
+  "privileges.check": { params: { id: number; password?: string | null }; result: PrivilegesResult };
   "diagnostics.run": {
     params: { id: number; area?: DiagnosticArea | null; password?: string | null; run_id?: string };
     result: DiagnosticsResult;
   };
+  /** Prontidão da auditoria: situação das cinco perguntas e o que falta. */
+  "audit.readiness": { params: { id: number; password?: string | null }; result: AuditReadinessResult };
+  "audit.set_critical": { params: { id: number; tables: string[] }; result: { id: number; tables: string[] } };
+  /** Plano de implantação a partir da prontidão lida. Aplicar = findings.run. */
+  "audit.rollout_plan": {
+    params: { id: number; result: AuditReadinessResult; password?: string | null };
+    result: AuditRolloutResult;
+  };
+  /** Rastro: tabela de trilha e logs de acesso do servidor. Erro: invalid_params. */
+  "audit.trail_search": {
+    params: { id: number; query?: AuditTrailQuery; password?: string | null };
+    result: AuditTrailResult;
+  };
+  /** CSV dos eventos exibidos; quem grava é report.save. */
+  "audit.trail_export": { params: { events: AuditTrailEvent[] }; result: { filename: string; content: string } };
+  "audit.report": { params: { id: number; result: AuditReadinessResult }; result: ReportResult };
   "inventory.tables_indexes": {
     params: { id: number; password?: string | null; run_id?: string };
     result: TablesIndexesResult;
   };
   /** Estrutura do banco para o diagrama ER. */
-  "schema.read": { params: { id: number; password?: string | null }; result: SchemaResult };
+  "schema.read": { params: { id: number; password?: string | null; tables?: string[] }; result: SchemaResult };
+  /** Só os nomes das tabelas por schema: a consulta leve da árvore de seleção. */
+  "schema.names": { params: { id: number; password?: string | null }; result: SchemaNamesResult };
+  "schema.neighbors": { params: { id: number; tables: string[]; password?: string | null }; result: SchemaNeighborsResult };
+  /** Escuta de tabelas: conjuntos, ligar e parar, eventos gravados e o que o servidor deixa ler. */
+  "listen.sets": { params: { id: number }; result: ListenSetsResult };
+  "listen.save_set": { params: { id: number; name: string; tables: string[]; set_id?: number }; result: ListenSetsResult };
+  "listen.delete_set": { params: { id: number; set_id: number }; result: ListenSetsResult };
+  "listen.start": { params: { id: number; set_id: number }; result: ListenSetsResult };
+  "listen.stop": { params: { id: number; set_id: number }; result: ListenSetsResult };
+  "listen.sources": { params: { id: number; password?: string | null }; result: ListenSources };
+  "listen.io": {
+    params: { id: number; set_id: number; hours?: number; table?: string | null; since?: string; until?: string };
+    result: ListenIoResult;
+  };
+  "listen.queries": {
+    params: { id: number; set_id: number; sort?: QuerySort; limit?: number; password?: string | null };
+    result: HeavyQueriesResult;
+  };
+  "listen.timeline": {
+    params: { id: number; set_id: number; hours?: number; table?: string | null; since?: string; until?: string };
+    result: ListenTimelineResult;
+  };
+  /** Acompanhar consulta: acompanhamentos, versões, sugestões, execuções e exportação. */
+  "tracking.list": { params: { id: number }; result: TrackingListResult };
+  "tracking.sources": { params: { id: number; password?: string | null }; result: TrackingSourceStatus };
+  "tracking.previous_candidates": {
+    params: { id: number; sql: string; tables?: { schema: string; name: string }[]; digest?: string | null; password?: string | null };
+    result: { candidates: TrackingPreviousCandidate[] };
+  };
+  "tracking.create": {
+    params: {
+      id: number;
+      name: string;
+      query: TrackingVersionInput;
+      previous?: TrackingVersionInput | null;
+      mode?: TrackingMode;
+      snippet?: string | null;
+      join_tracking_id?: number | null;
+    };
+    result: TrackingDetail;
+  };
+  "tracking.session_info": { params: { id: number; pid: number; query: string; password?: string | null }; result: TrackingSessionInfo };
+  "tracking.create_from_session": {
+    params: {
+      id: number;
+      pid: number;
+      query: string;
+      name: string;
+      mode?: TrackingMode;
+      snippet?: string | null;
+      previous?: TrackingVersionInput | null;
+      join_tracking_id?: number | null;
+      password?: string | null;
+    };
+    result: TrackingDetail;
+  };
+  "tracking.add_version": { params: { id: number; tracking_id: number; query: TrackingVersionInput }; result: TrackingDetail };
+  "tracking.remove_version": { params: { id: number; tracking_id: number; version_id: number }; result: TrackingDetail };
+  "tracking.accept_suggestion": { params: { id: number; tracking_id: number; suggestion_id: number }; result: TrackingDetail };
+  "tracking.ignore_suggestion": { params: { id: number; tracking_id: number; suggestion_id: number }; result: TrackingDetail };
+  "tracking.rename": { params: { id: number; tracking_id: number; name: string }; result: TrackingListResult };
+  "tracking.pause": { params: { id: number; tracking_id: number }; result: TrackingListResult };
+  "tracking.resume": { params: { id: number; tracking_id: number }; result: TrackingListResult };
+  "tracking.delete": { params: { id: number; tracking_id: number }; result: TrackingListResult };
+  "tracking.detail": { params: { id: number; tracking_id: number; hours?: TrackingHours }; result: TrackingDetail };
+  "tracking.export": { params: { id: number; tracking_id: number; hours?: TrackingHours }; result: TrackingExported };
+  "listen.report": {
+    params: { id: number; set_id: number; hours?: number; since?: string; until?: string };
+    result: ReportResult;
+  };
+  "listen.events": {
+    params: { id: number; set_id: number; hours?: number; table?: string | null; kind?: string | null; since?: string; until?: string };
+    result: ListenEventsResult;
+  };
+  /** Tabelas marcadas na árvore, por conexão. Chave: "schema.tabela". */
+  "er.get_selection": { params: { id: number }; result: { id: number; tables: string[] } };
+  "er.save_selection": { params: { id: number; tables: string[] }; result: { id: number; tables: string[] } };
   /** Posições das tabelas no diagrama, por conexão. Chave: "schema.tabela". */
   "er.get_positions": { params: { id: number }; result: { id: number; positions: Record<string, [number, number]> } };
   "er.save_positions": {
@@ -1107,12 +1950,14 @@ export interface Commands {
   };
   /** Linha do tempo de um cliente (usuário + programa + origem) nas últimas horas. */
   "clients.history": {
-    params: { id: number; user: string; application: string; client: string; hours?: HistoryHours };
+    params: { id: number; user: string; application?: string; client?: string; hours?: HistoryHours };
     result: ClientHistory;
   };
+  /** Quem aparece no histórico gravado, com ou sem sessão aberta agora. */
+  "clients.history_clients": { params: { id: number }; result: HistoryClients };
   /** Uma linha por sessão e leitura de um cliente; `pid` filtra uma sessão e `start`/`end` um ponto. */
   "clients.history_sessions": {
-    params: { id: number; user: string; application: string; client: string; hours?: HistoryHours; pid?: number; start?: string; end?: string };
+    params: { id: number; user: string; application?: string; client?: string; hours?: HistoryHours; pid?: number; start?: string; end?: string };
     result: SessionHistory;
   };
   /** Log de acesso do servidor e achados da área logs. */
@@ -1125,8 +1970,36 @@ export interface Commands {
   "users.error_log": { params: { id: number; user?: string; thread_id?: number; password?: string | null }; result: ErrorLogResult };
   /** Limites próprios de um usuário (MySQL: da conta user@host) ao lado dos do servidor. */
   "users.limits": { params: { id: number; user: string; host?: string; password?: string | null }; result: UserLimitsInfo };
+  /** Usuários e grupos: login, inativo, validade da senha e quem está em cada grupo. */
+  "access.roles": { params: { id: number; password?: string | null }; result: AccessRolesResult };
   /** Bancos, schemas e tabelas por usuário, com origem (exato ou aproximado) e período. */
   "users.objects": { params: { id: number; password?: string | null }; result: ObjectsResult };
+  /** Permissões de um usuário ou grupo por objeto, com a origem de cada uma. */
+  "access.grants": {
+    params: {
+      id: number;
+      name: string;
+      host?: string;
+      database?: string | null;
+      schema?: string | null;
+      table?: string | null;
+      include_system?: boolean;
+      limit?: number | null;
+      offset?: number;
+      password?: string | null;
+    };
+    result: GrantsResult;
+  };
+  /** O que falta ao grupo (modelo read | read_write | all) e as intervenções que corrigem; MySQL: applicable=false. */
+  "access.reconcile_plan": {
+    params: { id: number; group: string; model: ReconcileModel; schema?: string | null; password?: string | null };
+    result: ReconcilePlan;
+  };
+  /** O que muda para o destino ficar com as permissões diretas da origem e as intervenções em ordem. Erros: invalid_params (origem = destino), role_not_found, account_not_found, mysql_unreadable. */
+  "access.clone_plan": {
+    params: { id: number; source: string; target: string; source_host?: string; target_host?: string; password?: string | null };
+    result: ClonePlan;
+  };
   /** As top N consultas mais pesadas, gerais ou de uma tabela; acumulado desde o reset das estatísticas. */
   "queries.top": {
     params: { id: number; sort?: QuerySort; limit?: number; table?: string | null; include_system?: boolean; password?: string | null };
@@ -1232,6 +2105,20 @@ export interface Commands {
   /** Abre o "Salvar como" do sistema e grava. `cancelled` se o usuário desistiu. */
   "report.save": {
     params: { filename: string; content: string };
+    result: { path: string | null; cancelled: boolean };
+  };
+  /** Grava a tabela mostrada (cabeçalho + linhas) em CSV ou xlsx, no caminho escolhido. */
+  "report.save_table": {
+    params: {
+      filename: string;
+      format: "csv" | "xlsx";
+      headers: string[];
+      rows: (string | number | boolean | null)[][];
+      /** Linhas (rótulo, valor) no topo do arquivo: de onde a tabela saiu. */
+      origin?: string[][];
+      /** Nome da aba do xlsx. */
+      sheet?: string;
+    };
     result: { path: string | null; cancelled: boolean };
   };
   "rules.status": { params: Record<string, never>; result: RulesStatus };

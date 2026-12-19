@@ -3,7 +3,7 @@
   "engine": "mysql",
   "versions": {
     "min": "8.0",
-    "max": "8.4"
+    "max": "26.10"
   },
   "area": "clients",
   "title": {

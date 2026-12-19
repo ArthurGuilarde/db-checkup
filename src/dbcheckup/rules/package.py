@@ -157,6 +157,22 @@ def _shared_param_errors(rules: list[dict[str, Any]]) -> list[str]:
     return errors
 
 
+def _hint_errors(hints: list[dict[str, Any]]) -> list[str]:
+    """Dicas da aba Consultas: ids únicos e expressões que compilam."""
+    errors: list[str] = []
+    seen: set[str] = set()
+    for index, hint in enumerate(hints):
+        where = f"query_hints/{index} ({hint['id']})"
+        if hint["id"] in seen:
+            errors.append(f"{where}: id repetido")
+        seen.add(hint["id"])
+        try:
+            re.compile(hint["match"])
+        except re.error as error:
+            errors.append(f"{where}: match não é uma expressão regular válida ({error})")
+    return errors
+
+
 def validate_package(doc: Any) -> dict[str, Any]:
     """Confere o pacote inteiro. Devolve o próprio pacote ou levanta `InvalidPackageError`."""
     errors = schema_errors(doc)
@@ -170,6 +186,7 @@ def validate_package(doc: Any) -> dict[str, Any]:
         seen.add(rule["id"])
         errors += _rule_errors(index, rule, targets)
     errors += _shared_param_errors(doc["rules"])
+    errors += _hint_errors(doc.get("query_hints", []))
     if errors:
         raise InvalidPackageError(errors)
     package: dict[str, Any] = doc
@@ -188,7 +205,11 @@ def read_package_dir(directory: Path) -> dict[str, Any]:
         rules.append(rule)
     if errors:
         raise InvalidPackageError(errors)
-    return {"manifest": manifest, "rules": rules}
+    package: dict[str, Any] = {"manifest": manifest, "rules": rules}
+    hints_file = directory / "query_hints.json"
+    if hints_file.exists():
+        package["query_hints"] = json.loads(hints_file.read_text("utf-8"))
+    return package
 
 
 def builtin_dir() -> Path:

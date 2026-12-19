@@ -132,6 +132,19 @@ describe("edição na grade", () => {
     expect(grid.changes()?.updates).toEqual([{ key: { id: 1 }, set: { name: "zzz" } }]);
   });
 
+  it("O Enter que confirma a composição de um IME não fecha a célula nem abre a edição", () => {
+    const { grid } = editable();
+    const cell = must(grid.root.querySelector<HTMLElement>("td[data-row='0'][data-col='1']"));
+    cell.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    const input = must(cell.querySelector<HTMLInputElement>("input"));
+    input.value = "日本";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+    expect(cell.querySelector("input")).toBe(input);
+    expect(grid.changes()).toBeNull();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(grid.changes()?.updates).toEqual([{ key: { id: 1 }, set: { name: "日本" } }]);
+  });
+
   it("adiciona linha (só células preenchidas) e apaga linhas, com desfazer", () => {
     const { grid } = editable();
     grid.addRow();

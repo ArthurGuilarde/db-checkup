@@ -5,6 +5,7 @@ import { bracketMatching, HighlightStyle, syntaxHighlighting } from "@codemirror
 import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, placeholder } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
+import { formatSql } from "./sql-format";
 import { statementAt, type Dialect, type Statement } from "./sql-split";
 
 export interface SqlCodeOptions {
@@ -24,6 +25,8 @@ export interface SqlCode {
   setDialect(dialect: Dialect): void;
   /** A seleção, se houver; senão, o comando sob o cursor. Null quando não há nada para rodar. */
   target(): { text: string; from: number; to: number; selection: boolean } | null;
+  /** Ctrl+Shift+F: formata a seleção ou, sem seleção, o script inteiro, num passo de desfazer. */
+  format(): boolean;
   focus(): void;
   destroy(): void;
 }
@@ -42,7 +45,8 @@ const highlight = HighlightStyle.define([
 const theme = EditorView.theme(
   {
     "&": { height: "100%", backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)", fontSize: "13px" },
-    ".cm-content": { fontFamily: "var(--font-mono)", caretColor: "var(--accent)" },
+    // o texto ocupa a caixa toda: clicar em qualquer parte dela coloca o cursor (e não só na linha 1)
+    ".cm-content": { fontFamily: "var(--font-mono)", caretColor: "var(--accent)", minHeight: "100%" },
     ".cm-gutters": { backgroundColor: "var(--surface-panel)", color: "var(--text-muted)", border: "none" },
     ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "var(--surface-hover)" },
     // mesmo seletor do tema base do CodeMirror: com um mais fraco a seleção ficava quase invisível
@@ -81,7 +85,12 @@ export function createSqlCode(options: SqlCodeOptions = {}): SqlCode {
         bracketMatching(),
         syntaxHighlighting(highlight),
         language.of(sql({ dialect: DIALECTS[dialect], upperCaseKeywords: true })),
-        Prec.highest(keymap.of([{ key: "Mod-Enter", run, preventDefault: true }])),
+        Prec.highest(
+          keymap.of([
+            { key: "Mod-Enter", run, preventDefault: true },
+            { key: "Mod-Shift-f", run: () => code.format(), preventDefault: true },
+          ]),
+        ),
         keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
         placeholder(options.placeholder ?? ""),
         EditorView.updateListener.of((update) => {
@@ -90,6 +99,15 @@ export function createSqlCode(options: SqlCodeOptions = {}): SqlCode {
         theme,
       ],
     }),
+  });
+
+  // clique na área vazia abaixo do texto (ou ao redor) foca o editor, como antes
+  root.addEventListener("mousedown", (event) => {
+    if (event.target === root || event.target === view.dom || event.target === view.scrollDOM) {
+      event.preventDefault();
+      view.focus();
+      view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true });
+    }
   });
 
   const code: SqlCode = {
@@ -113,6 +131,21 @@ export function createSqlCode(options: SqlCodeOptions = {}): SqlCode {
       }
       const statement: Statement | null = statementAt(text, range.head, dialect);
       return statement ? { text: statement.text, from: statement.from, to: statement.to, selection: false } : null;
+    },
+    format() {
+      const range = view.state.selection.main;
+      const doc = view.state.doc.toString();
+      const whole = range.empty || !doc.slice(range.from, range.to).trim();
+      const from = whole ? 0 : range.from;
+      const to = whole ? doc.length : range.to;
+      const formatted = formatSql(doc.slice(from, to), dialect);
+      if (formatted === null || formatted === doc.slice(from, to)) return true;
+      view.dispatch({
+        changes: { from, to, insert: formatted },
+        selection: { anchor: from, head: from + formatted.length },
+        userEvent: "input.format",
+      });
+      return true;
     },
     focus: () => view.focus(),
     destroy: () => view.destroy(),

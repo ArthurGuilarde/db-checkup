@@ -20,10 +20,23 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-from typing import Any, TypedDict, cast
+from typing import Any, NotRequired, TypedDict, cast
 
 from dbcheckup import APP_NAME, __version__
+from dbcheckup.access.clone import ClonePlan, read_clone_plan
+from dbcheckup.access.grants import AccessGrantsError, GrantsResult, read_grants
+from dbcheckup.access.reconcile import ReconcilePlan, read_reconcile_plan
+from dbcheckup.access.roles import AccessRolesResult, read_access_roles
 from dbcheckup.accesslog import AccessLog, read_access_log
+from dbcheckup.audit import (
+    TABLES_RULE_SUFFIX,
+    CriticalTables,
+    QuestionState,
+    build_readiness_report,
+    evaluate,
+)
+from dbcheckup.audit import rollout as audit_rollout
+from dbcheckup.audit import trail as audit_trail
 from dbcheckup.bridge.errors import BridgeError, ErrorCode
 from dbcheckup.bridge.registry import CommandRegistry
 from dbcheckup.clients import Clients, read_clients
@@ -34,6 +47,7 @@ from dbcheckup.connections import (
     ConnectionStoreError,
     SecretStore,
 )
+from dbcheckup.context import CounterContext, read_context
 from dbcheckup.dbaccess import (
     CommandSession,
     ConnectionParams,
@@ -74,6 +88,7 @@ from dbcheckup.editor.edit import (
     read_table_meta,
 )
 from dbcheckup.interventions import (
+    Intervention,
     InterventionError,
     InterventionInfo,
     InterventionLog,
@@ -81,9 +96,13 @@ from dbcheckup.interventions import (
     NewLogEntry,
     all_interventions,
     get_intervention,
+    mask_secrets,
     render_sql,
     render_statements,
+    repeat_values,
+    secret_values,
 )
+from dbcheckup.interventions.access_users import OpenSession, read_user_sessions
 from dbcheckup.interventions.actions import (
     KEEP_DAYS_RANGE,
     LIMIT_RANGE,
@@ -107,6 +126,8 @@ from dbcheckup.inventory import (
     read_inventory,
 )
 from dbcheckup.limits import (
+    COUNTERS_MIN_AGE_DAYS,
+    SESSION_DURATION_MARGIN_PCT,
     LimitError,
     LimitsStore,
     ParamDef,
@@ -115,9 +136,35 @@ from dbcheckup.limits import (
     merge_params,
     rule_param_defs,
 )
+from dbcheckup.listen import (
+    IoTotal,
+    Listener,
+    ListenerStatus,
+    ListenSet,
+    ListenSetError,
+    ListenStore,
+    Sources,
+    StoredEvent,
+    StoredIo,
+    TimelineResult,
+    bucket_seconds_for,
+    build_listen_report,
+    build_timeline,
+    heavy_for_tables,
+    listener_manager,
+    probe_sources,
+)
 from dbcheckup.live import SessionOpener, live_connections
+from dbcheckup.privileges import (
+    Catalog,
+    PrivilegeReport,
+    catalog_for,
+    check_privileges,
+)
+from dbcheckup.privileges import NotReadOnlyError as PrivilegesNotReadOnlyError
 from dbcheckup.queries import (
     DEFAULT_LIMIT,
+    MAX_LIMIT,
     SORTS,
     CompareResult,
     HeavyQueriesResult,
@@ -129,7 +176,8 @@ from dbcheckup.queries import (
     read_heavy_queries,
 )
 from dbcheckup.report import TABS as REPORT_TABS
-from dbcheckup.report import ReportInput, build_report, save_report
+from dbcheckup.report import ReportInput, build_report, save_report, save_report_bytes
+from dbcheckup.report import tabular as report_tabular
 from dbcheckup.rules import (
     InvalidPackageError,
     PackageError,
@@ -152,31 +200,71 @@ from dbcheckup.sampling import (
     SamplerStatus,
     SampleStore,
     SamplingSettings,
+    SeenClient,
     SessionSample,
     client_host,
     get_settings,
     sampler_manager,
     set_settings,
 )
-from dbcheckup.schema import ErPositions, SchemaView, read_schema
+from dbcheckup.schema import (
+    Edge,
+    ErPositions,
+    SchemaNames,
+    SchemaView,
+    TableSelection,
+    read_neighbors,
+    read_schema,
+    read_schema_names,
+)
 from dbcheckup.server import (
     ErrorLogResult,
+    GroupCheck,
     LocalPeak,
+    NotReadOnlyError,
     ObjectsResult,
     ServerInfo,
+    SessionLimits,
     SettingState,
     UserLimitsInfo,
     UserSnapshots,
     UsersResult,
+    extract_tables,
     read_error_log,
+    read_grant_state,
+    read_group_check,
     read_objects,
     read_server,
+    read_session_limits,
     read_setting,
     read_user_limits,
     read_users,
 )
 from dbcheckup.settings import SUPPORTED_LANGUAGES, SettingsStore
 from dbcheckup.storage import get_database
+from dbcheckup.tracking import (
+    PERIOD_HOURS as TRACKING_HOURS,
+)
+from dbcheckup.tracking import (
+    CollectorStatus,
+    JoinSuggestion,
+    PreviousCandidate,
+    SourceStatus,
+    Tracking,
+    TrackingCollector,
+    TrackingDetail,
+    TrackingError,
+    TrackingStore,
+    VersionInput,
+    build_detail,
+    executions_csv,
+    executions_from_samples,
+    session_digest,
+    suggest_join,
+    suggest_previous,
+    write_target,
+)
+from dbcheckup.tracking import probe_sources as tracking_probe_sources
 
 registry = CommandRegistry()
 settings_store = SettingsStore()
@@ -301,6 +389,7 @@ def connections_update(
         )
     # dados mudaram: a amostragem e a conexão ligada com os dados antigos param
     sampler_manager().stop(id)
+    listener_manager().stop_connection(id)
     live_connections().close(id)
     return record
 
@@ -308,9 +397,12 @@ def connections_update(
 @registry.command("connections.delete")
 def connections_delete(id: int) -> None:
     sampler_manager().stop(id)
+    listener_manager().stop_connection(id)
     live_connections().close(id)
     EditorTexts(settings_store).delete(id)
     ErPositions(settings_store).delete(id)
+    TableSelection(settings_store).delete(id)
+    CriticalTables(settings_store).delete(id)
     with _connection_errors():
         connection_store().delete(id)
 
@@ -378,6 +470,8 @@ def _log_action(  # noqa: PLR0913
 class TestResult(TypedDict):
     version: ServerVersionDict
     rules: RulesSelection
+    # O que o usuário testado pode fazer; None quando a verificação não deu certo
+    privileges: PrivilegeReport | None
 
 
 class OpenResult(TypedDict):
@@ -420,7 +514,28 @@ def connections_test(
         if password is None and id is not None:
             password = connection_store().password(id)
     version = _probe(item, password or "")
-    return {"version": version.to_dict(), "rules": select_rules(version)}
+    return {
+        "version": version.to_dict(),
+        "rules": select_rules(version),
+        "privileges": _test_privileges(item, password or "", version),
+    }
+
+
+def _test_privileges(
+    item: ConnectionInput, password: str, version: ServerVersion
+) -> PrivilegeReport | None:
+    """Privilégios do usuário testado: sessão só leitura aberta e fechada aqui, nada é
+    gravado. Qualquer falha dá `None`: o teste da conexão continua valendo."""
+    try:
+        session = open_session(connection_params(item, password, read_only=True))
+    except DbAccessError:
+        return None
+    try:
+        return check_privileges(session, version.engine, version)
+    except (DbAccessError, PrivilegesNotReadOnlyError):
+        return None
+    finally:
+        session.close()
 
 
 def _saved_connection(
@@ -467,6 +582,7 @@ def connections_open(id: int, password: str | None = None) -> OpenResult:
 def connections_close(id: int) -> CloseResult:
     """Desliga a conexão no app: apaga a senha da memória e para a amostragem."""
     was_live = live_connections().close(id)
+    listener_manager().stop_connection(id)
     return {"id": id, "sampling_stopped": sampler_manager().stop(id), "was_live": was_live}
 
 
@@ -502,6 +618,7 @@ def _drop_connection(id: int, detail: str) -> BridgeError:
     """O banco derrubou a sessão do app: desliga a conexão e devolve o erro para a interface."""
     live_connections().drop(id, detail)
     sampler_manager().stop(id)
+    listener_manager().stop_connection(id)
     return BridgeError(
         ErrorKind.CONNECTION_LOST,
         "O banco encerrou a conexão do app: conecte de novo.",
@@ -632,7 +749,14 @@ def _start_sampling(id: int, item: ConnectionInput, password: str) -> None:
     """Liga a amostragem de clientes da conexão, sempre em sessão somente leitura."""
     params = connection_params(item, password, read_only=True)
     sampler_manager().start(
-        Sampler(id, lambda: open_session(params), SampleStore(get_database()), _sampling_settings)
+        Sampler(
+            id,
+            lambda: open_session(params),
+            SampleStore(get_database()),
+            _sampling_settings,
+            # O acompanhamento de consultas pega carona na rodada, só se houver um ativo
+            tracker=TrackingCollector(id, TrackingStore(get_database())),
+        )
     )
 
 
@@ -736,6 +860,8 @@ def history_clear(connection_id: int | None = None) -> HistoryClearResult:
     """Apaga o histórico de uma conexão (ou de todas, sem `connection_id`)."""
     started = time.monotonic()
     deleted = SampleStore(get_database()).clear(connection_id)
+    # As execuções do acompanhamento seguem o histórico; os acompanhamentos ficam
+    deleted += TrackingStore(get_database()).clear_executions(connection_id)
     _log_action(
         "setting:history_clear",
         f"Histórico de clientes apagado: {deleted} linhas",
@@ -758,7 +884,11 @@ def history_compact() -> HistoryCompactResult:
     """Roda já a retenção, a compactação e o limite de linhas, e devolve o espaço ao disco."""
     settings = _sampling_settings()
     store = SampleStore(get_database())
-    done = store.maintain(dt.datetime.now(dt.UTC), settings["retention_days"], settings["max_rows"])
+    now = dt.datetime.now(dt.UTC)
+    done = store.maintain(now, settings["retention_days"], settings["max_rows"])
+    tracking = TrackingStore(get_database())
+    tracking.purge(now, settings["retention_days"])
+    tracking.enforce_limit(settings["max_rows"])
     if not done["vacuumed"]:
         store.db.vacuum()
     return {**done, "vacuumed": True, "stats": _history_stats()}
@@ -772,11 +902,32 @@ def sampling_status(id: int) -> SamplerStatus:
 HISTORY_HOURS = (1, 6, 24, 168)
 
 
+def _history_key(user: str, application: str | None, client: str | None) -> ClientKey:
+    """Chave do histórico; programa e origem em None valem todos."""
+    return ClientKey(user, application, None if client is None else client_host(client))
+
+
+class HistoryClients(TypedDict):
+    connection_id: int
+    clients: list[SeenClient]
+
+
+@registry.command("clients.history_clients")
+def clients_history_clients(id: int) -> HistoryClients:
+    """Quem aparece no histórico gravado da conexão, com ou sem sessão aberta agora."""
+    with _connection_errors():
+        connection_store().get(id)
+    return {"connection_id": id, "clients": SampleStore(get_database()).clients_seen(id)}
+
+
 @registry.command("clients.history")
 def clients_history(
-    id: int, user: str, application: str, client: str, hours: int = 1
+    id: int, user: str, application: str | None = None, client: str | None = None, hours: int = 1
 ) -> ClientHistory:
-    """Linha do tempo de um cliente (usuário + programa + origem) nas últimas `hours` horas."""
+    """Linha do tempo de um cliente (usuário + programa + origem) nas últimas `hours` horas.
+
+    Sem `application` e `client`, vale o usuário inteiro: todos os programas e origens.
+    """
     if hours not in HISTORY_HOURS:
         raise BridgeError(
             ErrorCode.INVALID_PARAMS,
@@ -788,7 +939,7 @@ def clients_history(
     until = dt.datetime.now(dt.UTC).replace(microsecond=0)
     return SampleStore(get_database()).history(
         id,
-        ClientKey(user, application, client_host(client)),
+        _history_key(user, application, client),
         since=until - dt.timedelta(hours=hours),
         until=until,
     )
@@ -808,8 +959,8 @@ class SessionHistory(TypedDict):
 def clients_history_sessions(  # noqa: PLR0913, PLR0917
     id: int,
     user: str,
-    application: str,
-    client: str,
+    application: str | None = None,
+    client: str | None = None,
     hours: int = 1,
     pid: int | None = None,
     start: str | None = None,
@@ -836,7 +987,7 @@ def clients_history_sessions(  # noqa: PLR0913, PLR0917
     except ValueError:
         raise BridgeError(ErrorCode.INVALID_PARAMS, "start e end precisam ser datas ISO.") from None
     rows, truncated = SampleStore(get_database()).session_samples(
-        id, ClientKey(user, application, client_host(client)), since=since, until=until, pid=pid
+        id, _history_key(user, application, client), since=since, until=until, pid=pid
     )
     return {
         "connection_id": id,
@@ -984,6 +1135,7 @@ AREAS = (
     "config",
     "replication",
     "disk",
+    "audit",
 )
 
 
@@ -998,6 +1150,8 @@ class DiagnosticsResult(TypedDict):
     rules_run: int
     duration_ms: int
     cancelled: bool
+    # Uptime, idade dos contadores e recursos ligados; None se não deu para ler
+    context: CounterContext | None
 
 
 class _DiagnosticContext(TypedDict):
@@ -1083,6 +1237,18 @@ def progress_cancel(run_id: str) -> bool:
     return progress.cancel(run_id)
 
 
+def _counter_context(ctx: _DiagnosticContext) -> CounterContext | None:
+    """Contexto dos contadores; falha de leitura não derruba o diagnóstico."""
+    try:
+        return read_context(
+            ctx["session"],
+            min_age_days=ctx["limits"].get(COUNTERS_MIN_AGE_DAYS, 7),
+        )
+    except Exception:  # contexto é auxiliar: nunca derruba o diagnóstico
+        _logger.warning("Não foi possível ler o contexto dos contadores", exc_info=True)
+        return None
+
+
 @registry.command("diagnostics.run")
 def diagnostics_run(
     id: int, area: str | None = None, password: str | None = None
@@ -1095,12 +1261,14 @@ def diagnostics_run(
         if area is not None:
             rules = [r for r in rules if r["area"] == area]
         result = run_rules(ctx["session"], rules, language=ctx["language"], limits=ctx["limits"])
+        counters = _counter_context(ctx)
     return {
         "connection": connection_store().get(id),
         "version": ctx["version"].to_dict(),
         "rules": ctx["selection"],
         "area": area,
         "language": ctx["language"],
+        "context": counters,
         **result,
     }
 
@@ -1164,11 +1332,20 @@ class SchemaResult(TypedDict):
 
 
 @registry.command("schema.read")
-def schema_read(id: int, password: str | None = None) -> SchemaResult:
-    """Tabelas, colunas, chaves, relações (com cardinalidade), índices e DDL do banco."""
+def schema_read(
+    id: int, password: str | None = None, tables: list[str] | None = None
+) -> SchemaResult:
+    """Tabelas, colunas, chaves, relações (com cardinalidade), índices e DDL do banco.
+
+    `tables`: só as tabelas marcadas, chave `schema.tabela`; sem ela lê todas.
+    """
+    if tables is not None and (
+        not isinstance(tables, list) or not all(isinstance(n, str) for n in tables)
+    ):
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "tables precisa ser uma lista de nomes.")
     with _diagnostic_session(id, password) as ctx:
         try:
-            schema = read_schema(ctx["session"])
+            schema = read_schema(ctx["session"], set(tables) if tables else None)
         except DbAccessError as exc:
             raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
     return {
@@ -1177,6 +1354,74 @@ def schema_read(id: int, password: str | None = None) -> SchemaResult:
         "read_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
         "schema": schema,
     }
+
+
+class SchemaNamesResult(TypedDict):
+    connection: ConnectionRecord
+    read_at: str
+    names: SchemaNames
+
+
+@registry.command("schema.names")
+def schema_names(id: int, password: str | None = None) -> SchemaNamesResult:
+    """Só os nomes das tabelas por schema: a consulta leve da árvore de seleção."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            names = read_schema_names(ctx["session"])
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    return {
+        "connection": connection_store().get(id),
+        "read_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        "names": names,
+    }
+
+
+class SchemaNeighborsResult(TypedDict):
+    connection: ConnectionRecord
+    read_at: str
+    edges: list[Edge]
+
+
+@registry.command("schema.neighbors")
+def schema_neighbors(
+    id: int, tables: list[str], password: str | None = None
+) -> SchemaNeighborsResult:
+    """Chaves estrangeiras que ligam as tabelas a outras: um salto da linhagem, leve."""
+    if not isinstance(tables, list) or not all(isinstance(n, str) for n in tables):
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "tables precisa ser uma lista de nomes.")
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            edges = read_neighbors(ctx["session"], set(tables))
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    return {
+        "connection": connection_store().get(id),
+        "read_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        "edges": edges,
+    }
+
+
+class ErSelectionResult(TypedDict):
+    id: int
+    tables: list[str]
+
+
+@registry.command("er.get_selection")
+def er_get_selection(id: int) -> ErSelectionResult:
+    """Tabelas marcadas na árvore desta conexão. Chave: "schema.tabela"."""
+    return {"id": id, "tables": TableSelection(settings_store).get(id)}
+
+
+@registry.command("er.save_selection")
+def er_save_selection(id: int, tables: list[str]) -> ErSelectionResult:
+    if not isinstance(tables, list):
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "tables precisa ser uma lista.")
+    try:
+        saved = TableSelection(settings_store).save(id, tables)
+    except ValueError as exc:
+        raise BridgeError(ErrorCode.INVALID_PARAMS, str(exc)) from None
+    return {"id": id, "tables": saved}
 
 
 class ErPositionsResult(TypedDict):
@@ -1213,11 +1458,40 @@ class ClientsResult(TypedDict):
     read_at: str
     clients: Clients
     sampling: SamplerStatus
+    # Limites de tempo do servidor por estado, referência do filtro de Duração; None se
+    # não deu para ler
+    session_limits: SessionLimits | None
+    # Margem em % para mais e para menos em torno do limite (Configurações)
+    duration_margin_pct: float
     findings: list[Finding]
     errors: list[RuleError]
     rules_run: int
     duration_ms: int
     cancelled: bool
+
+
+#: limites de tempo do servidor lidos por conexão: (quando leu, limites). A aba Sessões
+#: atualiza a cada poucos segundos; os limites mudam raramente e custam uma sessão a mais no PG
+_SESSION_LIMITS_CACHE: dict[tuple[int, str, int], tuple[float, SessionLimits | None]] = {}
+SESSION_LIMITS_TTL_S = 60.0
+
+
+def _cached_session_limits(id: int, password: str | None, session: Session) -> SessionLimits | None:
+    record = connection_store().get(id)
+    key = (id, record["host"], record["port"])
+    cached = _SESSION_LIMITS_CACHE.get(key)
+    if cached is not None and time.monotonic() - cached[0] < SESSION_LIMITS_TTL_S:
+        return cached[1]
+    engine = session.server_version.engine
+    found: SessionLimits | None
+    try:
+        with _server_view(id, password, engine) as server_view:
+            found = read_session_limits(session, server_view)
+    except (DbAccessError, LookupError, TypeError, ValueError):
+        # sem a referência o filtro de Duração só oferece as faixas fixas
+        found = None
+    _SESSION_LIMITS_CACHE[key] = (time.monotonic(), found)
+    return found
 
 
 @registry.command("clients.list")
@@ -1234,6 +1508,8 @@ def clients_list(id: int, password: str | None = None) -> ClientsResult:
             session["own"] = session["pid"] in own
         rules = [r for r in ctx["rules"] if r["area"] == "clients"]
         result = run_rules(ctx["session"], rules, language=ctx["language"], limits=ctx["limits"])
+        session_limits = _cached_session_limits(id, password, ctx["session"])
+        margin = float(ctx["limits"].get(SESSION_DURATION_MARGIN_PCT, 20))
     return {
         "connection": connection_store().get(id),
         "version": ctx["version"].to_dict(),
@@ -1242,6 +1518,8 @@ def clients_list(id: int, password: str | None = None) -> ClientsResult:
         "read_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
         "clients": clients,
         "sampling": _sampling_status(id),
+        "session_limits": session_limits,
+        "duration_margin_pct": margin,
         **result,
     }
 
@@ -1357,6 +1635,38 @@ def server_info(id: int, password: str | None = None) -> ServerResult:
     }
 
 
+# --- Permissões por recurso -------------------------------------------------------------
+
+
+@registry.command("privileges.catalog")
+def privileges_catalog(engine: str) -> Catalog:
+    """Categorias de permissão e recursos do motor, sem precisar de conexão."""
+    if engine not in ("postgresql", "mysql", "mariadb"):
+        raise BridgeError("invalid_params", f"Motor desconhecido: {engine}")
+    return catalog_for(engine)
+
+
+class PrivilegesResult(TypedDict):
+    connection: ConnectionRecord
+    version: ServerVersionDict
+    report: PrivilegeReport
+
+
+@registry.command("privileges.check")
+def privileges_check(id: int, password: str | None = None) -> PrivilegesResult:
+    """O que o usuário da conexão pode fazer: verificações, recursos e nível (só leitura)."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            report = check_privileges(ctx["session"], ctx["version"].engine, ctx["version"])
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    return {
+        "connection": connection_store().get(id),
+        "version": ctx["version"].to_dict(),
+        "report": report,
+    }
+
+
 # --- Usuários e atividade --------------------------------------------------------------
 
 
@@ -1416,12 +1726,94 @@ def users_limits(id: int, user: str, host: str = "", password: str | None = None
             raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
 
 
+@registry.command("access.roles")
+def access_roles(id: int, password: str | None = None) -> AccessRolesResult:
+    """Usuários e grupos da conexão: login, inativo, validade da senha e quem está em cada grupo."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            return read_access_roles(ctx["session"])
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+
+
 @registry.command("users.objects")
 def users_objects(id: int, password: str | None = None) -> ObjectsResult:
     """Bancos, schemas e tabelas por usuário, com a origem (exato ou aproximado) e o período."""
     with _diagnostic_session(id, password) as ctx:
         try:
             return read_objects(ctx["session"])
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+
+
+@registry.command("access.grants")
+def access_grants(  # noqa: PLR0913, PLR0917
+    id: int,
+    name: str,
+    host: str = "",
+    database: str | None = None,
+    schema: str | None = None,
+    table: str | None = None,
+    include_system: bool = False,
+    limit: int | None = None,
+    offset: int = 0,
+    password: str | None = None,
+) -> GrantsResult:
+    """Permissões de um usuário ou grupo por objeto e a origem (leitura)."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            return read_grants(
+                ctx["session"],
+                name,
+                host,
+                database=database,
+                schema=schema,
+                table=table,
+                include_system=include_system,
+                limit=limit,
+                offset=offset,
+            )
+        except AccessGrantsError as exc:
+            raise BridgeError(exc.code, exc.message, exc.details) from None
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+
+
+@registry.command("access.reconcile_plan")
+def access_reconcile_plan(
+    id: int,
+    group: str,
+    model: str,
+    schema: str | None = None,
+    password: str | None = None,
+) -> ReconcilePlan:
+    """O que falta ao grupo nos objetos existentes e nas permissões padrão, e as intervenções
+    de permissão que corrigem (leitura; no MySQL `applicable=false`)."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            return read_reconcile_plan(ctx["session"], group, schema, model)
+        except AccessGrantsError as exc:
+            raise BridgeError(exc.code, exc.message, exc.details) from None
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+
+
+@registry.command("access.clone_plan")
+def access_clone_plan(  # noqa: PLR0913, PLR0917
+    id: int,
+    source: str,
+    target: str,
+    source_host: str = "",
+    target_host: str = "",
+    password: str | None = None,
+) -> ClonePlan:
+    """O que muda para o destino ficar com as permissões diretas da origem, as intervenções que
+    fazem isso em ordem e os avisos do que não se clona (leitura)."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            return read_clone_plan(ctx["session"], source, source_host, target, target_host)
+        except AccessGrantsError as exc:
+            raise BridgeError(exc.code, exc.message, exc.details) from None
         except DbAccessError as exc:
             raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
 
@@ -1513,6 +1905,407 @@ def queries_compare(  # noqa: PLR0913, PLR0917
         after = live_point(live)
         engine = live["engine"]
     return compare(engine, before, after, to_now=to_id is None, sort=sort, limit=limit, table=table)
+
+
+# --- Acompanhar consulta -------------------------------------------------------
+
+
+class TrackingSummary(TypedDict):
+    id: int
+    name: str
+    mode: str
+    snippet: str
+    active: bool
+    created_at: str
+    versions: int
+    executions: int
+    pending_suggestions: int
+    last_execution_at: str | None
+    #: texto normalizado da versão atual
+    current_sql: str
+
+
+class TrackingListResult(TypedDict):
+    trackings: list[TrackingSummary]
+    #: a amostragem da conexão está rodando (a coleta pega carona nela)
+    collecting: bool
+    interval_seconds: int
+    collector: CollectorStatus | None
+
+
+@contextmanager
+def _tracking_errors() -> Iterator[None]:
+    try:
+        yield
+    except TrackingError as exc:
+        raise BridgeError(exc.code, str(exc)) from None
+
+
+def _tracking_store() -> TrackingStore:
+    return TrackingStore(get_database())
+
+
+def _tracking_of(id: int, tracking_id: int) -> Tracking:
+    found = _tracking_store().get(tracking_id)
+    if found is None or found["connection_id"] != id:
+        raise BridgeError(
+            "tracking_not_found", "Esse acompanhamento não existe mais.", {"id": tracking_id}
+        )
+    return found
+
+
+def _tracking_list(id: int) -> TrackingListResult:
+    store = _tracking_store()
+    items: list[TrackingSummary] = []
+    for t in store.for_connection(id):
+        versions = store.versions(t["id"])
+        current = next((v for v in reversed(versions) if v["role"] == "current"), None)
+        last, _ = store.executions(t["id"], limit=1)
+        items.append(
+            {
+                "id": t["id"],
+                "name": t["name"],
+                "mode": t["mode"],
+                "snippet": t["snippet"],
+                "active": t["active"],
+                "created_at": t["created_at"],
+                "versions": len(versions),
+                "executions": sum(store.counts(t["id"]).values()),
+                "pending_suggestions": len(store.suggestions(t["id"])),
+                "last_execution_at": last[0]["ended_at"] if last else None,
+                "current_sql": current["sql"] if current else "",
+            }
+        )
+    sampler = sampler_manager().get(id)
+    tracker = sampler.tracker if sampler else None
+    return {
+        "trackings": items,
+        "collecting": bool(sampler and sampler.running),
+        "interval_seconds": _sampling_settings()["interval_seconds"],
+        "collector": tracker.status() if isinstance(tracker, TrackingCollector) else None,
+    }
+
+
+def _tracking_detail(id: int, tracking_id: int, hours: int = 168) -> TrackingDetail:
+    if hours not in TRACKING_HOURS:
+        raise BridgeError(ErrorCode.INVALID_PARAMS, f"hours precisa ser um de {TRACKING_HOURS}.")
+    found = _tracking_of(id, tracking_id)
+    with _connection_errors():
+        engine = connection_store().get(id)["engine"]
+    return build_detail(_tracking_store(), found, hours=hours, engine=engine)
+
+
+def _version_input(data: object, field: str = "query") -> VersionInput:
+    if not isinstance(data, dict) or not str(data.get("sql") or "").strip():
+        raise BridgeError(
+            ErrorCode.INVALID_PARAMS, f"{field} precisa ter o texto da consulta (sql)."
+        )
+    return cast(VersionInput, data)
+
+
+def _import_history(id: int, tracking_id: int) -> None:
+    """Traz para o acompanhamento as execuções que o histórico de sessões ainda guarda de cada
+    versão (linha de base)."""
+    store = _tracking_store()
+    gap = max(90, 3 * _sampling_settings()["interval_seconds"])
+    for version in store.versions(tracking_id):
+        found = executions_from_samples(get_database(), id, version, gap_seconds=gap)
+        if found:
+            store.record_executions(id, tracking_id, found)
+            store.touch_version(version["id"], found[-1]["ended_at"])
+
+
+@registry.command("tracking.list")
+def tracking_list(id: int) -> TrackingListResult:
+    """Os acompanhamentos da conexão, com versões, execuções e se a coleta está rodando."""
+    with _connection_errors():
+        connection_store().get(id)
+    return _tracking_list(id)
+
+
+@registry.command("tracking.sources")
+def tracking_sources(id: int, password: str | None = None) -> SourceStatus:
+    """O que o servidor oferece para acompanhar consultas e o que falta ligar."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            return tracking_probe_sources(ctx["session"])
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+
+
+class PreviousCandidatesResult(TypedDict):
+    candidates: list[PreviousCandidate]
+
+
+def _previous_candidates(  # noqa: PLR0913, PLR0917
+    session: Session,
+    id: int,
+    sql: str,
+    tables: list[Any],
+    digest: str | None,
+    heavy: list[Any] | None = None,
+) -> list[PreviousCandidate]:
+    wanted = write_target(sql)
+    names = [wanted[1]] if wanted else [t["name"] for t in tables if t.get("name")]
+    if not names:
+        return []
+    current = heavy
+    if current is None:
+        try:
+            read = read_heavy_queries(session, limit=MAX_LIMIT, table=names[0])
+        except (DbAccessError, NotReadOnlyError):
+            read = None
+        current = read["queries"] if read and read["available"] else []
+    snaps = SnapshotStore(get_database(), id)
+    loaded = []
+    for info in snaps.list():
+        point = snaps.load(info["id"])
+        if point is not None:
+            loaded.append((info["id"], info["taken_at"], list(point[1].values())))
+    return suggest_previous(sql, tables, digest, current, loaded)
+
+
+@registry.command("tracking.previous_candidates")
+def tracking_previous_candidates(
+    id: int,
+    sql: str,
+    tables: list[dict[str, str]] | None = None,
+    digest: str | None = None,
+    password: str | None = None,
+) -> PreviousCandidatesResult:
+    """Sugestões de versão anterior para uma consulta: as outras da leitura de agora e dos
+    snapshots que gravam ou leem as mesmas tabelas, primeiro as que gravam na mesma tabela."""
+    refs = tables or [{"schema": s, "name": n} for s, n in extract_tables(sql)]
+    with _diagnostic_session(id, password) as ctx:
+        return {"candidates": _previous_candidates(ctx["session"], id, sql, refs, digest)}
+
+
+@registry.command("tracking.create")
+def tracking_create(  # noqa: PLR0913, PLR0917
+    id: int,
+    name: str,
+    query: dict[str, Any],
+    previous: dict[str, Any] | None = None,
+    mode: str = "digest",
+    snippet: str | None = None,
+    join_tracking_id: int | None = None,
+) -> TrackingDetail:
+    """Cria o acompanhamento com `query` (da aba Consultas) como versão atual e `previous`, se
+    vier, como versão anterior. Com `join_tracking_id`, a consulta entra como versão nova desse
+    acompanhamento. As execuções que o histórico de sessões ainda guarda entram como linha de
+    base."""
+    with _connection_errors():
+        connection_store().get(id)
+    current = _version_input(query)
+    older = _version_input(previous, "previous") if previous else None
+    with _tracking_errors():
+        store = _tracking_store()
+        if join_tracking_id is not None:
+            _tracking_of(id, join_tracking_id)
+            store.add_version(join_tracking_id, current)
+            tracking_id = join_tracking_id
+        else:
+            tracking_id = store.create(
+                id, name, current, previous=older, mode=mode, snippet=snippet or ""
+            )
+    _import_history(id, tracking_id)
+    return _tracking_detail(id, tracking_id)
+
+
+class SessionInfo(TypedDict):
+    digest: str | None
+    #: statement_digest | query_id | text | None
+    digest_source: str | None
+    sql: str
+    tables: list[dict[str, str]]
+    #: a mesma consulta na aba Consultas, quando está lá
+    query: dict[str, Any] | None
+    #: acompanhamento ao qual a consulta parece uma versão nova
+    join: JoinSuggestion | None
+    candidates: list[PreviousCandidate]
+    source: SourceStatus
+
+
+def _session_info(ctx_session: Session, id: int, pid: int, query: str) -> SessionInfo:
+    if not query.strip():
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "A sessão não tem consulta em execução.")
+    try:
+        read = read_heavy_queries(ctx_session, limit=MAX_LIMIT)
+    except (DbAccessError, NotReadOnlyError):
+        read = None
+    heavy = read["queries"] if read and read["available"] else []
+    found = session_digest(ctx_session, pid, query, heavy)
+    match = found["match"]
+    digest = found["digest"]
+    join = suggest_join(_tracking_store(), id, found["sql"], found["tables"], digest)
+    return {
+        "digest": digest,
+        "digest_source": found["source"],
+        "sql": found["sql"],
+        "tables": [{"schema": t["schema"], "name": t["name"]} for t in found["tables"]],
+        "query": cast("dict[str, Any]", match) if match is not None else None,
+        "join": join,
+        "candidates": _previous_candidates(
+            ctx_session, id, found["sql"], found["tables"], digest, heavy
+        ),
+        "source": tracking_probe_sources(ctx_session),
+    }
+
+
+@registry.command("tracking.session_info")
+def tracking_session_info(
+    id: int, pid: int, query: str, password: str | None = None
+) -> SessionInfo:
+    """O digest da consulta que a sessão `pid` roda (MySQL `STATEMENT_DIGEST` no 8.0+; PostgreSQL
+    `query_id` no 14+; senão pelo texto normalizado), se ela parece versão nova de um
+    acompanhamento existente e as sugestões de versão anterior."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            return _session_info(ctx["session"], id, pid, query)
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+
+
+@registry.command("tracking.create_from_session")
+def tracking_create_from_session(  # noqa: PLR0913, PLR0917
+    id: int,
+    pid: int,
+    query: str,
+    name: str,
+    mode: str = "digest",
+    snippet: str | None = None,
+    previous: dict[str, Any] | None = None,
+    join_tracking_id: int | None = None,
+    password: str | None = None,
+) -> TrackingDetail:
+    """Cria o acompanhamento a partir de uma sessão da aba Sessões (ou junta como versão nova)."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            info = _session_info(ctx["session"], id, pid, query)
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    current: dict[str, Any] = dict(info["query"] or {})
+    if not current:
+        current = {
+            "key": "",
+            "digest": info["digest"],
+            "schema": "",
+            "sql": info["sql"],
+            "tables": info["tables"],
+        }
+    return tracking_create(id, name, current, previous, mode, snippet or "", join_tracking_id)
+
+
+@registry.command("tracking.add_version")
+def tracking_add_version(id: int, tracking_id: int, query: dict[str, Any]) -> TrackingDetail:
+    """Acrescenta uma versão nova (ela vira a atual e a atual vira a anterior)."""
+    _tracking_of(id, tracking_id)
+    with _tracking_errors():
+        _tracking_store().add_version(tracking_id, _version_input(query))
+    _import_history(id, tracking_id)
+    return _tracking_detail(id, tracking_id)
+
+
+@registry.command("tracking.remove_version")
+def tracking_remove_version(id: int, tracking_id: int, version_id: int) -> TrackingDetail:
+    _tracking_of(id, tracking_id)
+    with _tracking_errors():
+        _tracking_store().remove_version(tracking_id, version_id)
+    return _tracking_detail(id, tracking_id)
+
+
+def _suggestion_of(id: int, tracking_id: int, suggestion_id: int) -> VersionInput:
+    _tracking_of(id, tracking_id)
+    found = _tracking_store().suggestion(suggestion_id)
+    if found is None or found["tracking_id"] != tracking_id:
+        raise BridgeError(
+            "suggestion_not_found", "Essa sugestão não existe mais.", {"id": suggestion_id}
+        )
+    return {
+        "key": found["key"],
+        "digest": found["digest"],
+        "schema": found["schema"],
+        "sql": found["sql"],
+        "tables": found["tables"],
+        "calls": found["calls"],
+        "mean_ms": found["mean_ms"],
+        "max_ms": found["max_ms"],
+        "rows_read": found["rows_read"],
+        "first_seen": found["seen_at"],
+    }
+
+
+@registry.command("tracking.accept_suggestion")
+def tracking_accept_suggestion(id: int, tracking_id: int, suggestion_id: int) -> TrackingDetail:
+    """Aceita a sugestão: o formato novo vira a versão atual do acompanhamento."""
+    version = _suggestion_of(id, tracking_id, suggestion_id)
+    store = _tracking_store()
+    with _tracking_errors():
+        store.add_version(tracking_id, version)
+    store.set_suggestion_status(suggestion_id, "accepted")
+    _import_history(id, tracking_id)
+    return _tracking_detail(id, tracking_id)
+
+
+@registry.command("tracking.ignore_suggestion")
+def tracking_ignore_suggestion(id: int, tracking_id: int, suggestion_id: int) -> TrackingDetail:
+    _suggestion_of(id, tracking_id, suggestion_id)
+    _tracking_store().set_suggestion_status(suggestion_id, "ignored")
+    return _tracking_detail(id, tracking_id)
+
+
+@registry.command("tracking.rename")
+def tracking_rename(id: int, tracking_id: int, name: str) -> TrackingListResult:
+    _tracking_of(id, tracking_id)
+    with _tracking_errors():
+        _tracking_store().rename(tracking_id, name)
+    return _tracking_list(id)
+
+
+@registry.command("tracking.pause")
+def tracking_pause(id: int, tracking_id: int) -> TrackingListResult:
+    """Para de gravar as execuções (o que já foi gravado fica)."""
+    _tracking_of(id, tracking_id)
+    _tracking_store().set_active(tracking_id, False)
+    return _tracking_list(id)
+
+
+@registry.command("tracking.resume")
+def tracking_resume(id: int, tracking_id: int) -> TrackingListResult:
+    _tracking_of(id, tracking_id)
+    _tracking_store().set_active(tracking_id, True)
+    return _tracking_list(id)
+
+
+@registry.command("tracking.delete")
+def tracking_delete(id: int, tracking_id: int) -> TrackingListResult:
+    """Apaga o acompanhamento, as versões e as execuções dele."""
+    _tracking_of(id, tracking_id)
+    _tracking_store().delete(tracking_id)
+    return _tracking_list(id)
+
+
+@registry.command("tracking.detail")
+def tracking_detail(id: int, tracking_id: int, hours: int = 168) -> TrackingDetail:
+    """Versões com média, maior, linhas lidas e travadas, a comparação da atual com a anterior e
+    as execuções do período (24 h, 7 dias ou 30 dias)."""
+    return _tracking_detail(id, tracking_id, hours)
+
+
+class TrackingExported(TypedDict):
+    path: str | None
+    cancelled: bool
+    rows: int
+
+
+@registry.command("tracking.export")
+def tracking_export(id: int, tracking_id: int, hours: int = 720) -> TrackingExported:
+    """Grava as execuções do período em CSV, no caminho que o usuário escolhe."""
+    detail = _tracking_detail(id, tracking_id, hours)
+    text = executions_csv(detail["executions"], list(detail["versions"]))
+    stem = re.sub(r"[^\w.-]+", "_", detail["tracking"]["name"]).strip("_") or "acompanhamento"
+    path = save_report_bytes(text.encode("utf-8-sig"), f"{stem}-execucoes.csv")
+    return {"path": path, "cancelled": path is None, "rows": len(detail["executions"])}
 
 
 # --- Relatório por aba ------------------------------------------------------------------
@@ -1625,6 +2418,491 @@ def report_save(filename: str, content: str) -> ReportSaved:
     return {"path": path, "cancelled": path is None}
 
 
+@registry.command("report.save_table")
+def report_save_table(  # noqa: PLR0913, PLR0917 - parâmetros nomeados da ponte
+    filename: str,
+    format: str,
+    headers: list[str],
+    rows: list[list[Any]],
+    origin: list[list[str]] | None = None,
+    sheet: str | None = None,
+) -> ReportSaved:
+    """Grava a tabela mostrada em CSV ou xlsx, no caminho que o usuário escolhe.
+
+    `origin`: linhas (rótulo, valor) no topo do arquivo dizendo de onde a tabela saiu
+    (módulo, tabela, conexão, data); `sheet` dá nome à aba do xlsx.
+    """
+    if format not in ("csv", "xlsx"):
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "format precisa ser csv ou xlsx.")
+    if not isinstance(headers, list) or not isinstance(rows, list):
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "headers e rows precisam ser listas.")
+    if origin is not None and (
+        not isinstance(origin, list) or not all(isinstance(line, list) for line in origin)
+    ):
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "origin precisa ser uma lista de linhas.")
+    stem = filename.rsplit(".", 1)[0] if filename.lower().endswith((".csv", ".xlsx")) else filename
+    data = report_tabular.build(format, headers, rows, origin, sheet)
+    path = save_report_bytes(data, f"{stem}.{format}")
+    return {"path": path, "cancelled": path is None}
+
+
+# --- Auditoria: prontidão ---------------------------------------------------------------
+
+
+class AuditReadinessResult(TypedDict):
+    connection: ConnectionRecord
+    version: ServerVersionDict
+    rules: RulesSelection
+    language: str
+    read_at: str
+    questions: list[QuestionState]
+    critical_tables: list[str]
+    rules_run: int
+    errors: list[RuleError]
+    duration_ms: int
+
+
+@registry.command("audit.readiness")
+def audit_readiness(id: int, password: str | None = None) -> AuditReadinessResult:
+    """Situação das cinco perguntas de auditoria (quem, quando, de onde, o quê, resultado)."""
+    with _diagnostic_session(id, password) as ctx:
+        rules = [r for r in ctx["rules"] if r["area"] == "audit"]
+        result = run_rules(ctx["session"], rules, language=ctx["language"], limits=ctx["limits"])
+        version = ctx["version"].to_dict()
+        selection = ctx["selection"]
+        language = ctx["language"]
+    critical = CriticalTables(settings_store).get(id)
+    state = evaluate(rules, result["findings"], result["errors"], critical, language)
+    return {
+        "connection": connection_store().get(id),
+        "version": version,
+        "rules": selection,
+        "language": language,
+        "read_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        "errors": result["errors"],
+        "duration_ms": result["duration_ms"],
+        **state,
+    }
+
+
+@registry.command("audit.set_critical")
+def audit_set_critical(id: int, tables: list[str]) -> ErSelectionResult:
+    """Grava as tabelas críticas da conexão (chave "schema.tabela")."""
+    if not isinstance(tables, list):
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "tables precisa ser uma lista.")
+    try:
+        saved = CriticalTables(settings_store).save(id, tables)
+    except ValueError as exc:
+        raise BridgeError(ErrorCode.INVALID_PARAMS, str(exc)) from None
+    return {"id": id, "tables": saved}
+
+
+@registry.command("audit.report")
+def audit_report(id: int, result: dict[str, Any]) -> ReportResult:
+    """Relatório da prontidão (Markdown e HTML) a partir do resultado que a tela já leu."""
+    if not isinstance(result, dict) or not isinstance(result.get("questions"), list):
+        raise BridgeError(
+            ErrorCode.INVALID_PARAMS, "result precisa ser a resposta de audit.readiness."
+        )
+    record = connection_store().get(id)
+    built = build_readiness_report(
+        result,
+        {"name": record["name"]},
+        _report_language(),
+        dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+    )
+    return {**built, "partial": bool(result.get("errors")), "cancelled": False}
+
+
+# --- Escuta de tabelas ---------------------------------------------------------
+
+
+class ListenSetsResult(TypedDict):
+    sets: list[ListenSet]
+    statuses: list[ListenerStatus]
+    interval_seconds: int
+    retention_days: int
+
+
+def _listen_sets(id: int) -> ListenSetsResult:
+    settings = _sampling_settings()
+    sets = ListenStore(get_database()).sets(id)
+    statuses = [
+        listener.status() for s in sets if (listener := listener_manager().get(s["id"])) is not None
+    ]
+    return {
+        "sets": sets,
+        "statuses": statuses,
+        "interval_seconds": settings["interval_seconds"],
+        "retention_days": settings["retention_days"],
+    }
+
+
+@registry.command("listen.sets")
+def listen_sets(id: int) -> ListenSetsResult:
+    """Conjuntos de tabelas da conexão e quais estão ouvindo agora."""
+    with _connection_errors():
+        connection_store().get(id)
+    return _listen_sets(id)
+
+
+@registry.command("listen.save_set")
+def listen_save_set(
+    id: int, name: str, tables: list[str], set_id: int | None = None
+) -> ListenSetsResult:
+    """Cria o conjunto (ou troca nome e tabelas de `set_id`). Chave das tabelas: "schema.tabela"."""
+    if not isinstance(tables, list):
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "tables precisa ser uma lista.")
+    with _connection_errors():
+        connection_store().get(id)
+    try:
+        saved = ListenStore(get_database()).save_set(id, name, tables, set_id=set_id)
+    except ListenSetError as exc:
+        raise BridgeError(ErrorCode.INVALID_PARAMS, str(exc)) from None
+    if set_id is not None:
+        # tabelas novas: a escuta em andamento recomeça com o conjunto novo
+        running = listener_manager().get(saved["id"])
+        if running is not None:
+            listener_manager().stop(saved["id"])
+            _start_listening(id, saved)
+    return _listen_sets(id)
+
+
+@registry.command("listen.delete_set")
+def listen_delete_set(id: int, set_id: int) -> ListenSetsResult:
+    """Apaga o conjunto e tudo o que a escuta gravou dele."""
+    listener_manager().stop(set_id)
+    store = ListenStore(get_database())
+    found = store.get_set(set_id)
+    if found is not None and found["connection_id"] == id:
+        store.delete_set(set_id)
+    return _listen_sets(id)
+
+
+def _start_listening(id: int, found: ListenSet) -> None:
+    live = live_connections().get(id)
+    if live is None:
+        raise BridgeError(
+            "connection_not_live",
+            "Conecte o banco para ligar a escuta: ela lê com a conexão ligada.",
+            {"id": id},
+        )
+    password = live.password
+    opener = live.opener
+    listener_manager().start(
+        Listener(
+            found,
+            lambda: opener(password, True, None),
+            ListenStore(get_database()),
+            _sampling_settings,
+        )
+    )
+
+
+@registry.command("listen.start")
+def listen_start(id: int, set_id: int) -> ListenSetsResult:
+    found = ListenStore(get_database()).get_set(set_id)
+    if found is None or found["connection_id"] != id:
+        raise BridgeError("listen_set_not_found", "Esse conjunto não existe mais.", {"id": set_id})
+    _start_listening(id, found)
+    return _listen_sets(id)
+
+
+@registry.command("listen.stop")
+def listen_stop(id: int, set_id: int) -> ListenSetsResult:
+    listener_manager().stop(set_id)
+    return _listen_sets(id)
+
+
+@registry.command("listen.sources")
+def listen_sources(id: int, password: str | None = None) -> Sources:
+    """O que o servidor deixa ler para a escuta: locks, consultas e I/O por tabela."""
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            return probe_sources(ctx["session"])
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+
+
+class ListenEventsResult(TypedDict):
+    set: ListenSet
+    since: str
+    until: str
+    events: list[StoredEvent]
+    truncated: bool
+
+
+LISTEN_HOURS = (1, 6, 24, 168)
+
+
+@registry.command("listen.events")
+def listen_events(  # noqa: PLR0913, PLR0917
+    id: int,
+    set_id: int,
+    hours: int = 1,
+    table: str | None = None,
+    kind: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+) -> ListenEventsResult:
+    """Eventos gravados do conjunto nas últimas `hours` horas, ou entre `since` e `until`."""
+    found = _listen_set(id, set_id)
+    start, end = _listen_period(hours, since, until)
+    store = ListenStore(get_database())
+    events, truncated = store.events(set_id, since=start, until=end, table=table, kind=kind)
+    return {
+        "set": found,
+        "since": start.isoformat(timespec="seconds"),
+        "until": end.isoformat(timespec="seconds"),
+        "events": events,
+        "truncated": truncated,
+    }
+
+
+class AuditRolloutResult(TypedDict):
+    connection: ConnectionRecord
+    engine: str
+    items: list[audit_rollout.RolloutItem]
+    tables: list[str]
+    #: o modo seguro barra os itens `apply` até ser desligado (ADR-008)
+    safe_mode: bool
+
+
+def _mysql_columns(session: Session, keys: list[str]) -> dict[str, list[str]]:
+    """Colunas de cada tabela ("schema.tabela"), na ordem, para o JSON antes/depois."""
+    found: dict[str, list[str]] = {}
+    for key in keys:
+        schema, table = audit_rollout.split_key(key)
+        rows = session.fetch_all(
+            "SELECT column_name FROM information_schema.columns "
+            f"WHERE table_schema = {_sql_text(schema)} AND table_name = {_sql_text(table)} "
+            "ORDER BY ordinal_position"
+        )
+        found[key] = [str(r[0]) for r in rows]
+    return found
+
+
+def _sql_text(value: str) -> str:
+    return "'" + value.replace("\\", "\\\\").replace("'", "''") + "'"
+
+
+@registry.command("audit.rollout_plan")
+def audit_rollout_plan(
+    id: int, result: dict[str, Any], password: str | None = None
+) -> AuditRolloutResult:
+    """Plano de implantação da auditoria a partir da prontidão já lida.
+
+    Só lê (as colunas das tabelas, no MySQL). Quem aplica é `findings.run`, depois da confirmação.
+    """
+    if not isinstance(result, dict) or not isinstance(result.get("questions"), list):
+        raise BridgeError(
+            ErrorCode.INVALID_PARAMS, "result precisa ser a resposta de audit.readiness."
+        )
+    with _connection_errors():
+        record = connection_store().get(id)
+    columns: dict[str, list[str]] | None = None
+    if record["engine"] == "mysql":
+        wanted = [
+            str(m["object"])
+            for q in result["questions"]
+            for m in q.get("missing", [])
+            if str(m.get("rule_id", "")).endswith(TABLES_RULE_SUFFIX) and m.get("object")
+        ]
+        if wanted:
+            with _diagnostic_session(id, password) as ctx:
+                columns = _mysql_columns(ctx["session"], list(dict.fromkeys(wanted)))
+    plan = audit_rollout.build_plan(record["engine"], result, columns, _report_language())
+    return {**plan, "connection": record, "safe_mode": record["safe_mode"]}
+
+
+class AuditTrailResult(audit_trail.TrailResult):
+    connection: ConnectionRecord
+    read_at: str
+
+
+@registry.command("audit.trail_search")
+def audit_trail_search(
+    id: int, query: dict[str, Any] | None = None, password: str | None = None
+) -> AuditTrailResult:
+    """Rastro de auditoria: a tabela de trilha e os logs de acesso do servidor.
+
+    Filtros: user, start, end (America/Sao_Paulo, com milissegundos), object, action, result,
+    source e limit. Só leitura; o app não guarda cópia do rastro.
+    """
+    if query is not None and not isinstance(query, dict):
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "query precisa ser um objeto.")
+    with _connection_errors():
+        record = connection_store().get(id)
+    try:
+        audit_trail.validate(query or {})
+    except audit_trail.QueryError as exc:
+        raise BridgeError(ErrorCode.INVALID_PARAMS, str(exc)) from None
+    with _diagnostic_session(id, password) as ctx:
+        found = audit_trail.search(ctx["session"], record["engine"], query or {})
+    return {
+        **found,
+        "connection": record,
+        "read_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+    }
+
+
+class AuditTrailExport(TypedDict):
+    filename: str
+    #: CSV em UTF-8 com BOM; a tela grava com report.save
+    content: str
+
+
+@registry.command("audit.trail_export")
+def audit_trail_export(events: list[dict[str, Any]]) -> AuditTrailExport:
+    """CSV dos eventos que a tela mostra (nada é lido de novo)."""
+    if not isinstance(events, list) or not all(isinstance(e, dict) for e in events):
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "events precisa ser uma lista de eventos.")
+    return {
+        "filename": audit_trail.filename(dt.datetime.now(dt.UTC)),
+        "content": audit_trail.to_csv(events),
+    }
+
+
+class ListenIoResult(TypedDict):
+    set: ListenSet
+    since: str
+    until: str
+    #: soma por tabela no período
+    totals: list[IoTotal]
+    #: diferenças gravadas, da mais antiga à mais nova
+    rows: list[StoredIo]
+
+
+def _listen_period(
+    hours: int, since: str | None, until: str | None
+) -> tuple[dt.datetime, dt.datetime]:
+    if since is None or until is None:
+        if hours not in LISTEN_HOURS:
+            raise BridgeError(
+                ErrorCode.INVALID_PARAMS,
+                f"hours precisa ser um de {LISTEN_HOURS}",
+                {"hours": LISTEN_HOURS},
+            )
+        end = dt.datetime.now(dt.UTC).replace(microsecond=0)
+        return end - dt.timedelta(hours=hours), end
+    try:
+        return dt.datetime.fromisoformat(since), dt.datetime.fromisoformat(until)
+    except ValueError:
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "since/until precisam ser ISO 8601.") from None
+
+
+def _listen_set(id: int, set_id: int) -> ListenSet:
+    found = ListenStore(get_database()).get_set(set_id)
+    if found is None or found["connection_id"] != id:
+        raise BridgeError("listen_set_not_found", "Esse conjunto não existe mais.", {"id": set_id})
+    return found
+
+
+@registry.command("listen.io")
+def listen_io(  # noqa: PLR0913, PLR0917
+    id: int,
+    set_id: int,
+    hours: int = 1,
+    table: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+) -> ListenIoResult:
+    """Leituras e escritas por tabela do conjunto no período (diferença entre leituras)."""
+    found = _listen_set(id, set_id)
+    start, end = _listen_period(hours, since, until)
+    store = ListenStore(get_database())
+    totals = [
+        x
+        for x in store.io_totals(set_id, since=start, until=end)
+        if not table or x["table"] == table
+    ]
+    return {
+        "set": found,
+        "since": start.isoformat(timespec="seconds"),
+        "until": end.isoformat(timespec="seconds"),
+        "totals": totals,
+        "rows": store.io_rows(set_id, since=start, until=end, table=table),
+    }
+
+
+@registry.command("listen.queries")
+def listen_queries(
+    id: int,
+    set_id: int,
+    sort: str = "total_time",
+    limit: int = DEFAULT_LIMIT,
+    password: str | None = None,
+) -> HeavyQueriesResult:
+    """As top N consultas mais pesadas que tocam o conjunto (acumulado desde o reset)."""
+    if sort not in SORTS:
+        raise BridgeError(ErrorCode.INVALID_PARAMS, f"ordenação desconhecida: {sort}")
+    found = _listen_set(id, set_id)
+    with _diagnostic_session(id, password) as ctx:
+        try:
+            return heavy_for_tables(
+                ctx["session"], found["tables"], sort=sort, limit=max(1, min(int(limit), MAX_LIMIT))
+            )
+        except DbAccessError as exc:
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+
+
+def _listen_timeline(  # noqa: PLR0913, PLR0917
+    id: int, set_id: int, hours: int, table: str | None, since: str | None, until: str | None
+) -> tuple[ListenSet, TimelineResult]:
+    found = _listen_set(id, set_id)
+    start, end = _listen_period(hours, since, until)
+    store = ListenStore(get_database())
+    bucket = bucket_seconds_for(start, end)
+    tables = [table] if table else found["tables"]
+    timeline = build_timeline(
+        tables,
+        start,
+        end,
+        bucket,
+        store.event_counts(set_id, since=start, until=end, bucket_seconds=bucket, table=table),
+        store.io_rows(set_id, since=start, until=end, table=table),
+    )
+    return found, timeline
+
+
+@registry.command("listen.timeline")
+def listen_timeline(  # noqa: PLR0913, PLR0917
+    id: int,
+    set_id: int,
+    hours: int = 1,
+    table: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+) -> TimelineResult:
+    """Linha do tempo do período: acessos, locks, esperas, leituras e escritas por janela."""
+    return _listen_timeline(id, set_id, hours, table, since, until)[1]
+
+
+@registry.command("listen.report")
+def listen_report(
+    id: int,
+    set_id: int,
+    hours: int = 1,
+    since: str | None = None,
+    until: str | None = None,
+) -> ReportResult:
+    """Relatório do período (Markdown e HTML para imprimir em PDF), montado do que foi gravado."""
+    found, timeline = _listen_timeline(id, set_id, hours, None, since, until)
+    store = ListenStore(get_database())
+    start = dt.datetime.fromisoformat(timeline["since"])
+    end = dt.datetime.fromisoformat(timeline["until"])
+    built = build_listen_report(
+        dict(timeline),
+        [dict(a) for a in store.top_actors(set_id, since=start, until=end)],
+        dict(found),
+        {"name": connection_store().get(id)["name"]},
+        _report_language(),
+        dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        _sampling_settings()["interval_seconds"],
+    )
+    return {**built, "partial": False, "cancelled": False}
+
+
 # --- Intervenções -----------------------------------------------------------------------
 
 
@@ -1633,8 +2911,15 @@ class InterventionPreview(TypedDict):
     intervention: InterventionInfo
     sql: str
     safe_mode: bool
-    # bloqueada enquanto o modo seguro estiver ligado (ADR-008)
+    # bloqueada enquanto o modo seguro estiver ligado (ADR-008) ou pelo que a verificação de grupo
+    # achou (MySQL 5.7 sem grupos; PostgreSQL: papel que possui objetos)
     blocked: bool
+    # Intervenções de grupo: membros, dependentes e o motivo de não poder rodar; None nas
+    # outras ou quando a senha não está guardada e o app não pôde ler
+    group_check: GroupCheck | None
+    # Inativar usuário: sessões abertas da conta, que a inativação não derruba; a tela
+    # oferece encerrá-las (intervenção de sessão). None nas outras ou se não deu para ler
+    open_sessions: list[OpenSession] | None
 
 
 class InterventionStep(TypedDict):
@@ -1642,6 +2927,8 @@ class InterventionStep(TypedDict):
     # resposta do banco ao comando (linhas devolvidas, ou "ok")
     result: str
     duration_ms: int
+    # Num lote que segue depois de um erro: a mensagem do banco; None quando deu certo
+    error: NotRequired[str | None]
 
 
 class SettingChange(TypedDict):
@@ -1676,6 +2963,27 @@ def _intervention_errors() -> Iterator[None]:
         raise BridgeError(exc.code, exc.message, exc.details or None) from None
 
 
+def _refuse_own_sessions(
+    record: ConnectionRecord, item: Intervention, params: dict[str, Any]
+) -> None:
+    """O app não cancela nem encerra a própria sessão; num lote, nenhuma delas."""
+    if item.session_param is None:
+        return
+    pids = (
+        repeat_values(item, params)
+        if item.repeat_param == item.session_param
+        else [int(str(params[item.session_param]).strip())]
+    )
+    own = own_session_pids(record["host"], record["port"])
+    for pid in pids:
+        if pid in own:
+            raise InterventionError(
+                "own_session",
+                "Essa sessão é do próprio app: ele não cancela nem encerra a própria sessão.",
+                {"pid": pid},
+            )
+
+
 def _prepare(
     id: int, intervention: str, params: dict[str, Any] | None
 ) -> tuple[ConnectionRecord, InterventionInfo, str]:
@@ -1692,14 +3000,7 @@ def _prepare(
         if params is not None and not isinstance(params, dict):
             raise InterventionError("invalid_params", "params precisa ser um objeto.")
         sql = render_sql(item, params or {})
-        if item.session_param is not None:
-            pid = int(str((params or {})[item.session_param]).strip())
-            if pid in own_session_pids(record["host"], record["port"]):
-                raise InterventionError(
-                    "own_session",
-                    "Essa sessão é do próprio app: ele não cancela nem encerra a própria sessão.",
-                    {"pid": pid},
-                )
+        _refuse_own_sessions(record, item, params or {})
     return record, intervention_info(item), sql
 
 
@@ -1714,13 +3015,69 @@ def interventions_preview(
 ) -> InterventionPreview:
     """O comando exato, os textos e se a intervenção está bloqueada pelo modo seguro."""
     record, info, sql = _prepare(id, intervention, params)
+    declared = get_intervention(intervention)
+    check: GroupCheck | None = None
+    if declared.needs_groups or declared.group_impact_param is not None:
+        try:
+            _, item, password = _saved_connection(connection_store(), id, None)
+            check = _group_check(item, password, declared, params or {})
+        except (BridgeError, DbAccessError):
+            check = None
     return {
         "connection": record,
         "intervention": info,
         "sql": sql,
         "safe_mode": record["safe_mode"],
-        "blocked": record["safe_mode"],
+        "blocked": record["safe_mode"] or bool(check and check["blocked"]),
+        "group_check": check,
+        "open_sessions": _open_sessions(record, id, declared, params or {}),
     }
+
+
+def _open_sessions(
+    record: ConnectionRecord, id: int, declared: Intervention, params: dict[str, Any]
+) -> list[OpenSession] | None:
+    """Intervenção que inativa a conta: as sessões abertas dela agora."""
+    if not declared.warns_sessions:
+        return None
+    account = str(params.get("role") or params.get("user") or "")
+    try:
+        _, item, password = _saved_connection(connection_store(), id, None)
+        reader = open_session(connection_params(item, password, read_only=True))
+    except (BridgeError, DbAccessError):
+        return None
+    try:
+        return read_user_sessions(
+            reader, record["engine"], account, own_session_pids(record["host"], record["port"])
+        )
+    finally:
+        reader.close()
+
+
+def _group_check(
+    item: ConnectionInput, password: str, declared: Intervention, params: dict[str, Any]
+) -> GroupCheck | None:
+    """Intervenção de grupo: se o servidor tem grupos e o que depende do grupo a excluir.
+
+    Lê por uma sessão só de leitura; None para as outras intervenções.
+    """
+    if not declared.needs_groups and declared.group_impact_param is None:
+        return None
+    group = params.get(declared.group_impact_param) if declared.group_impact_param else None
+    reader = open_session(connection_params(item, password, read_only=True))
+    try:
+        return read_group_check(reader, group if isinstance(group, str) else None)
+    finally:
+        reader.close()
+
+
+def _batch_result(steps: list[InterventionStep]) -> str:
+    """Resumo de um lote: quantos comandos deram certo e o erro de cada um que falhou."""
+    errors = [step for step in steps if step.get("error")]
+    text = f"{len(steps) - len(errors)}/{len(steps)} ok"
+    if errors:
+        text += "; " + "; ".join(f"{step['sql']}: {step['error']}" for step in errors[:20])
+    return text
 
 
 def _result_text(rows: list[tuple[Any, ...]]) -> str:
@@ -1808,6 +3165,59 @@ def _setting_state(
         reader.close()
 
 
+def _user_state(
+    record: ConnectionRecord,
+    item: ConnectionInput,
+    password: str,
+    kind: str,
+    params: dict[str, Any],
+) -> SettingState | None:
+    """Estado da conta agora (ativa/inativa ou validade da senha), só leitura; None se não deu."""
+    name = str(params.get("role") or params.get("user") or "")
+    host = str(params.get("host", ""))
+    try:
+        reader = open_session(connection_params(item, password, read_only=True))
+    except DbAccessError:
+        return None
+    try:
+        result = read_access_roles(reader)
+    except (DbAccessError, PrivilegesNotReadOnlyError):
+        return None
+    finally:
+        reader.close()
+    found = next((u for u in result["users"] if u["name"] == name and u["host"] == host), None)
+    if found is None:
+        return None
+    if kind == "login":
+        value = "inactive" if found["inactive"] else "active"
+    else:
+        value = found["password"]["expires_at"] or "no_expiry"
+    return {"value": value, "pending_restart": False, "unit": ""}
+
+
+def _grant_state(
+    record: ConnectionRecord,
+    item: ConnectionInput,
+    password: str,
+    level: str,
+    params: dict[str, Any],
+) -> SettingState | None:
+    """Permissões diretas do alvo agora, por uma sessão só de leitura; None se não deu."""
+    try:
+        reader = open_session(
+            replace(connection_params(item, password, read_only=True), inherit_timeouts=True)
+        )
+    except DbAccessError:
+        return None
+    try:
+        granted = read_grant_state(reader, record["engine"], level, params)
+    except (DbAccessError, KeyError):
+        return None
+    finally:
+        reader.close()
+    return {"value": ", ".join(granted), "pending_restart": False, "unit": ""}
+
+
 def _setting_change(
     name: str,
     before: SettingState | None,
@@ -1842,6 +3252,8 @@ def _observe_changes(  # noqa: PLR0913, PLR0917
     intervention_id: str,
     params: dict[str, Any] | None,
     user_setting: str | None = None,
+    grants: str | None = None,
+    user_state: str | None = None,
 ) -> Callable[[], tuple[MaintenanceReport | None, SettingChange | None]]:
     """Lê o que a intervenção vai mudar (tabela ou limite do servidor) e devolve quem compara."""
     kind = MAINTENANCE.get(intervention_id)
@@ -1862,19 +3274,64 @@ def _observe_changes(  # noqa: PLR0913, PLR0917
         _setting_state, record, item, password, user_setting or "", account
     )
     user_before = read_user() if user_setting else None
+    read_grants = functools.partial(
+        _grant_state, record, item, password, grants or "", params or {}
+    )
+    grants_before = read_grants() if grants else None
+    read_account = functools.partial(
+        _user_state, record, item, password, user_state or "", params or {}
+    )
+    account_before = read_account() if user_state else None
 
     def compare() -> tuple[MaintenanceReport | None, SettingChange | None]:
         report = _maintenance_report(kind, record["engine"], target, state_before, read_state)
         change = _setting_change(setting, setting_before, read_now) if setting else None
         if user_setting:
             change = _setting_change(user_setting, user_before, read_user, "user")
+        if grants:
+            change = _setting_change(grants, grants_before, read_grants, "grants")
+        if user_state:
+            change = _setting_change(f"account_{user_state}", account_before, read_account, "user")
         return report, change
 
     return compare
 
 
+def _refuse_blocked_group(
+    item: ConnectionInput, password: str, declared: Intervention, params: dict[str, Any]
+) -> None:
+    """Intervenção de grupo que não pode rodar (sem grupos no servidor, papel com objetos)."""
+    try:
+        check = _group_check(item, password, declared, params)
+    except DbAccessError as exc:
+        raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    if check is not None and check["blocked"]:
+        code = "group_unsupported" if check["reason"] == "unsupported_version" else "group_in_use"
+        message = check["message"] or {}
+        raise BridgeError(
+            code,
+            message.get("pt", "A intervenção de grupo não pode rodar."),
+            {"group_check": check},
+        )
+
+
+def _secret_sender(session: Any, secrets: list[str]) -> Callable[[str], str]:
+    """O que vai ao banco no lugar de cada senha: no PostgreSQL o hash SCRAM-SHA-256,
+    feito aqui, quando o driver permite; senão (e no MySQL) o próprio texto."""
+    encrypt = getattr(session, "encrypt_password", None)
+
+    def send(value: str) -> str:
+        hashed = encrypt(value) if callable(encrypt) else None
+        if hashed:
+            secrets.append(hashed)  # se um erro repetir o hash, também sai mascarado
+            return str(hashed)
+        return value
+
+    return send
+
+
 @registry.command("interventions.run")
-def interventions_run(
+def interventions_run(  # noqa: PLR0912, PLR0915
     id: int,
     intervention: str,
     params: dict[str, Any] | None = None,
@@ -1898,9 +3355,12 @@ def interventions_run(
     log = InterventionLog(get_database())
     params_rw = connection_params(item, password, read_only=False)
     declared = get_intervention(intervention)
+    _refuse_blocked_group(item, password, declared, params or {})
     timeout_ms = declared.timeout_ms
     # cada comando roda sozinho, em autocommit (ALTER SYSTEM, VACUUM… não aceitam transação)
+    # Com a senha mascarada ('***'): é o que a tela, o andamento e o histórico veem
     statements = render_statements(declared, params or {})
+    secrets = secret_values(declared, params or {})
     if timeout_ms is not None:
         params_rw = replace(params_rw, statement_timeout_ms=timeout_ms)
     try:
@@ -1910,6 +3370,8 @@ def interventions_run(
 
     steps: list[InterventionStep] = []
     started = time.monotonic()
+    # o comando de verdade (com a senha, ou o hash SCRAM no PostgreSQL) só existe aqui, na memória
+    real_statements = render_statements(declared, params or {}, _secret_sender(session, secrets))
 
     def entry_for(status: str, result: str) -> NewLogEntry:
         return {
@@ -1926,15 +3388,39 @@ def interventions_run(
     stack = contextlib.ExitStack()
     stack.enter_context(_watch_database(record, item, password, session))
     compare = _observe_changes(
-        record, item, password, declared.setting, info["id"], params, declared.user_setting
+        record,
+        item,
+        password,
+        declared.setting,
+        info["id"],
+        params,
+        declared.user_setting,
+        declared.grants,
+        declared.user_state,
     )
     try:
         rows: list[tuple[Any, ...]] = []
+        failed = 0
         for number, statement in enumerate(statements, start=1):
             t0 = time.monotonic()
             if tracked is not None:
                 tracked.begin_command(statement, number, len(statements))
-            answer = session.fetch_all(statement)
+            try:
+                answer = session.fetch_all(real_statements[number - 1])
+            except DbAccessError as exc:
+                if not declared.keep_going:
+                    raise
+                # Lote: o erro fica no passo e os outros comandos seguem
+                failed += 1
+                steps.append(
+                    {
+                        "sql": statement,
+                        "result": "",
+                        "duration_ms": int((time.monotonic() - t0) * 1000),
+                        "error": mask_secrets(exc.detail or exc.message, secrets),
+                    }
+                )
+                continue
             rows = answer or rows
             steps.append(
                 {
@@ -1944,22 +3430,35 @@ def interventions_run(
                 }
             )
     except DbAccessError as exc:
-        entry = log.record(entry_for("error", f"{exc.kind}: {exc.detail or exc.message}"))
+        detail = mask_secrets(exc.detail, secrets)
+        entry = log.record(entry_for("error", f"{exc.kind}: {detail or exc.message}"))
         raise BridgeError(
             exc.kind,
             exc.message,
             {
-                "detail": exc.detail,
+                "detail": detail,
                 "log_id": entry["id"],
                 # o que já tinha rodado antes do erro (os comandos rodam em autocommit)
                 "steps": steps,
                 "failed_sql": statements[len(steps)],
             },
         ) from None
+    except Exception as exc:
+        # erro inesperado: nada que repita a senha chega à interface nem ao log
+        raise BridgeError(
+            "internal_error",
+            "Erro inesperado ao rodar a intervenção.",
+            {"type": type(exc).__name__, "detail": mask_secrets(str(exc), secrets)},
+        ) from None
     finally:
         stack.close()
         session.close()
-    entry = log.record(entry_for("ok", _result_text(rows)))
+    if declared.repeat_param is not None:
+        # Lote: o histórico diz quantos comandos deram certo; com erro, o status é erro
+        result_text = _batch_result(steps)
+        entry = log.record(entry_for("error" if failed else "ok", result_text))
+    else:
+        entry = log.record(entry_for("ok", mask_secrets(_result_text(rows), secrets)))
     report, change = compare()
     live = live_connections().get(id)
     if live is not None:

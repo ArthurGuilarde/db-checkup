@@ -19,6 +19,8 @@ from dbcheckup.dbaccess import Session
 from dbcheckup.inventory.reader import mysql_index_definitions
 
 MAX_SCHEMA_TABLES = 2000
+# quantas linhas a lista de tabelas traz para contar as que ficam de fora do limite
+_TABLE_LIST_CAP = 20000
 
 
 class Column(TypedDict):
@@ -66,6 +68,9 @@ class SchemaView(TypedDict):
     tables: list[SchemaTable]
     relations: list[Relation]
     truncated: bool
+    # Quantas tabelas o banco tem (dentro do filtro) e quantas ficaram fora do limite
+    total_tables: int
+    omitted: int
 
 
 class NotReadOnlyError(Exception):
@@ -83,7 +88,7 @@ SELECT n.nspname, c.relname, c.oid
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p') AND {_PG_SKIP}
 ORDER BY n.nspname, c.relname
-LIMIT {MAX_SCHEMA_TABLES + 1}
+LIMIT {_TABLE_LIST_CAP + 1}
 """
 
 _PG_COLUMNS = f"""
@@ -137,7 +142,7 @@ SELECT t.table_schema, t.table_name
 FROM information_schema.tables t
 WHERE t.table_type = 'BASE TABLE' AND t.table_schema NOT IN {_MY_SYSTEM}
 ORDER BY t.table_schema, t.table_name
-LIMIT {MAX_SCHEMA_TABLES + 1}
+LIMIT {_TABLE_LIST_CAP + 1}
 """
 
 _MY_COLUMNS = f"""
@@ -243,6 +248,13 @@ def _relation(  # noqa: PLR0913 - todos os campos da relação, sempre nomeados
     }
 
 
+def _pick_rows(rows: list[tuple[Any, ...]], only: set[str] | None) -> list[tuple[Any, ...]]:
+    """Só as tabelas marcadas (`schema.tabela`); sem marcação lê todas."""
+    if not only:
+        return rows
+    return [r for r in rows if f"{_text(r[0])}.{_text(r[1])}" in only]
+
+
 def _empty_tables(rows: list[tuple[Any, ...]]) -> dict[TableKey, SchemaTable]:
     return {
         (_text(r[0]), _text(r[1])): {
@@ -319,9 +331,9 @@ def _pg_columns(
             extras.setdefault(key, {})[_text(r[2])] = clause
 
 
-def _read_pg(session: Session) -> SchemaView:
-    table_rows = session.fetch_all(_PG_TABLES)
-    truncated = len(table_rows) > MAX_SCHEMA_TABLES
+def _read_pg(session: Session, only: set[str] | None = None) -> SchemaView:
+    table_rows = _pick_rows(session.fetch_all(_PG_TABLES), only)
+    total = len(table_rows)
     tables = _empty_tables(table_rows)
     extras: dict[TableKey, dict[str, str]] = {}
     nullable: dict[tuple[str, str, str], bool] = {}
@@ -390,7 +402,9 @@ def _read_pg(session: Session) -> SchemaView:
         "engine": "postgresql",
         "tables": list(tables.values()),
         "relations": relations,
-        "truncated": truncated,
+        "truncated": total > MAX_SCHEMA_TABLES,
+        "total_tables": total,
+        "omitted": max(0, total - MAX_SCHEMA_TABLES),
     }
 
 
@@ -409,12 +423,39 @@ def _mark_keys(tables: dict[TableKey, SchemaTable], relations: list[Relation]) -
                 col["is_foreign"] = True
 
 
-def _read_mysql(session: Session) -> SchemaView:
-    table_rows = session.fetch_all(_MY_TABLES)
-    truncated = len(table_rows) > MAX_SCHEMA_TABLES
+def _split_keys(only: set[str] | None) -> tuple[list[str], list[str]] | None:
+    """Schemas e nomes de `schema.tabela`, para filtrar no próprio banco; None se não der.
+
+    Uma chave com mais de um ponto é ambígua: aí a consulta não filtra e o Python separa depois.
+    """
+    if not only or any(key.count(".") != 1 for key in only):
+        return None
+    pairs = [key.split(".", 1) for key in only]
+    return sorted({p[0] for p in pairs}), sorted({p[1] for p in pairs})
+
+
+def _my_filtered(sql: str, alias: str, only: set[str] | None) -> tuple[str, tuple[Any, ...]]:
+    """Com tabelas marcadas, o MySQL lê o information_schema só delas.
+
+    Num banco de milhares de tabelas, ler colunas e índices de todas para usar uma era o que
+    deixava a leitura lenta. O filtro é um superconjunto (schemas x nomes); o Python confere o par.
+    """
+    split = _split_keys(only)
+    if split is None:
+        return sql, ()
+    schemas, names = split
+    marks = ", ".join(["%s"] * len(schemas))
+    name_marks = ", ".join(["%s"] * len(names))
+    clause = f"{alias}.table_schema IN ({marks}) AND {alias}.table_name IN ({name_marks}) AND "
+    return sql.replace("WHERE ", f"WHERE {clause}", 1), (*schemas, *names)
+
+
+def _read_mysql(session: Session, only: set[str] | None = None) -> SchemaView:
+    table_rows = _pick_rows(session.fetch_all(*_my_filtered(_MY_TABLES, "t", only)), only)
+    total = len(table_rows)
     tables = _empty_tables(table_rows)
     nullable: dict[tuple[str, str, str], bool] = {}
-    for r in session.fetch_all(_MY_COLUMNS):
+    for r in session.fetch_all(*_my_filtered(_MY_COLUMNS, "c", only)):
         key = (_text(r[0]), _text(r[1]))
         table = tables.get(key)
         if table is None:
@@ -431,9 +472,11 @@ def _read_mysql(session: Session) -> SchemaView:
         )
         nullable[(key[0], key[1], _text(r[2]))] = bool(r[4])
 
-    definitions = mysql_index_definitions(session.fetch_all(_MY_INDEX_COLUMNS))
+    definitions = mysql_index_definitions(
+        session.fetch_all(*_my_filtered(_MY_INDEX_COLUMNS, "s", only))
+    )
     unique_sets: dict[TableKey, list[frozenset[str]]] = {}
-    for r in session.fetch_all(_MY_INDEXES):
+    for r in session.fetch_all(*_my_filtered(_MY_INDEXES, "s", only)):
         key = (_text(r[0]), _text(r[1]))
         table = tables.get(key)
         if table is None:
@@ -458,7 +501,7 @@ def _read_mysql(session: Session) -> SchemaView:
             unique_sets.setdefault(key, []).append(frozenset(names))
 
     fk_groups: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for r in session.fetch_all(_MY_FKS):
+    for r in session.fetch_all(*_my_filtered(_MY_FKS, "k", only)):
         group = fk_groups.setdefault(
             (_text(r[1]), _text(r[2]), _text(r[0])),
             {
@@ -496,7 +539,9 @@ def _read_mysql(session: Session) -> SchemaView:
         "engine": "mysql",
         "tables": list(tables.values()),
         "relations": relations,
-        "truncated": truncated,
+        "truncated": total > MAX_SCHEMA_TABLES,
+        "total_tables": total,
+        "omitted": max(0, total - MAX_SCHEMA_TABLES),
     }
 
 
@@ -505,10 +550,151 @@ def _column_names(table: SchemaTable) -> set[str]:
     return {c["name"] for c in table["columns"]}
 
 
-def read_schema(session: Session) -> SchemaView:
-    """Lê tabelas, colunas, chaves e DDL do banco da sessão. Levanta `DbAccessError` se falhar."""
+def read_schema(session: Session, only: set[str] | None = None) -> SchemaView:
+    """Lê tabelas, colunas, chaves e DDL do banco da sessão. Levanta `DbAccessError` se falhar.
+
+    `only`: chaves `schema.tabela` a ler; vazio ou None lê todas.
+    """
     if not session.read_only:
         raise NotReadOnlyError("A leitura do esquema só roda em sessão somente leitura.")
     if session.server_version.engine == "postgresql":
-        return _read_pg(session)
-    return _read_mysql(session)
+        return _read_pg(session, only)
+    return _read_mysql(session, only)
+
+
+# --- Vizinhos por chave estrangeira ----------------------------------------------------
+
+
+class Edge(TypedDict):
+    """Uma chave estrangeira declarada, só com as pontas: o bastante para andar um salto."""
+
+    name: str
+    child_schema: str
+    child_table: str
+    parent_schema: str
+    parent_table: str
+
+
+# chaves estrangeiras que saem de ou chegam a alguma das tabelas (filtro por schemas x nomes)
+_MY_EDGES = f"""
+SELECT r.constraint_name, r.constraint_schema, r.table_name,
+       r.unique_constraint_schema, r.referenced_table_name
+FROM information_schema.referential_constraints r
+WHERE r.constraint_schema NOT IN {_MY_SYSTEM}
+  AND ((r.constraint_schema IN ({{s}}) AND r.table_name IN ({{n}}))
+    OR (r.unique_constraint_schema IN ({{s}}) AND r.referenced_table_name IN ({{n}})))
+"""
+
+_PG_EDGES = """
+SELECT k.conname, n.nspname, c.relname, fn.nspname, fc.relname
+FROM pg_catalog.pg_constraint k
+JOIN pg_catalog.pg_class c ON c.oid = k.conrelid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_class fc ON fc.oid = k.confrelid
+JOIN pg_catalog.pg_namespace fn ON fn.oid = fc.relnamespace
+WHERE k.contype = 'f'
+  AND ((n.nspname = ANY(%s) AND c.relname = ANY(%s))
+    OR (fn.nspname = ANY(%s) AND fc.relname = ANY(%s)))
+"""
+
+
+def read_neighbors(session: Session, tables: set[str]) -> list[Edge]:
+    """FKs declaradas entre as tabelas (`schema.tabela`) e outras, nos dois sentidos.
+
+    Consulta leve, sem colunas nem índices: a linhagem anda um salto por vez a partir dela, sem ler
+    o esquema inteiro. Relações só por nome de coluna (sem FK declarada) não aparecem.
+    """
+    if not session.read_only:
+        raise NotReadOnlyError("A leitura do esquema só roda em sessão somente leitura.")
+    pairs = {tuple(key.split(".", 1)) for key in tables if "." in key}
+    if not pairs:
+        return []
+    schemas = sorted({p[0] for p in pairs})
+    names = sorted({p[1] for p in pairs})
+    if session.server_version.engine == "postgresql":
+        rows = session.fetch_all(_PG_EDGES, (schemas, names, schemas, names))
+    else:
+        s_marks = ", ".join(["%s"] * len(schemas))
+        n_marks = ", ".join(["%s"] * len(names))
+        sql = _MY_EDGES.replace("{s}", s_marks).replace("{n}", n_marks)
+        rows = session.fetch_all(sql, (*schemas, *names, *schemas, *names))
+    edges: list[Edge] = []
+    seen: set[tuple[str, ...]] = set()
+    for r in rows:
+        child = (_text(r[1]), _text(r[2]))
+        parent = (_text(r[3]), _text(r[4]))
+        if child not in pairs and parent not in pairs:
+            continue  # o filtro schemas x nomes é largo: confere o par
+        ident = (_text(r[0]), *child, *parent)
+        if ident in seen:
+            continue
+        seen.add(ident)
+        edges.append(
+            {
+                "name": _text(r[0]),
+                "child_schema": child[0],
+                "child_table": child[1],
+                "parent_schema": parent[0],
+                "parent_table": parent[1],
+            }
+        )
+    return edges
+
+
+# --- Árvore leve de nomes -------------------------------------------------------------
+
+MAX_TREE_TABLES = 20000
+
+
+class SchemaNode(TypedDict):
+    name: str
+    tables: list[str]
+
+
+class SchemaNames(TypedDict):
+    engine: str
+    database: str
+    schemas: list[SchemaNode]
+    truncated: bool
+
+
+_PG_NAMES = f"""
+SELECT n.nspname, c.relname
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p') AND {_PG_SKIP}
+ORDER BY n.nspname, c.relname
+LIMIT {MAX_TREE_TABLES + 1}
+"""
+
+_MY_NAMES = f"""
+SELECT t.table_schema, t.table_name
+FROM information_schema.tables t
+WHERE t.table_type = 'BASE TABLE' AND t.table_schema NOT IN {_MY_SYSTEM}
+ORDER BY t.table_schema, t.table_name
+LIMIT {MAX_TREE_TABLES + 1}
+"""
+
+
+def read_schema_names(session: Session) -> SchemaNames:
+    """Só os nomes (schema > tabela): uma consulta leve, sem colunas, índices nem DDL.
+
+    No PostgreSQL a conexão enxerga um banco; no MySQL os "schemas" são os próprios bancos.
+    """
+    if not session.read_only:
+        raise NotReadOnlyError("A leitura do esquema só roda em sessão somente leitura.")
+    engine = session.server_version.engine
+    rows = session.fetch_all(_PG_NAMES if engine == "postgresql" else _MY_NAMES)
+    truncated = len(rows) > MAX_TREE_TABLES
+    schemas: dict[str, list[str]] = {}
+    for row in rows[:MAX_TREE_TABLES]:
+        schemas.setdefault(_text(row[0]), []).append(_text(row[1]))
+    database = ""
+    if engine == "postgresql":
+        found = session.fetch_all("SELECT current_database()")
+        database = _text(found[0][0]) if found else ""
+    return {
+        "engine": engine,
+        "database": database,
+        "schemas": [{"name": n, "tables": t} for n, t in schemas.items()],
+        "truncated": truncated,
+    }

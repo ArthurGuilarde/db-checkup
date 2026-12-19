@@ -11,6 +11,7 @@ import pytest
 from dbcheckup.accesslog import (
     MAX_ENTRIES,
     NotReadOnlyError,
+    log_connections_enabled,
     parse_mysql_connect,
     parse_postgres_csvlog,
     parse_postgres_jsonlog,
@@ -210,6 +211,9 @@ def test_postgres_reads_only_the_end_of_big_files() -> None:
     ("settings", "reason", "enabled"),
     [
         ({"log_connections": "off"}, "logging_off", False),
+        ({"log_connections": ""}, "logging_off", False),  # PostgreSQL 18+: lista vazia = desligado
+        ({"log_connections": "receipt"}, "logging_off", False),  # não registra "authorized"
+        ({"log_connections": "authorization", "logging_collector": "off"}, "no_log_file", True),
         ({"logging_collector": "off"}, "no_log_file", True),
         ({"log_destination": "syslog"}, "unsupported_format", True),
         ({"log_destination": "syslog,eventlog"}, "unsupported_format", True),
@@ -506,3 +510,25 @@ def test_postgres_falls_back_when_the_preferred_file_does_not_exist_yet() -> Non
 def test_mysql_has_no_postgres_format() -> None:
     log = read_access_log(my_session((1, "TABLE", "", None)))
     assert (log["format"], log["destinations"]) == (None, [])
+
+
+@pytest.mark.parametrize(
+    ("value", "enabled"),
+    [
+        ("on", True),
+        ("off", False),
+        ("", False),
+        ("authorization", True),
+        ("receipt,authentication,authorization", True),
+        ("receipt, authorization", True),
+        ("all", True),
+        ("Authorization", True),
+        ("receipt", False),
+        ("authentication", False),
+        ("setup_durations", False),
+        ("receipt,authentication", False),
+    ],
+)
+def test_log_connections_boolean_and_list(value: str, enabled: bool) -> None:
+    """Até o PostgreSQL 17 é "on"/"off"; da 18 em diante é uma lista."""
+    assert log_connections_enabled(value) is enabled

@@ -50,6 +50,7 @@ function query(
     truncated: false,
     first_seen: null,
     last_seen: null,
+    hint: null,
     ...change,
   };
 }
@@ -430,3 +431,77 @@ describe("aba Consultas", () => {
     ).toEqual({ id: 1, snapshot_id: 2 });
   });
 });
+
+describe("Aba Consultas clara", () => {
+  const commit = query({
+    rank: 1,
+    key: "c",
+    sql: "COMMIT",
+    calls: 3_000_000,
+    total_ms: 900_000,
+    hint: {
+      id: "commit",
+      title: { pt: "COMMIT / END", en: "COMMIT / END" },
+      meaning: {
+        pt: "Fecha uma transação: muitos COMMITs costumam ser muitas transações pequenas.",
+        en: "Closes a transaction: many COMMITs usually mean many small transactions.",
+      },
+    },
+  });
+
+  it("A grade de Consultas é a da grade única (ordenar, colunas, paginar) e o ranking segue na ordem do servidor", async () => {
+    const { view } = setup({ "queries.top": () => ({ ok: true, result: result() }) });
+    await view.refresh();
+    const root = view.root;
+    expect(root.querySelector('[data-grid="queries"] [data-action="choose-columns"]')).not.toBeNull();
+    expect(root.querySelector('[data-grid="queries"] [data-action="page-size"]')).not.toBeNull();
+    const ranks = () => [...root.querySelectorAll("tbody tr td:first-child")].map((td) => td.textContent);
+    expect(ranks()).toEqual(["1", "2"]);
+    root.querySelector<HTMLElement>('[data-sort="calls"]')?.click();
+    expect(ranks()).toEqual(["2", "1"]); // mais execuções primeiro
+  });
+
+  it("Ordenação, modo e filtros têm nome legível e rótulo visível, em PT e EN, já na primeira vez", async () => {
+    const { view } = setup({ "queries.top": () => ({ ok: true, result: result() }) });
+    const texts = (name: string) =>
+      [...(view.root.querySelector<HTMLSelectElement>(`select[name="${name}"]`)?.options ?? [])].map((o) => o.textContent);
+    expect(texts("queries-sort")).toEqual(["Tempo total", "Tempo médio", "Execuções", "Linhas lidas"]);
+    expect(texts("queries-mode")).toEqual(["Acumulado", "Comparar dois momentos"]);
+    const captions = [...view.root.querySelectorAll(".queries-field-label")].map((n) => n.textContent);
+    expect(captions).toEqual(["Ordenar por", "Quantas consultas mostrar", "Modo", "De (snapshot inicial)", "Até (snapshot final)"]);
+    setLanguage("en");
+    expect(texts("queries-sort")).toEqual(["Total time", "Mean time", "Executions", "Rows read"]);
+    // nenhuma opção mostra o id cru (total_time, compare...)
+    for (const option of view.root.querySelectorAll("select option")) {
+      const raw = (option as HTMLOptionElement).value;
+      if (raw !== "") expect(option.textContent).not.toBe(raw);
+    }
+    const first = view.root.querySelector<HTMLSelectElement>('select[name="queries-to"]')?.options[0];
+    expect(first?.textContent).toBe("Now");
+  });
+
+  it("A linha de COMMIT mostra a dica do pacote e a Inspeção explica o que significa", async () => {
+    const { view, inspected } = setup({
+      "queries.top": () => ({ ok: true, result: result({ queries: [commit, query({ rank: 2, key: "b" })] }) }),
+    });
+    await view.refresh();
+    const chips = view.root.querySelectorAll<HTMLElement>(".queries-hint");
+    expect(chips).toHaveLength(1); // só quem tem padrão conhecido
+    expect(chips[0]?.textContent).toBe("COMMIT / END");
+    expect(chips[0]?.title).toContain("muitas transações pequenas");
+    view.root.querySelector<HTMLElement>('tr[data-key="c"] td:nth-child(3)')?.click();
+    const item = inspected.at(-1);
+    expect(item?.fields[0]?.label).toBe("O que isso significa");
+    expect((item?.fields[0]?.value as HTMLElement).textContent).toContain("transações pequenas");
+    setLanguage("en");
+    expect(view.root.querySelector<HTMLElement>(".queries-hint")?.title).toContain("many small transactions");
+  });
+
+  it("Explica o que é cada linha, sem texto de outro idioma", async () => {
+    const { view } = setup({ "queries.top": () => ({ ok: true, result: result() }) });
+    await view.refresh();
+    expect(view.root.querySelector(".queries-rows-meaning")?.textContent).toContain("Cada linha é um tipo de consulta");
+    expectOnlyLanguageTexts(view.root);
+  });
+});
+

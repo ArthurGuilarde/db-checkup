@@ -2,8 +2,8 @@
   "id": "postgresql.locks.transactions_holding_locks",
   "engine": "postgresql",
   "versions": {
-    "min": "17",
-    "max": "17"
+    "min": "15",
+    "max": "19"
   },
   "area": "locks",
   "title": {

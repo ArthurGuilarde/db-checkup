@@ -9,8 +9,11 @@ import type {
   ServerOverride,
   ServerResult,
 } from "../bridge/commands";
+import { createDataGrid, type GridColumn } from "../components/data-grid";
+import { diagnosticsModule } from "../components/table-export";
 import { openDialog } from "../components/dialog";
 import { el } from "../components/dom";
+import { createLoadingArea, withLoadingArea } from "../components/loading";
 import { runIntervention } from "../components/intervention";
 import { icon } from "../components/icons";
 import { formatLimit, formatLimitText, ZERO_IS_NONE } from "../components/limit-format";
@@ -18,6 +21,7 @@ import { techName } from "../components/tech";
 import { bind, bindText, getLanguage, t, type MessageKey } from "../i18n";
 import { renderError } from "./connections";
 import { formatDateTime, formatNumber } from "./tables-indexes";
+import { gateIntervention } from "../components/privileges";
 
 export { formatLimit };
 
@@ -159,13 +163,15 @@ export function createServerView(client: BridgeClient, deps: ServerDeps): Server
   status.hidden = true;
   const body = el("div", "ti-body server-body");
   body.hidden = true;
+  const loading = createLoadingArea({ timeoutMs: 120_000, onRetry: () => void view.refresh() });
+  loading.content.append(body);
   const root = el(
     "div",
     "server-view",
     el("div", "ti-header", refreshButton, readAt),
     bindText(el("p", "muted lock-intro"), "server.intro"),
     status,
-    body,
+    loading.root,
   );
   bind(root, () => {
     if (current) render();
@@ -258,57 +264,73 @@ export function createServerView(client: BridgeClient, deps: ServerDeps): Server
     edit.type = "button";
     edit.dataset.action = "edit-limit";
     edit.title = t("server.editHint");
+    gateIntervention(edit, deps.connectionId, `${current?.server.engine ?? "postgresql"}.server.set_${limit.name}`);
     edit.addEventListener("click", () => void editLimit(limit));
     const reset = el("button", "btn btn-small", t("server.resetDefault"));
     reset.type = "button";
     reset.dataset.action = "reset-limit";
     reset.title = t("server.resetHint");
+    gateIntervention(reset, deps.connectionId, `${current?.server.engine ?? "postgresql"}.server.reset_${limit.name}`);
     reset.addEventListener("click", () => void resetLimit(limit));
     return el("div", "server-actions", edit, reset);
   }
 
-  function limitRow(limit: ServerLimit): HTMLElement {
+  function limitColumns(): GridColumn<ServerLimit>[] {
     const lang = getLanguage();
-    const value = el("td", "server-value");
-    value.append(el("strong", limit.unlimited ? "server-unlimited" : undefined, formatLimit(limit)));
-    const notes: HTMLElement[] = [];
-    if (limit.session_override) notes.push(el("p", "rules-warning server-session-override", t("server.sessionOverride")));
-    if (limit.risk) {
-      const risk = el("p", "rules-warning server-risk", icon(AlertTriangle), t(`server.risk.${limit.risk}` as MessageKey));
-      risk.dataset.risk = limit.risk;
-      notes.push(risk);
-    }
-    const tr = el(
-      "tr",
-      limit.risk ? "server-row-risk" : undefined,
-      el("td", "server-name", techName(limit.name)),
-      value,
-      el("td", "server-when", limit.when[lang], ...notes),
-      el("td", "server-action-cell", ...(EDITABLE.has(limit.name) ? [limitActions(limit)] : [])),
-    );
-    tr.dataset.limit = limit.name;
-    return tr;
+    return [
+      { key: "name", label: "server.col.limit", value: (l) => l.name, render: (l) => el("span", "server-name", techName(l.name)) },
+      {
+        key: "value",
+        label: "server.col.value",
+        value: (l) => formatLimit(l),
+        render: (l) => el("span", "server-value", el("strong", l.unlimited ? "server-unlimited" : undefined, formatLimit(l))),
+      },
+      {
+        key: "when",
+        label: "server.col.when",
+        value: (l) => l.when[lang],
+        render: (l) => {
+          const notes: HTMLElement[] = [];
+          if (l.session_override) notes.push(el("p", "rules-warning server-session-override", t("server.sessionOverride")));
+          if (l.risk) {
+            const risk = el("p", "rules-warning server-risk", icon(AlertTriangle), t(`server.risk.${l.risk}` as MessageKey));
+            risk.dataset.risk = l.risk;
+            notes.push(risk);
+          }
+          return el("span", "server-when", l.when[lang], ...notes);
+        },
+      },
+      {
+        key: "actions",
+        label: "server.col.actions",
+        value: (l) => (EDITABLE.has(l.name) ? 0 : 1),
+        render: (l) => el("span", "server-action-cell", ...(EDITABLE.has(l.name) ? [limitActions(l)] : [])),
+      },
+    ];
   }
 
+  /** Um bloco por grupo (tempo de sessão parada, execução, bloqueio, rede), cada um na grade única. */
   function limitsTable(limits: ServerLimit[]): HTMLElement {
-    const head = el(
-      "tr",
-      undefined,
-      el("th", undefined, t("server.col.limit")),
-      el("th", undefined, t("server.col.value")),
-      el("th", undefined, t("server.col.when")),
-      el("th", undefined, ""),
-    );
-    const rows: HTMLElement[] = [];
+    const blocks: HTMLElement[] = [];
     for (const group of LIMIT_GROUPS) {
       const inGroup = limits.filter((l) => l.group === group);
       if (!inGroup.length) continue;
-      const title = el("tr", "server-group", el("th", undefined, t(`server.groups.${group}` as MessageKey)));
-      title.firstElementChild?.setAttribute("colspan", "4");
+      const title = el("h4", "server-group", t(`server.groups.${group}` as MessageKey));
       title.dataset.group = group;
-      rows.push(title, ...inGroup.map(limitRow));
+      const grid = createDataGrid<ServerLimit>({
+        id: `server-limits-${group}`,
+        // Exportar na barra da grade, com módulo e tabela no arquivo
+        exportOrigin: () => ({ module: diagnosticsModule("server"), table: t(`server.groups.${group}` as MessageKey) }),
+        exportClient: client,
+        columns: limitColumns(),
+        rowKey: (l) => l.name,
+        rowAttrs: (l) => ({ limit: l.name }),
+        tableClass: "server-table",
+      });
+      grid.setRows(inGroup);
+      blocks.push(el("div", "server-group-block", title, grid.root));
     }
-    return el("table", "ti-table server-table", el("thead", undefined, head), el("tbody", undefined, ...rows));
+    return el("div", "server-groups", ...blocks);
   }
 
   function overridesSection(result: ServerResult): HTMLElement {
@@ -316,19 +338,22 @@ export function createServerView(client: BridgeClient, deps: ServerDeps): Server
     const parts: HTMLElement[] = [el("h3", "ti-findings-title", t("server.overridesTitle"))];
     if (info.overrides.length) {
       parts.push(el("p", "muted", t("server.overridesIntro")));
-      const head = el(
-        "tr",
-        undefined,
-        el("th", undefined, t("server.col.scope")),
-        el("th", undefined, t("server.col.limit")),
-        el("th", undefined, t("server.col.value")),
-      );
-      const rows = info.overrides.map((o) => {
-        const tr = el("tr", undefined, el("td", undefined, overrideScope(o)), el("td", undefined, techName(o.name)), el("td", undefined, techName(o.value)));
-        tr.dataset.scope = o.scope;
-        return tr;
+      const grid = createDataGrid<ServerOverride>({
+        id: "server-overrides",
+        // Exportar na barra da grade, com módulo e tabela no arquivo
+        exportOrigin: () => ({ module: diagnosticsModule("server"), table: t("tableExport.tables.serverOverrides") }),
+        exportClient: client,
+        columns: [
+          { key: "scope", label: "server.col.scope", value: (o) => overrideScope(o), render: (o) => overrideScope(o) },
+          { key: "name", label: "server.col.limit", value: (o) => o.name, render: (o) => techName(o.name) },
+          { key: "value", label: "server.col.value", value: (o) => o.value, render: (o) => techName(o.value) },
+        ],
+        rowKey: (o) => `${o.scope}|${o.role}|${o.database}|${o.name}`,
+        rowAttrs: (o) => ({ scope: o.scope }),
+        tableClass: "server-overrides",
       });
-      parts.push(el("div", "ti-table-wrap", el("table", "ti-table server-overrides", el("thead", undefined, head), el("tbody", undefined, ...rows))));
+      grid.setRows(info.overrides);
+      parts.push(el("div", "ti-table-wrap", grid.root));
     } else if (info.overrides_readable) {
       parts.push(el("p", "diag-empty", t("server.noOverrides")));
     }
@@ -388,11 +413,9 @@ export function createServerView(client: BridgeClient, deps: ServerDeps): Server
     },
     async refresh() {
       refreshButton.disabled = true;
-      bindText(refreshLabel, "server.refreshing");
       status.hidden = true;
       const result = await load();
       refreshButton.disabled = false;
-      bindText(refreshLabel, "server.refresh");
       if (result) {
         current = result;
         render();
@@ -400,6 +423,7 @@ export function createServerView(client: BridgeClient, deps: ServerDeps): Server
       return result;
     },
   };
+  view.refresh = withLoadingArea(loading, view.refresh, () => t("server.loadingStep"));
   return view;
 }
 

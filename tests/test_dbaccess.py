@@ -68,10 +68,12 @@ def test_password_is_not_in_repr() -> None:
     ("version", "package", "status"),
     [
         (parse_postgres_version(170012), "postgresql-17", "exact"),
-        (parse_postgres_version(160004), "postgresql-17", "nearest"),
+        (parse_postgres_version(160004), "postgresql-16", "exact"),
+        (parse_postgres_version(140010), "postgresql-15", "nearest"),
         (parse_mysql_version("8.4.13"), "mysql-8.4", "exact"),
         (parse_mysql_version("8.0.40"), "mysql-8.0", "exact"),
-        (parse_mysql_version("10.11.6-MariaDB"), "mysql-8.4", "nearest"),
+        # MariaDB nunca é exato; 10.11 fica numericamente mais perto do 9.7 que do 8.4
+        (parse_mysql_version("10.11.6-MariaDB"), "mysql-9.7", "nearest"),
     ],
 )
 def test_select_rules(version: ServerVersion, package: str, status: str) -> None:
@@ -120,6 +122,14 @@ def test_postgres_error_classification(exc: psycopg.Error, kind: str) -> None:
 )
 def test_mysql_error_classification(args: tuple[Any, ...], kind: str) -> None:
     assert mysql_access._classify(pymysql.err.OperationalError(*args)).kind == kind
+
+
+def test_postgres_prerequisite_state_is_a_query_failure_not_a_connection_one() -> None:
+    """pg_stat_statements fora do shared_preload_libraries não é 'não foi possível conectar'."""
+    exc = psycopg.errors.ObjectNotInPrerequisiteState(
+        "pg_stat_statements must be loaded via shared_preload_libraries"
+    )
+    assert pg_access._classify_query(exc).kind == ErrorKind.QUERY_FAILED
 
 
 def test_error_keeps_simple_message_and_driver_detail() -> None:

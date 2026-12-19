@@ -17,6 +17,8 @@ from dbcheckup.server.errorlog import (
     parse_mysql_entry,
     read_error_log,
 )
+from dbcheckup.server.grantstate import read_grant_state
+from dbcheckup.server.groups import GroupCheck, read_group_check, supports_groups
 from dbcheckup.server.objects import ObjectsResult, extract_tables, read_objects
 from dbcheckup.server.reader import (
     DEFAULT_WARN_PCT,
@@ -28,8 +30,11 @@ from dbcheckup.server.reader import (
     Override,
     ServerInfo,
     ServerLimit,
+    SessionLimit,
+    SessionLimits,
     SettingState,
     read_server,
+    read_session_limits,
     read_setting,
     unit_of,
 )
@@ -48,12 +53,15 @@ __all__ = [
     "ConnectionUsage",
     "ErrorLogEntry",
     "ErrorLogResult",
+    "GroupCheck",
     "LocalPeak",
     "NotReadOnlyError",
     "ObjectsResult",
     "Override",
     "ServerInfo",
     "ServerLimit",
+    "SessionLimit",
+    "SessionLimits",
     "SettingState",
     "UserActivity",
     "UserLimitsInfo",
@@ -63,10 +71,14 @@ __all__ = [
     "extract_tables",
     "parse_mysql_entry",
     "read_error_log",
+    "read_grant_state",
+    "read_group_check",
     "read_objects",
     "read_server",
+    "read_session_limits",
     "read_setting",
     "read_user_limits",
     "read_users",
+    "supports_groups",
     "unit_of",
 ]

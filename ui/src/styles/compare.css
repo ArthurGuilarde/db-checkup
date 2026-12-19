@@ -10,14 +10,44 @@
   margin: 4px 0 12px;
 }
 
+/* Cada lado é uma coluna de seções; as linhas são compartilhadas (subgrid), então título, termo,
+   sugestão, comando e consulta ficam alinhados entre os dois bancos mesmo com textos de alturas diferentes. */
 .cmp-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-rows: repeat(5, auto);
+  column-gap: 16px;
+  row-gap: 0;
+  margin-top: 16px;
+}
+
+.cmp-side {
+  display: grid;
+  grid-row: span 5;
+  margin: 0;
+  grid-template-rows: subgrid;
+  min-width: 0;
+  padding: 16px 20px;
+}
+
+.cmp-side > .cmp-missing {
+  grid-row: 2 / -1;
+}
+
+.cmp-section {
+  min-width: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.cmp-section:first-child {
+  padding-top: 0;
+  border-top: 0;
 }
 
 .cmp-side-title {
   margin: 0 0 8px;
+  font-size: 16px;
 }
 
 .cmp-title {
@@ -25,39 +55,58 @@
   margin: 0 0 2px;
 }
 
+.cmp-versions {
+  margin: 0;
+}
+
 .cmp-heading {
-  margin: 14px 0 4px;
-  font-size: 12px;
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
   color: var(--text-secondary);
 }
 
-.cmp-code {
-  position: relative;
+.cmp-text {
+  margin: 0;
+  max-width: 68ch;
+  line-height: 1.5;
 }
 
-.cmp-sql {
-  margin: 0;
-  padding: 10px 12px;
-  max-height: 260px;
+/* SQL: uma instrução por bloco, sem quebrar no meio; o que passa da largura rola na horizontal */
+.cmp-section .cmp-sql {
+  max-height: 280px;
   overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
+  white-space: pre;
+  word-break: normal;
   font-family: var(--font-mono);
   font-size: 12.5px;
-  background: var(--bg-canvas);
+  line-height: 1.5;
+  tab-size: 2;
   border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-}
-
-.cmp-copy {
-  position: absolute;
-  top: 6px;
-  right: 6px;
 }
 
 .cmp-note {
-  margin: 4px 0 0;
+  margin: 6px 0 0;
   font-size: 12px;
+}
+
+.cmp-controls .field-input {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+/* o que manda é a largura do próprio cartão (container .diag-card), não a da janela: com a
+   Inspeção aberta ou o menu largo, o cartão encolhe e os dois lados viram um embaixo do outro. */
+@container (max-width: 720px) {
+  .cmp-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    row-gap: 16px;
+  }
+  .cmp-side {
+    grid-row: auto;
+    grid-template-rows: none;
+  }
 }

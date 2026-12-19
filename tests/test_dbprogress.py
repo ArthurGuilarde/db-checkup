@@ -38,7 +38,7 @@ def test_percent_of_handles_unknown_totals() -> None:
 
 
 def test_postgres_vacuum_progress_is_read_by_pid() -> None:
-    """Pg_stat_progress_vacuum vira fase, feito, total e %."""
+    """pg_stat_progress_vacuum vira fase, feito, total e %."""
     session = Fake({"pg_stat_progress_vacuum": [("scanning heap", 250, 1000)]})
     info = dbprogress.read_postgres(session, 4242)
     assert info == {

@@ -8,10 +8,36 @@
   "required": ["manifest", "rules"],
   "properties": {
     "manifest": { "$ref": "#/$defs/manifest" },
-    "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } }
+    "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } },
+    "query_hints": {
+      "description": "Dicas da aba Consultas: o que quer dizer um tipo conhecido de consulta (COMMIT, SET, SELECT de verificação). Opcional: um pacote sem ele só não mostra dicas.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/query_hint" }
+    }
   },
   "$defs": {
     "engine": { "enum": ["postgresql", "mysql"] },
+    "query_hint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "match", "title", "meaning"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "engines": {
+          "description": "Bancos onde a dica vale; sem o campo, vale nos dois.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/engine" }
+        },
+        "match": {
+          "description": "Expressão regular (sem diferenciar maiúsculas) aplicada ao texto normalizado da consulta, sem comentários no começo.",
+          "type": "string",
+          "minLength": 1
+        },
+        "title": { "$ref": "#/$defs/texts" },
+        "meaning": { "$ref": "#/$defs/texts" }
+      }
+    },
     "target": {
       "description": "Versão de banco coberta: PostgreSQL pela versão principal (\"17\"), MySQL por versão principal e menor (\"8.4\").",
       "type": "string",
@@ -138,8 +164,16 @@
             "queries",
             "config",
             "replication",
-            "disk"
+            "disk",
+            "audit"
           ]
+        },
+        "audit_questions": {
+          "description": "Só nas regras de auditoria (área audit): a quais perguntas de auditoria o achado responde. Quem, quando, de onde, o quê e com qual resultado.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["who", "when", "where", "what", "result"] }
         },
         "title": { "$ref": "#/$defs/texts" },
         "technical_term": {

@@ -9,7 +9,8 @@ import { showToast } from "../components/toast";
 import { bind, bindText, getLanguage, t, type MessageKey } from "../i18n";
 
 export interface SettingsScreen {
-  show(): Promise<void>;
+  /** `connectionId` já escolhe a conexão do histórico; `returnTo` põe o botão Voltar e é chamado ao salvar. */
+  show(options?: { connectionId?: number | null; returnTo?: () => void }): Promise<void>;
   /** Escolhe a conexão que recebe os valores (null = global). */
   chooseScope(connectionId: number | null): Promise<void>;
 }
@@ -71,7 +72,8 @@ function limitRow(
   restore.disabled = own === null;
   save.addEventListener("click", () => void onSave(item, input.value === "" ? null : Number(input.value)));
   input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") save.click();
+    // O Enter que confirma a composição de um IME não salva
+    if (event.key === "Enter" && !event.isComposing) save.click();
   });
   restore.addEventListener("click", () => void onSave(item, null));
   const hint = el(
@@ -112,7 +114,8 @@ export function createSettingsScreen(
   scopeSelect.name = "limit-scope";
   const list = el("div", "limit-list");
   const samplingBox = el("section", "limit-group");
-  // quantas ações o Histórico de ações mostra e por quantos dias guarda
+  let returnTo: (() => void) | undefined;
+  // Quantas ações o Histórico de ações mostra e por quantos dias guarda
   let actionsPrefs: ActionsList | null = null;
   const actionsBox = el("section", "limit-group");
   const renderActions = (): void => {
@@ -225,6 +228,7 @@ export function createSettingsScreen(
           }
           sampling = res.result;
           showToast(t("settings.saved"), { kind: "success" });
+          returnTo?.();
         });
     });
     samplingBox.replaceChildren(
@@ -369,9 +373,11 @@ export function createSettingsScreen(
   });
 
   const screen: SettingsScreen = {
-    async show() {
+    async show(options = {}) {
       layout.setActiveNav("settings");
       layout.setPanelContent(null);
+      returnTo = options.returnTo;
+      if (options.connectionId !== undefined) scope = options.connectionId;
       const header = el(
         "header",
         "conn-detail-header",
@@ -385,9 +391,17 @@ export function createSettingsScreen(
         scopeSelect,
         bindText(el("p", "muted"), "settings.scopeHint"),
       );
+      const back = options.returnTo
+        ? Object.assign(bindText(el("button", "btn btn-small"), "settings.backToClients"), { type: "button" })
+        : null;
+      if (back) {
+        back.dataset.action = "back-to-clients";
+        back.addEventListener("click", () => options.returnTo?.());
+      }
       const card = el(
         "section",
         "card settings-screen",
+        ...(back ? [back] : []),
         header,
         bindText(el("p", "muted"), "settings.intro"),
         scopeField,
@@ -414,6 +428,7 @@ export function createSettingsScreen(
       actionsPrefs = acts.ok ? acts.result : null;
       renderSampling();
       renderActions();
+      if (options.returnTo && typeof samplingBox.scrollIntoView === "function") samplingBox.scrollIntoView({ block: "start" });
     },
     async chooseScope(connectionId) {
       scope = connectionId;

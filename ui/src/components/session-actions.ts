@@ -5,6 +5,7 @@ import { bindAttr, bindText, type MessageKey } from "../i18n";
 import { el } from "./dom";
 import { icon } from "./icons";
 import { runIntervention, type InterventionOutcome } from "./intervention";
+import { gateIntervention } from "./privileges";
 
 export type SessionAction = "cancel" | "terminate";
 
@@ -61,6 +62,8 @@ export function sessionActions(
     button.dataset.action = item.data;
     button.dataset.pid = String(pid);
     bindAttr(button, "title", item.hint);
+    // Sem permissão para agir em sessões, o botão fica opaco com o motivo
+    gateIntervention(button, deps.connectionId, () => `${deps.connection(deps.connectionId())?.engine ?? "postgresql"}.sessions.${item.action}`);
     button.addEventListener("click", () => {
       button.disabled = true;
       void runSessionAction(client, deps, item.action, pid).finally(() => {

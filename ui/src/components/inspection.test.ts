@@ -86,7 +86,7 @@ describe("conteúdo da Inspeção", () => {
     expect(root.querySelector(".inspection-title")?.textContent).toBe("Sessão 7");
     expect(root.querySelector("dd")?.textContent).toBe("rpa");
     expect(root.querySelector(".inspection-heading")?.textContent).toBe("Última consulta (já terminou)");
-    expect(root.querySelector(".inspection-sql")?.textContent).toBe("UPDATE t\nSET a = 1\nWHERE b = 2");
+    expect(root.querySelector(".sql-block-text")?.textContent).toBe("UPDATE t\nSET a = 1\nWHERE b = 2");
     expect(root.querySelectorAll(".inspection-findings .finding")).toHaveLength(1);
     expect(root.querySelector(".inspection-actions button")?.textContent).toBe("Encerrar");
   });
@@ -98,5 +98,12 @@ describe("conteúdo da Inspeção", () => {
     setLanguage("en");
     expect(root.querySelector(".inspection-none")?.textContent).toBe("No problem found for this item.");
     expectOnlyLanguageTexts(root);
+  });
+
+  it("Item que nunca tem achados (Acessos) não mostra a seção Achados (0)", () => {
+    const root = renderInspection(() => ({ kind: "access-user", title: "ana", fields: [{ label: "Estado", value: "Ativo" }], findings: [], hideFindings: true }));
+    expect(root.querySelector(".inspection-none")).toBeNull();
+    expect(root.querySelectorAll(".inspection-heading")).toHaveLength(0);
+    expect(root.querySelector(".inspection-fields dt")?.textContent).toBe("Estado");
   });
 });

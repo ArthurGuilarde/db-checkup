@@ -151,14 +151,17 @@ describe("tela de bloqueios", () => {
       expect(calls).toHaveLength(3);
     });
 
-    it("para sozinha quando a tela sai da janela", async () => {
+    it("Com a tela fora da janela segue lendo até parar", async () => {
       const { view, calls } = setup({ "diagnostics.run": () => ({ ok: true, result: locksResult([]) }) });
       view.setAuto(5);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(calls).toHaveLength(1);
       view.root.remove();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(calls).toHaveLength(3);
+      view.stop();
       await vi.advanceTimersByTimeAsync(20_000);
-      expect(calls).toHaveLength(1);
+      expect(calls).toHaveLength(3);
       expect(view.root.querySelector<HTMLInputElement>('input[name="auto-refresh"]')?.checked).toBe(false);
     });
 
@@ -258,6 +261,17 @@ describe("transações segurando locks", () => {
     expect(row?.querySelector('[data-action="see-waiters"]')).toBeNull();
   });
 
+  it("O selo de severidade e o número da sessão ficam juntos numa célula alinhada", async () => {
+    const { view } = setup({
+      "diagnostics.run": () => ({ ok: true, result: locksResult([holderFinding("77", "296000", "RUNNING")]) }),
+    });
+    await view.refresh();
+    const cell = view.root.querySelector('tr[data-pid="77"] td');
+    const group = cell?.querySelector(":scope > .cell-badge");
+    expect(group?.querySelector(":scope > .severity-critical")).not.toBeNull();
+    expect(group?.querySelector(":scope > .tech")?.textContent).toBe("77");
+  });
+
   it("em ROLLING BACK não oferece encerrar a sessão", async () => {
     const { view } = setup({
       "diagnostics.run": () => ({ ok: true, result: locksResult([holderFinding("78", "1000", "ROLLING BACK")]) }),
@@ -306,5 +320,77 @@ describe("clicar na linha abre a Inspeção", () => {
     view.root.querySelector<HTMLElement>('tr[data-pid="78"] td')?.click();
     expect(inspect.mock.calls.at(-1)?.[0]?.().actions).toBeNull();
     document.body.replaceChildren();
+  });
+});
+
+describe("Grade única", () => {
+  it("As transações que seguram locks usam a grade única", async () => {
+    const { view } = setup({
+      "diagnostics.run": () => ({ ok: true, result: locksResult([holderFinding("77", "296000", "RUNNING")]) }),
+    });
+    await view.refresh();
+    expect(view.root.querySelector('[data-grid="lock-holders"] .dg-toolbar')).not.toBeNull();
+    // ordenar, mover, redimensionar, escolher colunas e paginar: tudo do componente único
+    expect(view.root.querySelector('[data-grid="lock-holders"] [data-action="choose-columns"]')).not.toBeNull();
+    expect(view.root.querySelector('[data-grid="lock-holders"] [data-action="page-size"]')).not.toBeNull();
+  });
+});
+
+describe("Copiar SQL", () => {
+  it("A consulta de quem bloqueia tem Copiar e copia a consulta inteira", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { view } = setup({ "diagnostics.run": () => ({ ok: true, result: locksResult([lockFinding("100", "200", 30)]) }) });
+    await view.refresh();
+    const block = view.root.querySelector(".lock-query")?.closest(".sql-block");
+    expect(block).not.toBeNull();
+    block?.querySelector<HTMLButtonElement>('[data-action="copy-sql"]')?.click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalled());
+    // o primeiro bloco é o da bloqueadora; o texto copiado é o da própria consulta, inteiro
+    expect(block?.querySelector("pre")?.getAttribute("data-sql")).toBe(writeText.mock.calls[0]?.[0]);
+  });
+});
+
+describe("Carregamento padrão", () => {
+  it("Lê com o indicador da área (etapa, botão sem 'Lendo...') e termina limpo", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { view } = setup({ "diagnostics.run": async () => {
+      await gate;
+      return { ok: true, result: locksResult([lockFinding("100", "200", 30)]) };
+    } });
+    const pending = view.refresh();
+    const area = view.root.querySelector(".loading-area");
+    expect(area?.getAttribute("data-state")).toBe("loading");
+    expect(area?.querySelector(".loading-step")?.textContent).toBe("Lendo as transações e os bloqueios");
+    expect(view.root.querySelector('[data-action="refresh-locks"]')?.textContent).toBe("Atualizar");
+    release();
+    await pending;
+    expect(area?.getAttribute("data-state")).toBe("idle");
+  });
+});
+
+
+describe("Linha da sessão sem traço solto", () => {
+  it("Usuário ou programa vazios não deixam '· —' na cadeia", async () => {
+    const { view } = setup({
+      "diagnostics.run": () => ({
+        ok: true,
+        result: locksResult([
+          lockFinding("100", "200", 70, {
+            values: { ...lockFinding("100", "200", 70).values, blocking_app: "", blocked_user: "—" },
+          }),
+        ]),
+      }),
+    });
+    await view.refresh();
+    const blocker = view.root.querySelector('.lock-node-root[data-pid="100"] .lock-blocker')?.textContent ?? "";
+    expect(blocker).toContain("sessão 100 · app · estado");
+    expect(blocker).not.toContain("—");
+    const blocked = view.root.querySelector('.lock-node-blocked[data-pid="200"] .lock-blocked')?.textContent ?? "";
+    expect(blocked).toContain("sessão 200 · waiter-200");
+    expect(blocked).not.toContain("—");
   });
 });

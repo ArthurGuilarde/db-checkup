@@ -1,0 +1,109 @@
+{
+  "id": "mysql.clients.large_transaction",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "26.10"
+  },
+  "area": "clients",
+  "title": {
+    "pt": "Transação grande (muitas linhas modificadas ou travadas)",
+    "en": "Large transaction (many modified or locked rows)"
+  },
+  "technical_term": "information_schema.INNODB_TRX.trx_rows_modified",
+  "query": {
+    "sql": "SELECT t.processlist_id AS pid, COALESCE(CONVERT(t.processlist_user USING utf8mb4), '—') AS user_name, COALESCE(CONVERT(pa.attr_value USING utf8mb4), '—') AS app, COALESCE(CONVERT(t.processlist_host USING utf8mb4), '—') AS client_addr, COALESCE(CONVERT(t.processlist_db USING utf8mb4), '—') AS database_name, t.processlist_command AS state, LEFT(COALESCE(t.processlist_info, (SELECT es.sql_text FROM performance_schema.events_statements_current es WHERE es.thread_id = t.thread_id ORDER BY es.event_id DESC LIMIT 1), ''), 2000) AS query, COALESCE(TIMESTAMPDIFF(SECOND, x.trx_started, NOW()), 0) AS xact_seconds, x.trx_rows_modified AS rows_modified, x.trx_rows_locked AS rows_locked, GREATEST(x.trx_rows_modified, x.trx_rows_locked) AS rows_max FROM information_schema.innodb_trx x JOIN performance_schema.threads t ON t.processlist_id = x.trx_mysql_thread_id LEFT JOIN performance_schema.session_connect_attrs pa ON pa.processlist_id = t.processlist_id AND pa.attr_name = 'program_name' WHERE x.trx_state <> 'ROLLING BACK' AND t.processlist_id <> CONNECTION_ID() ORDER BY rows_max DESC, pid",
+    "columns": [
+      "pid",
+      "user_name",
+      "app",
+      "client_addr",
+      "database_name",
+      "state",
+      "query",
+      "xact_seconds",
+      "rows_modified",
+      "rows_locked",
+      "rows_max"
+    ]
+  },
+  "finding": {
+    "object": "{pid} · {user_name}@{client_addr} · {app}",
+    "conditions": [
+      {
+        "column": "rows_max",
+        "op": "gte",
+        "param": "large_transaction_rows"
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "rows_max",
+          "op": "gte",
+          "param": "large_transaction_critical_rows"
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "large_transaction_rows",
+      "label": {
+        "pt": "Transação grande: linhas modificadas ou travadas a partir de",
+        "en": "Large transaction: modified or locked rows from"
+      },
+      "explanation": {
+        "pt": "Transação que modificou ou travou mais linhas que isso vira achado.",
+        "en": "A transaction that modified or locked more rows than this becomes a finding."
+      },
+      "group": "sessions",
+      "unit": "linhas",
+      "default": 50000,
+      "min": 1,
+      "max": 1000000000
+    },
+    {
+      "id": "large_transaction_critical_rows",
+      "label": {
+        "pt": "Transação grande: crítico a partir de (linhas)",
+        "en": "Large transaction: critical from (rows)"
+      },
+      "explanation": {
+        "pt": "A partir desta quantidade de linhas a severidade sobe para crítica.",
+        "en": "From this many rows on the severity becomes critical."
+      },
+      "group": "sessions",
+      "unit": "linhas",
+      "default": 500000,
+      "min": 1,
+      "max": 1000000000
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {pid} ({user_name}, {app}, de {client_addr}, banco {database_name}) tem uma transação aberta há {xact_seconds} s que já modificou {rows_modified} linha(s) e travou {rows_locked} ({rows_max} no maior dos dois). Transação grande demora para terminar e, se for desfeita (ROLLBACK ou queda do servidor), o desfazer leva tanto tempo quanto o trabalho. Enquanto isso, as linhas travadas ficam fora do alcance das outras sessões. Consulta: {query}",
+    "en": "Session {pid} ({user_name}, {app}, from {client_addr}, database {database_name}) has a transaction open for {xact_seconds} s that has modified {rows_modified} row(s) and locked {rows_locked} ({rows_max} in the larger of the two). A large transaction takes long to finish and, if undone (ROLLBACK or a server crash), undoing it takes as long as the work did. Meanwhile the locked rows are out of reach of other sessions. Query: {query}"
+  },
+  "suggestion": {
+    "pt": "Veja se o programa ({app}) pode trabalhar em lotes menores, com COMMIT entre eles (por exemplo, de 10 mil em 10 mil linhas). Evite desfazer à força uma transação grande sem necessidade: o desfazer também demora.",
+    "en": "Check whether the program ({app}) can work in smaller batches with a COMMIT between them (for example, 10 thousand rows at a time). Avoid forcibly undoing a large transaction without need: the undo also takes long."
+  },
+  "suggested_sql": {
+    "sql": "SELECT * FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = {pid};",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/information-schema-innodb-trx-table.html",
+      "title": "MySQL 8.4: The INFORMATION_SCHEMA INNODB_TRX Table"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-threads-table.html",
+      "title": "MySQL 8.4: The threads Table"
+    }
+  ]
+}

@@ -6,7 +6,7 @@ Uso (na raiz do repositório):
 
 A pasta segue o formato do pacote embutido (manifest.json + rules/<id>.json). O pacote é
 validado antes de ser gravado; o SHA-256 impresso é o que se publica ao lado do download
- (ADR-007) para o usuário conferir a origem. Formato em docs/rules/README.md.
+(ADR-007) para o usuário conferir a origem. Formato em docs/rules/README.md.
 """
 
 from __future__ import annotations

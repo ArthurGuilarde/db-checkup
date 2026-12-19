@@ -1,0 +1,98 @@
+{
+  "id": "postgresql.indexes.low_cardinality",
+  "engine": "postgresql",
+  "versions": {
+    "min": "15",
+    "max": "19"
+  },
+  "area": "indexes",
+  "title": {
+    "pt": "Índice de baixa cardinalidade",
+    "en": "Low-cardinality index"
+  },
+  "technical_term": "n_distinct",
+  "query": {
+    "sql": "SELECT n.nspname AS table_schema, c.relname AS table_name, ic.relname AS index_name, a.attname AS column_name, greatest(c.reltuples, 0)::bigint AS estimated_rows, round(CASE WHEN s.n_distinct < 0 THEN -s.n_distinct * greatest(c.reltuples, 0) ELSE s.n_distinct END)::bigint AS distinct_values, pg_size_pretty(pg_relation_size(i.indexrelid)) AS index_size FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid JOIN pg_catalog.pg_am am ON am.oid = ic.relam JOIN pg_catalog.pg_class c ON c.oid = i.indrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] JOIN pg_catalog.pg_stats s ON s.schemaname = n.nspname AND s.tablename = c.relname AND s.attname = a.attname AND NOT s.inherited WHERE c.relkind = 'r' AND am.amname = 'btree' AND i.indnatts = 1 AND NOT i.indisunique AND NOT i.indisprimary AND i.indpred IS NULL AND i.indisvalid AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND round(CASE WHEN s.n_distinct < 0 THEN -s.n_distinct * greatest(c.reltuples, 0) ELSE s.n_distinct END) <= 1000 ORDER BY n.nspname, c.relname, ic.relname",
+    "columns": [
+      "table_schema",
+      "table_name",
+      "index_name",
+      "column_name",
+      "estimated_rows",
+      "distinct_values",
+      "index_size"
+    ]
+  },
+  "finding": {
+    "object": "{table_schema}.{index_name}",
+    "conditions": [
+      {
+        "column": "distinct_values",
+        "op": "lte",
+        "param": "low_cardinality_max_distinct"
+      },
+      {
+        "column": "estimated_rows",
+        "op": "gte",
+        "param": "low_cardinality_min_rows"
+      }
+    ]
+  },
+  "severity": "info",
+  "params": [
+    {
+      "id": "low_cardinality_max_distinct",
+      "label": {
+        "pt": "Baixa cardinalidade: no máximo de valores distintos",
+        "en": "Low cardinality: maximum distinct values"
+      },
+      "explanation": {
+        "pt": "Índice de uma coluna com até esta quantidade de valores diferentes é apontado como de baixa cardinalidade.",
+        "en": "A single-column index whose column has up to this many different values is flagged as low cardinality."
+      },
+      "group": "indexes",
+      "unit": "valores",
+      "default": 10,
+      "min": 1,
+      "max": 1000
+    },
+    {
+      "id": "low_cardinality_min_rows",
+      "label": {
+        "pt": "Baixa cardinalidade: tabela com pelo menos (linhas)",
+        "en": "Low cardinality: table with at least (rows)"
+      },
+      "explanation": {
+        "pt": "Em tabelas menores que isso a baixa cardinalidade do índice não é apontada.",
+        "en": "On tables smaller than this, low index cardinality is not flagged."
+      },
+      "group": "indexes",
+      "unit": "linhas",
+      "default": 10000,
+      "min": 1000,
+      "max": 1000000000000
+    }
+  ],
+  "explanation": {
+    "pt": "O índice {index_name} da tabela {table_name} está na coluna {column_name}, que tem só cerca de {distinct_values} valores diferentes em {estimated_rows} linhas. Um índice assim quase nunca ajuda: o PostgreSQL prefere ler a tabela inteira a seguir milhares de linhas do índice, e ele ainda ocupa {index_size} e deixa cada escrita mais lenta.",
+    "en": "Index {index_name} on table {table_name} covers column {column_name}, which has only about {distinct_values} different values across {estimated_rows} rows. An index like this rarely helps: PostgreSQL prefers reading the whole table to following thousands of rows through the index, and it still takes {index_size} and slows down every write."
+  },
+  "suggestion": {
+    "pt": "Confira nas consultas se ele é mesmo usado (veja o índice sem uso). Se a consulta filtra quase sempre pelo mesmo valor raro, troque por um índice parcial (CREATE INDEX … WHERE …). Senão, apague o índice com DROP INDEX CONCURRENTLY.",
+    "en": "Check in the queries whether it is really used (see the unused index finding). If queries almost always filter by the same rare value, replace it with a partial index (CREATE INDEX … WHERE …). Otherwise, drop the index with DROP INDEX CONCURRENTLY."
+  },
+  "suggested_sql": {
+    "sql": "DROP INDEX CONCURRENTLY {table_schema:ident}.{index_name:ident};",
+    "kind": "intervention"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/view-pg-stats.html",
+      "title": "PostgreSQL 17: pg_stats"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/indexes-partial.html",
+      "title": "PostgreSQL 17: Partial Indexes"
+    }
+  ]
+}

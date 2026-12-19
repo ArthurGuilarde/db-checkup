@@ -11,6 +11,7 @@ import datetime as dt
 from typing import Any, TypedDict, cast
 
 from dbcheckup.dbaccess import Session
+from dbcheckup.queries.hints import hint_for
 from dbcheckup.queries.reader import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
@@ -94,7 +95,7 @@ class SnapshotStore:
             snapshot_id = int(cursor.lastrowid or 0)
             conn.executemany(
                 "INSERT INTO query_snapshot_items (snapshot_id, key, schema, user_name, sql, "
-                "calls, total_ms, rows_read) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "calls, total_ms, rows_read, digest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         snapshot_id,
@@ -105,6 +106,7 @@ class SnapshotStore:
                         q["calls"],
                         q["total_ms"],
                         q["rows_read"],
+                        q["digest"],
                     )
                     for q in result["queries"]
                 ],
@@ -166,7 +168,7 @@ class SnapshotStore:
         if head is None:
             return None
         rows = self._db.query(
-            "SELECT key, schema, user_name, sql, calls, total_ms, rows_read "
+            "SELECT key, schema, user_name, sql, calls, total_ms, rows_read, digest "
             "FROM query_snapshot_items WHERE snapshot_id = ?",
             (snapshot_id,),
         )
@@ -179,6 +181,7 @@ class SnapshotStore:
                 int(r["calls"]),
                 float(r["total_ms"]),
                 int(r["rows_read"]),
+                r["digest"],
             )
             for r in rows
         }
@@ -186,7 +189,14 @@ class SnapshotStore:
 
 
 def _item(  # noqa: PLR0913, PLR0917
-    key: str, schema: str, user: str | None, sql: str, calls: int, total_ms: float, rows_read: int
+    key: str,
+    schema: str,
+    user: str | None,
+    sql: str,
+    calls: int,
+    total_ms: float,
+    rows_read: int,
+    digest: str | None = None,
 ) -> HeavyQuery:
     return {
         "rank": 0,
@@ -206,6 +216,8 @@ def _item(  # noqa: PLR0913, PLR0917
         "truncated": False,
         "first_seen": None,
         "last_seen": None,
+        "hint": None,
+        "digest": digest,
     }
 
 
@@ -264,6 +276,7 @@ def compare(  # noqa: PLR0913
     top = deltas[: max(1, min(int(limit), MAX_LIMIT))]
     for rank, q in enumerate(top, 1):
         q["rank"] = rank
+        q["hint"] = hint_for(engine, q["sql"])
     return {
         "engine": engine,
         "available": True,

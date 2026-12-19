@@ -1,0 +1,47 @@
+{
+  "id": "mysql.audit.application_name_missing",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "26.10"
+  },
+  "area": "audit",
+  "audit_questions": [
+    "where"
+  ],
+  "title": {
+    "pt": "Aplicação conectada sem program_name",
+    "en": "Application connected without program_name"
+  },
+  "technical_term": "program_name",
+  "query": {
+    "sql": "SELECT CONVERT(t.processlist_user USING utf8mb4) AS account_name, COALESCE(SUBSTRING_INDEX(t.processlist_host, ':', 1), 'local') AS client, COUNT(*) AS sessions FROM performance_schema.threads t LEFT JOIN performance_schema.session_connect_attrs pa ON pa.processlist_id = t.processlist_id AND pa.attr_name = 'program_name' WHERE t.type = 'FOREGROUND' AND t.processlist_user IS NOT NULL AND t.processlist_user <> 'event_scheduler' AND t.processlist_id <> CONNECTION_ID() AND (pa.attr_value IS NULL OR pa.attr_value = '') GROUP BY t.processlist_user, COALESCE(SUBSTRING_INDEX(t.processlist_host, ':', 1), 'local') ORDER BY sessions DESC, account_name, client",
+    "columns": [
+      "account_name",
+      "client",
+      "sessions"
+    ]
+  },
+  "finding": {
+    "object": "{account_name} @ {client}"
+  },
+  "severity": "info",
+  "explanation": {
+    "pt": "{sessions} sessão(ões) da conta {account_name}, vindas de {client}, não informam o atributo program_name. Sem ele, o log e a auditoria não dizem qual programa fez a ação, só o endereço de onde ela veio.",
+    "en": "{sessions} session(s) of account {account_name}, from {client}, do not send the program_name attribute. Without it, the log and the audit do not say which program did the action, only the address it came from."
+  },
+  "suggestion": {
+    "pt": "Configure o nome da aplicação na conexão: a maioria dos drivers envia program_name por conta própria, ou aceita um atributo de conexão (connection attributes) para você definir.",
+    "en": "Set the application name on the connection: most drivers send program_name on their own, or accept a connection attribute for you to set."
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-connection-attribute-tables.html",
+      "title": "MySQL 8.4: Performance Schema Connection Attribute Tables"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-session-connect-attrs-table.html",
+      "title": "MySQL 8.4: The session_connect_attrs Table"
+    }
+  ]
+}

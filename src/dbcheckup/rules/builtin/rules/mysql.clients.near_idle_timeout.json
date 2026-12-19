@@ -1,0 +1,109 @@
+{
+  "id": "mysql.clients.near_idle_timeout",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "26.10"
+  },
+  "area": "clients",
+  "title": {
+    "pt": "Sessão parada perto do tempo limite de inatividade",
+    "en": "Idle session close to the idle timeout"
+  },
+  "technical_term": "wait_timeout",
+  "query": {
+    "sql": "SELECT s.pid, s.user_name, s.app, s.client_addr, s.database_name, s.state, s.query, s.idle_seconds, s.timeout_seconds, LEAST(100, FLOOR(s.idle_seconds * 100 / s.timeout_seconds)) AS used_percent, s.xact_seconds FROM (SELECT t.processlist_id AS pid, COALESCE(CONVERT(t.processlist_user USING utf8mb4), '—') AS user_name, COALESCE(CONVERT(pa.attr_value USING utf8mb4), '—') AS app, COALESCE(CONVERT(t.processlist_host USING utf8mb4), '—') AS client_addr, COALESCE(CONVERT(t.processlist_db USING utf8mb4), '—') AS database_name, t.processlist_command AS state, LEFT(COALESCE((SELECT es.sql_text FROM performance_schema.events_statements_current es WHERE es.thread_id = t.thread_id ORDER BY es.event_id DESC LIMIT 1), ''), 2000) AS query, CASE WHEN t.processlist_command = 'Sleep' THEN COALESCE( LEAST(t.processlist_time, GREATEST(ROUND( (SELECT CAST(g.variable_value AS DECIMAL(20, 3)) FROM performance_schema.global_status g WHERE g.variable_name = 'Uptime') - (SELECT es.timer_end FROM performance_schema.events_statements_current es WHERE es.thread_id = t.thread_id ORDER BY es.event_id DESC LIMIT 1) / 1e12 ), 0)), t.processlist_time, 0) ELSE COALESCE(t.processlist_time, 0) END AS idle_seconds, CAST(v.variable_value AS UNSIGNED) AS timeout_seconds, COALESCE(TIMESTAMPDIFF(SECOND, x.trx_started, NOW()), 0) AS xact_seconds FROM performance_schema.threads t JOIN performance_schema.variables_by_thread v ON v.thread_id = t.thread_id AND v.variable_name = 'wait_timeout' LEFT JOIN performance_schema.session_connect_attrs pa ON pa.processlist_id = t.processlist_id AND pa.attr_name = 'program_name' LEFT JOIN information_schema.innodb_trx x ON x.trx_mysql_thread_id = t.processlist_id WHERE t.type = 'FOREGROUND' AND t.processlist_command = 'Sleep' AND t.processlist_id <> CONNECTION_ID()) s WHERE s.timeout_seconds > 0 ORDER BY used_percent DESC, s.pid",
+    "columns": [
+      "pid",
+      "user_name",
+      "app",
+      "client_addr",
+      "database_name",
+      "state",
+      "query",
+      "idle_seconds",
+      "timeout_seconds",
+      "used_percent",
+      "xact_seconds"
+    ]
+  },
+  "finding": {
+    "object": "{pid} · {user_name}@{client_addr} · {app}",
+    "conditions": [
+      {
+        "column": "used_percent",
+        "op": "gte",
+        "param": "idle_timeout_warn_percent"
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "used_percent",
+          "op": "gte",
+          "param": "idle_timeout_critical_percent"
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "idle_timeout_warn_percent",
+      "label": {
+        "pt": "Sessão perto do tempo limite de inatividade: avisar a partir de (%)",
+        "en": "Session close to the idle timeout: warn from (%)"
+      },
+      "explanation": {
+        "pt": "Sessão parada que já usou esta parte do tempo limite de inatividade do servidor vira achado.",
+        "en": "An idle session that has used this share of the server idle timeout becomes a finding."
+      },
+      "group": "sessions",
+      "unit": "%",
+      "default": 80,
+      "min": 1,
+      "max": 100
+    },
+    {
+      "id": "idle_timeout_critical_percent",
+      "label": {
+        "pt": "Sessão perto do tempo limite de inatividade: crítico a partir de (%)",
+        "en": "Session close to the idle timeout: critical from (%)"
+      },
+      "explanation": {
+        "pt": "A partir desta parte do tempo limite a severidade sobe para crítica.",
+        "en": "From this share of the timeout on the severity becomes critical."
+      },
+      "group": "sessions",
+      "unit": "%",
+      "default": 95,
+      "min": 1,
+      "max": 100
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {pid} ({user_name}, {app}, de {client_addr}, banco {database_name}) está parada há {idle_seconds} s, {used_percent}% do tempo limite de inatividade do servidor ({timeout_seconds} s). Quando chegar a 100%, o servidor derruba a conexão sem aviso, e quem usa a conexão (um pool, um programa) leva erro na próxima consulta. Última consulta: {query}",
+    "en": "Session {pid} ({user_name}, {app}, from {client_addr}, database {database_name}) has been idle for {idle_seconds} s, {used_percent}% of the server idle timeout ({timeout_seconds} s). At 100% the server drops the connection without warning, and whoever uses it (a pool, a program) gets an error on the next query. Last query: {query}"
+  },
+  "suggestion": {
+    "pt": "Se a conexão é de um pool ou de um programa de longa duração, faça-o testar ou renovar a conexão antes de usar (por exemplo, um intervalo de validação menor que o wait_timeout). Se o tempo limite for curto demais para o uso real, ajuste wait_timeout (ou interactive_timeout, para clientes interativos).",
+    "en": "If the connection belongs to a pool or a long-running program, make it test or renew the connection before use (for example, a validation interval shorter than wait_timeout). If the timeout is too short for real use, tune wait_timeout (or interactive_timeout, for interactive clients)."
+  },
+  "suggested_sql": {
+    "sql": "SHOW VARIABLES LIKE 'wait_timeout';",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/performance-schema-threads-table.html",
+      "title": "MySQL 8.4: The threads Table"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_wait_timeout",
+      "title": "MySQL 8.4: wait_timeout"
+    }
+  ]
+}

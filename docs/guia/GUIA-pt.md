@@ -2,7 +2,7 @@
 
 > English: [GUIA-en.md](GUIA-en.md)
 
-O DB-Checkup mostra, em linguagem simples, o que há de errado ou de lento no seu PostgreSQL 17 ou MySQL 8. Ele roda no seu computador, sem instalar, e **começa só lendo**: nada muda no banco enquanto o modo seguro estiver ligado.
+O DB-Checkup mostra, em linguagem simples, o que há de errado ou de lento no seu PostgreSQL (15 a 19) ou MySQL (8.0, 8.4, 9.7 ou 26.10). Ele roda no seu computador, sem instalar, e **começa só lendo**: nada muda no banco enquanto o modo seguro estiver ligado.
 
 ## 1. Abrir e escolher o idioma
 

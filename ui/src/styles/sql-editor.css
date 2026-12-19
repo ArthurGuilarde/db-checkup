@@ -25,8 +25,11 @@
   display: none;
 }
 .sql-code-host {
+  /* ocupa o espaço que sobra na tela, no mínimo 40vh; clicar em qualquer parte foca o editor */
+  flex: 1 1 40vh;
   height: 40vh;
   min-height: 180px;
+  cursor: text;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
   overflow: hidden;

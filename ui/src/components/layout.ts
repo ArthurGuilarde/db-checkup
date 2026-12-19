@@ -1,15 +1,31 @@
 import { Activity, Columns2, Database, History, Maximize2, Minimize2, Network, PanelLeft, PanelRight, Plus, Settings, SquareTerminal, Stethoscope, X } from "lucide";
 import type { IconNode } from "lucide";
 import { bind, bindAttr, bindText, t, type Language, type MessageKey } from "../i18n";
+import { createBackgroundTasks, type BackgroundTasks } from "./background";
+import { createBackgroundIndicator } from "./background-indicator";
 import { createActiveConnection, type ActiveConnection } from "./active-connection";
 import { el } from "./dom";
 import { icon } from "./icons";
+import { markUnavailable } from "./hint";
+import { blockReason, onPrivilegesChange, setPrivilegeState, type PrivilegeState } from "./privileges";
 import { createLanguageSwitch } from "./language";
 import { loadPref, savePref } from "./prefs";
 import { fillTemplate, techName } from "./tech";
 
 /** Abaixo desta largura (px) o layout fica estreito: menu em ícones e Inspeção sobreposta. */
 export const NARROW_PX = 1100;
+
+/** Largura padrão, mínima e máxima da Inspeção; a grade sempre guarda pelo menos GRID_MIN_PX. */
+export const PANEL_DEFAULT_PX = 384;
+export const PANEL_MIN_PX = 280;
+export const PANEL_MAX_PX = 800;
+const GRID_MIN_PX = 480;
+
+/** Limita a largura da Inspeção entre o mínimo e um máximo que não esconda a grade. */
+export function clampPanelWidth(width: number, workspaceWidth: number): number {
+  const max = Math.max(PANEL_MIN_PX, Math.min(PANEL_MAX_PX, workspaceWidth - GRID_MIN_PX));
+  return Math.round(Math.min(max, Math.max(PANEL_MIN_PX, width)));
+}
 
 export interface Layout {
   root: HTMLElement;
@@ -35,7 +51,19 @@ export interface Layout {
   getActiveNav(): string;
   /** Conexão ativa global: o banco de todas as telas. */
   active: ActiveConnection;
+  /** Leituras periódicas que seguem rodando com a tela fechada. */
+  background: BackgroundTasks;
+  /** Liga ou desliga os itens que leem banco (Diagnóstico, Editor SQL, Diagrama ER). */
+  setDbNavEnabled(enabled: boolean): void;
+  /**
+   * Guarda as permissões da conexão ativa e deixa opacos os itens que o usuário do banco não
+   * pode usar. null apaga (desconectou). O motivo de privilégio e o de conexão se juntam aqui.
+   */
+  setPrivileges(state: PrivilegeState | null): void;
 }
+
+/** Itens da navegação que só funcionam com uma conexão ligada. */
+export const DB_NAVS: readonly string[] = ["diagnostics", "sql-editor", "er-diagram"];
 
 export interface LayoutOptions {
   onLanguageSelect?: (language: Language) => void;
@@ -82,6 +110,11 @@ export function createLayout(options: LayoutOptions = {}): Layout {
       el("span", "active-chip-label", t("active.label")),
       el("span", `engine-badge engine-${info.engine}`, engine),
       el("strong", "active-chip-name", info.name),
+      (() => {
+        const state = el("span", "active-chip-state", t(info.connected ? "active.connected" : "active.disconnected"));
+        state.dataset.connected = String(info.connected);
+        return state;
+      })(),
       ...(info.version ? [el("span", "active-chip-version", info.version)] : []),
       ...(info.safeMode ? [] : [el("span", "active-chip-unsafe", t("active.safeOff"))]),
     );
@@ -97,13 +130,19 @@ export function createLayout(options: LayoutOptions = {}): Layout {
   widthToggle.dataset.action = "toggle-width";
   const panelToggle = iconButton(PanelRight);
   panelToggle.dataset.action = "toggle-panel";
+  // Leituras periódicas seguem com outra tela aberta; trocar a conexão ativa para as da anterior
+  const background = createBackgroundTasks();
+  active.subscribe((id) => {
+    if (id !== null) background.pauseExcept(id);
+  });
+  const backgroundIndicator = createBackgroundIndicator(background);
   const languageSwitch = createLanguageSwitch((language) => options.onLanguageSelect?.(language));
   const topbar = el(
     "header",
     "topbar",
     el("div", "topbar-start", sidebarToggle, brand),
     activeChip,
-    el("div", "topbar-actions", languageSwitch, widthToggle, panelToggle),
+    el("div", "topbar-actions", backgroundIndicator.root, languageSwitch, widthToggle, panelToggle),
   );
 
   const navEntries: NavEntry[] = [
@@ -120,7 +159,8 @@ export function createLayout(options: LayoutOptions = {}): Layout {
     button.type = "button";
     // recolhido, o rótulo some da tela: o nome acessível e a dica vêm destes atributos
     bindAttr(button, "aria-label", entry.label);
-    bindAttr(button, "title", entry.label);
+    if (!DB_NAVS.includes(entry.id)) bindAttr(button, "title", entry.label);
+    else button.title = t(entry.label);
     button.dataset.nav = entry.id;
     return button;
   });
@@ -143,6 +183,33 @@ export function createLayout(options: LayoutOptions = {}): Layout {
       setPanelContent(null);
     });
   }
+  // Sem conexão os itens de banco ficam indisponíveis mas alcançáveis pelo Tab, com o motivo numa
+  // Dica que também abre no foco (antes eram disabled e o motivo só existia no title).
+  let dbNavEnabled = true;
+  const setDbNavEnabled = (enabled: boolean): void => {
+    dbNavEnabled = enabled;
+    paintNavHints();
+  };
+  const paintNavHints = (): void => {
+    for (const button of navButtons) {
+      const navId = button.dataset.nav ?? "";
+      const needsDb = DB_NAVS.includes(navId);
+      if (!needsDb && navId !== "compare") continue;
+      const entry = navEntries.find((e) => e.id === button.dataset.nav);
+      const label = entry ? t(entry.label) : "";
+      button.dataset.needsConnection = String(needsDb && !dbNavEnabled);
+      // Sem conexão: o motivo é a conexão; ligada e sem permissão: o motivo é o privilégio
+      const reason = needsDb && !dbNavEnabled ? t("active.needsConnection") : blockReason(active.id(), navId);
+      button.dataset.needsPrivilege = String(reason !== null && !(needsDb && !dbNavEnabled));
+      markUnavailable(button, reason);
+      // o title só repete o nome (útil com o menu recolhido); o motivo vai na dica
+      if (reason === null) button.title = label;
+      else button.removeAttribute("title");
+    }
+  };
+  onPrivilegesChange(paintNavHints);
+  active.subscribe(paintNavHints);
+  bind(sidebarToggle, paintNavHints);
   // "Criar conexão": fica no bloco de cima; a tela de conexões o coloca junto da lista salva
   const connectionsNav = navButtons.find((button) => button.dataset.nav === "connections") as HTMLButtonElement;
   connectionsNav.classList.add("conn-new");
@@ -191,6 +258,43 @@ export function createLayout(options: LayoutOptions = {}): Layout {
   panelToggle.setAttribute("aria-controls", panel.id);
 
   const isPanelOpen = (): boolean => panel.hidden === false;
+
+  // Arrastar a borda esquerda muda a largura; fica lembrada; duplo clique volta ao padrão
+  const resizer = el("div", "panel-resizer");
+  resizer.setAttribute("role", "separator");
+  resizer.setAttribute("aria-orientation", "vertical");
+  resizer.dataset.action = "resize-panel";
+  bindAttr(resizer, "title", "panel.resizeHint");
+  bindAttr(resizer, "aria-label", "panel.resizeHint");
+  panel.prepend(resizer);
+  const applyPanelWidth = (width: number | null): void => {
+    if (width === null) panel.style.removeProperty("--panel-width");
+    else panel.style.setProperty("--panel-width", `${width}px`);
+  };
+  const workspaceWidth = (): number => panel.parentElement?.getBoundingClientRect().width || window.innerWidth;
+  const savedWidth = Number(loadPref("panel-width"));
+  if (savedWidth > 0) applyPanelWidth(clampPanelWidth(savedWidth, workspaceWidth()));
+  resizer.addEventListener("mousedown", (event) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = panel.getBoundingClientRect().width || PANEL_DEFAULT_PX;
+    let width = startWidth;
+    const move = (e: MouseEvent): void => {
+      width = clampPanelWidth(startWidth + (startX - e.clientX), workspaceWidth());
+      applyPanelWidth(width);
+    };
+    const up = (): void => {
+      document.removeEventListener("mousemove", move);
+      document.removeEventListener("mouseup", up);
+      savePref("panel-width", String(width));
+    };
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseup", up);
+  });
+  resizer.addEventListener("dblclick", () => {
+    applyPanelWidth(null);
+    savePref("panel-width", "");
+  });
   // o rótulo do botão depende do estado e do idioma
   bind(panelToggle, (button) => {
     const label = t(isPanelOpen() ? "panel.hide" : "panel.show");
@@ -206,7 +310,8 @@ export function createLayout(options: LayoutOptions = {}): Layout {
   };
   panelToggle.addEventListener("click", () => setPanelOpen(!isPanelOpen()));
   panelClose.addEventListener("click", () => setPanelOpen(false));
-  setPanelOpen(true);
+  // A Inspeção começa fechada e abre sozinha quando um item é selecionado
+  setPanelOpen(false);
 
   activeChip.addEventListener("click", () => {
     setActiveNav("connections");
@@ -234,14 +339,16 @@ export function createLayout(options: LayoutOptions = {}): Layout {
   // abaixo de NARROW_PX o menu vira só ícones e a Inspeção abre como sobreposição, fechada
   // no início; ao alargar de novo, volta o que o usuário tinha escolhido
   if (typeof window.matchMedia === "function") {
+    let panelWasOpen = false;
     const query = window.matchMedia(`(max-width: ${NARROW_PX - 1}px)`);
     const apply = (narrow: boolean): void => {
       root.classList.toggle("layout-narrow", narrow);
       if (narrow) {
+        panelWasOpen = isPanelOpen();
         setPanelOpen(false);
         setSidebarCollapsed(true);
       } else {
-        setPanelOpen(true);
+        setPanelOpen(panelWasOpen || isPanelOpen());
         setSidebarCollapsed(loadPref("sidebar") === "collapsed");
       }
     };
@@ -269,5 +376,14 @@ export function createLayout(options: LayoutOptions = {}): Layout {
     setActiveNav,
     getActiveNav: () => currentNav,
     active,
+    background,
+    setDbNavEnabled: (enabled) => {
+      setDbNavEnabled(enabled);
+      paintNavHints();
+    },
+    setPrivileges: (state) => {
+      const id = active.id();
+      if (id !== null) setPrivilegeState(id, state);
+    },
   };
 }

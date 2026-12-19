@@ -271,9 +271,43 @@ def test_mysql_doc_links_follow_the_connected_version() -> None:
     # regra só da 8.4: mantém os links dela, mesmo com um 8.0 conectado
     only_84 = {**rule, "versions": {"min": "8.4", "max": "8.4"}}
     assert doc_links(only_84, "8.0") == doc_links(only_84, "8.4")
-    # PostgreSQL não muda
+    # sem versão conectada, os links do pacote ficam como estão
     pg = builtin_rule()
     assert doc_links(pg, None) == [{"url": d["url"], "title": d["title"]} for d in pg["docs"]]
+
+
+@pytest.mark.parametrize("version", ["8.0", "8.4", "9.7", "26.10"])
+def test_mysql_doc_links_point_to_each_supported_version(version: str) -> None:
+    """Os links vão para /refman/<versão>/ do servidor conectado."""
+    rule = builtin_rule("mysql.clients.idle_in_transaction")
+    links = doc_links(rule, version)
+    assert links
+    assert all(f"/refman/{version}/" in d["url"] for d in links)
+    assert all(d["title"].startswith(f"MySQL {version}:") for d in links)
+
+
+def test_mysql_doc_links_keep_package_links_for_in_between_versions() -> None:
+    """Versão intermediária (nearest, ex.: 9.3) mantém os links do pacote."""
+    rule = builtin_rule("mysql.clients.idle_in_transaction")
+    assert doc_links(rule, "9.3") == doc_links(rule, None)
+
+
+@pytest.mark.parametrize("major", ["15", "16", "17", "18", "19"])
+def test_postgres_doc_links_point_to_the_connected_major(major: str) -> None:
+    """Os links vão para /docs/<principal>/ e o título traz a versão real."""
+    rule = builtin_rule("postgresql.logs.connections_not_logged")
+    links = doc_links(rule, major)
+    assert links
+    assert all(f"/docs/{major}/" in d["url"] for d in links)
+    assert all(d["title"].startswith(f"PostgreSQL {major}:") for d in links)
+
+
+def test_postgres_doc_links_keep_package_links_outside_supported_majors() -> None:
+    rule = builtin_rule("postgresql.logs.connections_not_logged")
+    assert doc_links(rule, "14") == doc_links(rule, None)
+    # regra com versão mínima acima da conectada mantém os links dela
+    newer = {**rule, "versions": {"min": "18", "max": "19"}}
+    assert doc_links(newer, "16") == doc_links(newer, None)
 
 
 def test_builtin_rules_are_valid_for_executor() -> None:

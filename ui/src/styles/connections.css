@@ -3,19 +3,30 @@
 .btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 7px 12px;
+  min-height: var(--control-h);
+  padding: 0 12px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   background: var(--surface-card);
   color: var(--text-primary);
   font-size: 13px;
   font-weight: 500;
+  line-height: 1.2;
   cursor: pointer;
+  transition:
+    background-color 0.12s ease-out,
+    border-color 0.12s ease-out;
 }
 
 .btn:hover:not(:disabled) {
   border-color: rgba(148, 163, 184, 0.35);
+  background-color: #243349;
+}
+
+.btn:active:not(:disabled) {
+  background-color: #1a2436;
 }
 
 .btn:disabled {
@@ -41,10 +52,24 @@
   color: #0b1120;
 }
 
+.btn-primary:hover:not(:disabled) {
+  border-color: transparent;
+  background-color: #5ccaf9;
+}
+
+.btn-primary:active:not(:disabled) {
+  background-color: #22a8e6;
+}
+
 .btn-danger {
   border-color: transparent;
   background: var(--danger);
   color: #0b1120;
+}
+
+.btn-danger:hover:not(:disabled) {
+  border-color: transparent;
+  background-color: #fa8c8c;
 }
 
 .btn-danger-ghost {
@@ -195,7 +220,8 @@
 
 .field-input {
   width: 100%;
-  padding: 8px 10px;
+  min-height: var(--control-h);
+  padding: 6px 10px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   background: var(--bg-canvas);
@@ -400,8 +426,27 @@
 }
 
 .btn-small {
-  padding: 3px 10px;
-  font-size: 12px;
+  min-height: var(--control-h-sm);
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+
+.btn-small .icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* Botão terciário: ação de apoio ao lado de um controle principal, sem caixa própria */
+.btn-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.btn-quiet:hover:not(:disabled) {
+  border-color: transparent;
+  background-color: var(--surface-hover);
+  color: var(--text-primary);
 }
 
 .safe-off-badge {
@@ -470,7 +515,13 @@
   font-size: 12px;
 }
 
-/* Menu lateral recolhido: conexões viram só o selo do banco, com dica no nome */
+/* selo do menu recolhido: invisível com o menu aberto */
+.conn-tile {
+  display: none;
+}
+
+/* Menu lateral recolhido: cada conexão vira um selo de tamanho fixo (ícone do banco e
+   iniciais), na cor do banco, com a dica trazendo nome, banco, versão e estado */
 .sidebar-collapsed .conn-section {
   padding-inline: 8px;
 }
@@ -479,36 +530,61 @@
   position: relative;
   display: flex;
   justify-content: center;
-  padding: 7px 2px;
+  padding: 2px 0;
 }
 
 .sidebar-collapsed .conn-name,
 .sidebar-collapsed .conn-version,
 .sidebar-collapsed .conn-empty,
+.sidebar-collapsed .conn-item .engine-badge,
 .sidebar-collapsed .conn-new span {
   display: none;
 }
 
-/* o selo mostra as 2 primeiras letras do nome da conexão, na cor do banco */
-.sidebar-collapsed .conn-item .engine-badge {
-  font-size: 0;
+.sidebar-collapsed .conn-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  overflow: hidden;
+  border-radius: 8px;
 }
 
-.sidebar-collapsed .conn-item .engine-badge::before {
-  content: attr(data-short);
-  font-size: 11px;
+.sidebar-collapsed .conn-tile .icon {
+  width: 14px;
+  height: 14px;
 }
 
+.sidebar-collapsed .conn-tile-text {
+  max-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+/* a ligada (canto de cima à direita) e o modo seguro desligado (à esquerda) ficam longe do ícone e das letras */
 .sidebar-collapsed .conn-live {
   position: absolute;
-  top: 3px;
-  right: 3px;
+  top: 4px;
+  right: calc(50% - 20px + 3px);
 }
 
 .sidebar-collapsed .safe-off-badge {
   position: absolute;
-  right: 2px;
-  bottom: 2px;
+  top: 4px;
+  left: calc(50% - 20px + 3px);
+}
+
+.sidebar-collapsed .safe-off-badge .icon {
+  width: 10px;
+  height: 10px;
 }
 
 .sidebar-collapsed .conn-new {
@@ -516,16 +592,42 @@
   padding-inline: 0;
 }
 
-/* Conexão ativa global: a selecionada ganha barra de destaque */
+/* Conexão ativa global: a selecionada ganha fundo e contorno de destaque (contorno
+   inteiro em vez da barra só do lado esquerdo) */
 .conn-item[data-active="true"] {
   position: relative;
-  background: rgba(56, 189, 248, 0.16);
+  background: rgba(56, 189, 248, 0.14);
   color: var(--text-primary);
-  box-shadow: inset 3px 0 0 var(--accent);
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.45);
 }
 
 /* "Criar conexão": botão de ação no topo do bloco de conexões salvas */
 .conn-section .conn-new {
   margin-bottom: 6px;
   color: var(--accent);
+}
+
+/* Campo de senha com mostrar/ocultar e Gerar senha */
+.secret-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.secret-row .secret-input {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-family: var(--font-mono, monospace);
+}
+
+.dialog .secret-note,
+.dialog .secret-status {
+  margin: 6px 0 0;
+}
+
+/* `.btn` define display e vencia o atributo hidden: a aba Membros aparecia para usuários e
+   o Reconciliar no MySQL. Vale para todo botão, não só dentro da área de carregamento. */
+.btn[hidden] {
+  display: none;
 }

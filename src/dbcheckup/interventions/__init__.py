@@ -23,7 +23,10 @@ Declarar uma intervenção nova:
 
 from __future__ import annotations
 
-# intervenções do MVP: registradas ao importar o pacote
+# Intervenções do MVP: registradas ao importar o pacote
+from dbcheckup.interventions import access_grants as _access_grants  # noqa: F401
+from dbcheckup.interventions import access_groups as _access_groups  # noqa: F401
+from dbcheckup.interventions import access_users as _access_users  # noqa: F401
 from dbcheckup.interventions import builtin as _builtin  # noqa: F401
 from dbcheckup.interventions import server_limits as _server_limits  # noqa: F401
 from dbcheckup.interventions import user_limits as _user_limits  # noqa: F401
@@ -34,9 +37,12 @@ from dbcheckup.interventions.catalog import (
     Param,
     all_interventions,
     get_intervention,
+    mask_secrets,
     register,
     render_sql,
     render_statements,
+    repeat_values,
+    secret_values,
     unregister,
 )
 from dbcheckup.interventions.log import InterventionLog, LogEntry, NewLogEntry
@@ -51,8 +57,11 @@ __all__ = [
     "Param",
     "all_interventions",
     "get_intervention",
+    "mask_secrets",
     "register",
     "render_sql",
     "render_statements",
+    "repeat_values",
+    "secret_values",
     "unregister",
 ]

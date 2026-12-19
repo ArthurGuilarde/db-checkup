@@ -343,3 +343,36 @@ describe("editar limites", () => {
     expect(view.root.querySelector('tr[data-limit="tcp_keepalives_idle"] [data-action="edit-limit"]')).toBeNull();
   });
 });
+
+describe("Grade única", () => {
+  it("Os limites e as exceções por conta usam a grade única", async () => {
+    const { view } = setup({ "server.info": () => ({ ok: true, result: result(serverInfo()) }) });
+    await view.refresh();
+    expect(view.root.querySelector('[data-grid="server-limits-idle"] .dg-toolbar')).not.toBeNull();
+    // ordenar, mover, redimensionar, escolher colunas e paginar: tudo do componente único
+    expect(view.root.querySelector('[data-grid="server-limits-idle"] [data-action="choose-columns"]')).not.toBeNull();
+    expect(view.root.querySelector('[data-grid="server-limits-idle"] [data-action="page-size"]')).not.toBeNull();
+  });
+});
+
+describe("Carregamento padrão", () => {
+  it("Lê com o indicador da área (etapa, botão sem 'Lendo...') e termina limpo", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { view } = setup({ "server.info": async () => {
+      await gate;
+      return { ok: true, result: result(serverInfo()) };
+    } });
+    const pending = view.refresh();
+    const area = view.root.querySelector(".loading-area");
+    expect(area?.getAttribute("data-state")).toBe("loading");
+    expect(area?.querySelector(".loading-step")?.textContent).toBe("Lendo os limites do servidor");
+    expect(view.root.querySelector('[data-action="refresh-server"]')?.textContent).toBe("Atualizar");
+    release();
+    await pending;
+    expect(area?.getAttribute("data-state")).toBe("idle");
+  });
+});
+

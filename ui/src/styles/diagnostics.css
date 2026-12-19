@@ -1,6 +1,11 @@
 /* Diagnóstico e componente de achado. */
 .diag-card {
   max-width: 1180px;
+  container-type: inline-size;
+}
+
+.diag-card > .conn-detail-header {
+  flex-wrap: wrap;
 }
 
 .diag-connection {
@@ -11,14 +16,17 @@
 /* Abas da tela de diagnóstico */
 .diag-tabs {
   display: flex;
-  flex-wrap: wrap;
-  container-type: inline-size;
+  /* uma linha só: sem espaço, a faixa rola e a aba selecionada fica visível */
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
   gap: 4px;
   margin-top: 18px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
 .diag-tab {
+  flex: none;
   white-space: nowrap;
   padding: 8px 14px;
   border: 0;
@@ -43,7 +51,8 @@
   padding-top: 14px;
 }
 
-.diag-panel[hidden] {
+.diag-panel[hidden],
+.diag-card > .rules-package[hidden] {
   display: none;
 }
 
@@ -106,6 +115,14 @@
   border-left: 3px solid var(--text-muted);
   border-radius: var(--radius);
   background: var(--surface-panel);
+}
+
+/* a lista de achados pode ter centenas de itens abaixo da dobra; o navegador só desenha os
+   que aparecem. O conteúdo continua no Tab e na árvore de acessibilidade. As grades não entram:
+   linhas de tabela não aceitam contenção, e elas já paginam. */
+.diag-findings > .finding {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
 }
 
 .finding-critical {
@@ -676,6 +693,8 @@ th[aria-sort] .ti-sort {
 
 .client-from-detail {
   font-size: 0.85em;
+  /* origem e banco ficam juntos, sem o "·" sozinho no fim da linha */
+  white-space: nowrap;
 }
 
 .client-summary {
@@ -700,14 +719,15 @@ th[aria-sort] .ti-sort {
   gap: 6px;
 }
 
-.client-query-tag {
+.client-query-kind {
   flex: none;
-  padding: 0 6px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
   color: var(--text-muted);
   font-size: 0.78em;
   white-space: nowrap;
+}
+
+.client-query-kind::after {
+  content: ":";
 }
 
 .client-history-mode,
@@ -741,7 +761,7 @@ th[aria-sort] .ti-sort {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-top: 8px;
+  margin-top: 0; /* o espaço vem da pilha da tela (rhythm.css) */
 }
 
 .client-sampling-line p {
@@ -1132,8 +1152,8 @@ th[aria-sort] .ti-sort {
   gap: 8px 12px;
   margin: 0 0 10px;
   padding: 8px 12px;
-  border-left: 3px solid var(--accent);
-  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 8px;
   background: rgba(56, 189, 248, 0.06);
   color: var(--text-secondary);
 }
@@ -1296,7 +1316,7 @@ th[aria-sort] .ti-sort {
   gap: 1rem;
 }
 .server-card {
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-subtle);
   border-radius: 0.5rem;
   padding: 0.75rem 1rem;
 }
@@ -1384,10 +1404,18 @@ th[aria-sort] .ti-sort {
 .users-body {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 8px;
+}
+/* no flex a margem dos parágrafos não se junta; avisos e resumo ficavam a ~40 px um do outro */
+.users-body > p {
+  margin: 0;
+}
+.users-body > .ti-findings-title {
+  margin: 16px 0 0;
 }
 .users-state {
   display: inline-block;
+  white-space: nowrap;
   padding: 0 0.5rem;
   border-radius: 0.75rem;
   font-size: 0.8rem;
@@ -1401,6 +1429,22 @@ th[aria-sort] .ti-sort {
 }
 .users-search {
   min-width: 12rem;
+}
+/* barra de cima sem quebrar a hora da leitura em quatro linhas */
+.users-view .ti-header {
+  flex-wrap: wrap;
+}
+.users-view .ti-read-at {
+  white-space: nowrap;
+}
+/* data e origem do último uso numa linha só, em vez de quatro */
+.users-last {
+  white-space: nowrap;
+}
+.users-view .users-filter,
+.users-view .users-search {
+  width: auto;
+  flex: 0 1 14rem;
 }
 
 /* Aba Consultas */
@@ -1419,10 +1463,817 @@ th[aria-sort] .ti-sort {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
+  white-space: nowrap;
+}
+/* barras da aba Consultas: o texto de cada controle não quebra; a barra é que quebra de linha */
+.queries-view .ti-header {
+  flex-wrap: wrap;
+}
+.queries-view .ti-read-at,
+.queries-field-label {
+  white-space: nowrap;
+}
+.queries-table-filter {
+  flex: 0 1 16rem;
+  width: 16rem;
+  min-width: 10rem;
+}
+.queries-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.queries-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.queries-hint {
+  padding: 1px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: help;
+}
+.queries-hint-meaning p {
+  margin: 4px 0 0;
 }
 .queries-accumulated {
   margin: 0 0 0.5rem;
   padding: 0.4rem 0.6rem;
   border-left: 3px solid var(--accent, #3b82f6);
   background: var(--surface-2, rgba(127, 127, 127, 0.1));
+}
+
+/* Componente de grade único */
+.data-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dg-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.dg-columns {
+  position: relative;
+}
+
+/* Lista suspensa (Colunas, Exportar): popover nativo ancorado ao botão. O display só
+   vale aberto; fechado, o navegador esconde. */
+.dg-chooser {
+  flex-direction: column;
+  gap: 4px;
+  min-width: 200px;
+  max-height: 320px;
+  padding: 8px 10px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-card);
+  color: var(--text-primary);
+  box-shadow: 0 8px 24px rgba(2, 6, 23, 0.5);
+}
+
+.dg-chooser:popover-open {
+  display: flex;
+}
+
+.dg-chooser-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.dg-scroll {
+  overflow: auto;
+}
+
+.dg-empty {
+  padding: 16px;
+  text-align: center;
+}
+
+/* Carregamento padrão por área */
+.loading-area {
+  position: relative;
+  min-height: 0;
+}
+
+.loading-area[data-state="loading"] > .loading-content {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.loading-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  text-align: center;
+}
+
+.loading-cover[hidden] {
+  display: none;
+}
+
+.loading-cover[data-state="error"],
+.loading-cover[data-state="timeout"] {
+  background: rgba(2, 6, 23, 0.82);
+}
+
+.loading-cover[data-state="error"] .loading-text + span {
+  color: var(--danger, #f87171);
+}
+
+.loading-cover[data-state="timeout"] .loading-text + span {
+  color: var(--warning);
+}
+
+.loading-spinner {
+  width: 28px;
+  height: 28px;
+  border-width: 3px;
+}
+
+.loading-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Bloco de SQL padrão com Copiar */
+.sql-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sql-block-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sql-block-text {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.sql-block-text .tech {
+  padding: 0;
+  border: 0;
+  background: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.sql-block-copy[data-copied="true"] {
+  color: var(--success);
+}
+
+.counter-context {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}
+
+.counter-context-title {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
+.counter-context-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-secondary);
+}
+
+.counter-feature-on {
+  color: var(--success);
+}
+
+.counter-feature-off {
+  color: var(--warning);
+}
+
+.counter-context-warning {
+  margin: 8px 0 0;
+  color: var(--warning);
+}
+
+/* Cartão dentro de uma tela já em cartão (Auditoria, Escuta): largura toda, sem a margem e a sombra do cartão de tela */
+.diag-card .card:not(.cmp-side) {
+  max-width: none;
+  margin: 0 0 12px;
+  padding: 16px 20px;
+  box-shadow: none;
+  background: transparent;
+}
+
+/* Auditoria > Prontidão */
+.audit-cards {
+  display: grid;
+  gap: 12px;
+}
+.audit-card-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.audit-card-head h3 {
+  margin: 0;
+}
+.audit-status {
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid currentColor;
+}
+.audit-status-meets {
+  color: var(--ok, #15803d);
+}
+.audit-status-partial {
+  color: var(--warn, #b45309);
+}
+.audit-status-fails {
+  color: var(--danger, #b91c1c);
+}
+.audit-missing-title {
+  margin: 8px 0 4px;
+}
+.audit-missing {
+  margin: 0;
+  padding-left: 18px;
+}
+.audit-picker {
+  margin-top: 12px;
+}
+.audit-picker-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 8px 0;
+}
+.audit-tables {
+  display: grid;
+  gap: 2px;
+  max-height: 280px;
+  overflow: auto;
+}
+.audit-table {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Carregamento padrão */
+.loading-area[data-state="loading"],
+.loading-area[data-state="error"],
+.loading-area[data-state="timeout"] {
+  min-height: 160px;
+}
+
+/* `.btn` define display e vencia o atributo hidden: o Tentar de novo aparecia durante a leitura */
+.loading-cover [hidden] {
+  display: none;
+}
+
+.loading-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.loading-inline-spinner {
+  width: 16px;
+  height: 16px;
+  border-width: 2px;
+}
+
+/* Escuta de tabelas */
+.listen-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.listen-sets {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.listen-set {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+}
+
+.listen-set.selected {
+  border-color: var(--accent, currentColor);
+}
+
+.listen-set-name {
+  font-weight: 600;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.listen-set-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+
+.listen-badge {
+  font-size: 0.8em;
+  padding: 1px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+}
+
+.listen-badge-on {
+  font-weight: 600;
+}
+
+.listen-notes {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: 18px;
+}
+
+.listen-warning,
+.listen-error {
+  margin: 0 0 6px;
+}
+
+.listen-editor-bar,
+.listen-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.listen-name {
+  min-width: 220px;
+}
+
+.listen-sql {
+  font-family: var(--font-mono, monospace);
+}
+
+/* Auditoria > Implantação guiada */
+.audit-rollout {
+  margin-top: 12px;
+}
+.audit-rollout-bar {
+  display: flex;
+  gap: 10px;
+  margin: 8px 0;
+}
+.audit-rollout-item {
+  border-top: 1px solid var(--border, #d4d4d8);
+  padding: 10px 0;
+}
+.audit-rollout-item h4 {
+  margin: 0 0 4px;
+}
+.audit-rollout-steps {
+  margin: 4px 0 0;
+  padding-left: 20px;
+}
+.audit-rollout-manual-note,
+.audit-rollout-safe {
+  color: var(--warn, #b45309);
+}
+
+/* Linha do tempo da escuta */
+.listen-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 140px;
+  margin: 8px 0;
+  overflow-x: auto;
+}
+
+.listen-bar {
+  flex: 1 0 6px;
+  min-width: 6px;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.listen-bar.selected,
+.listen-bar:hover,
+.listen-bar:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+}
+
+.listen-bar-stack {
+  display: flex;
+  flex-direction: column-reverse;
+  width: 100%;
+  min-height: 2px;
+}
+
+.listen-seg {
+  display: block;
+  background: var(--text-muted, #888);
+}
+
+.listen-seg-access {
+  background: #6b8fb8;
+}
+
+.listen-seg-locks {
+  background: #d9a441;
+}
+
+.listen-seg-waits {
+  background: #c8553d;
+}
+
+.listen-seg-reads {
+  background: #5b9a6b;
+}
+
+.listen-seg-writes {
+  background: #8a6bb8;
+}
+
+.listen-legend {
+  display: flex;
+  gap: 12px;
+}
+
+.listen-legend-item {
+  padding-left: 6px;
+  border-left: 10px solid var(--text-muted, #888);
+  background: transparent;
+}
+
+.listen-legend-item.listen-seg-access {
+  border-left-color: #6b8fb8;
+}
+
+.listen-legend-item.listen-seg-locks {
+  border-left-color: #d9a441;
+}
+
+.listen-legend-item.listen-seg-waits {
+  border-left-color: #c8553d;
+}
+
+/* Auditoria > Rastro */
+.audit-sections {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.audit-trail-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 10px;
+  align-items: end;
+  margin: 8px 0 12px;
+}
+.audit-trail-field {
+  display: grid;
+  gap: 4px;
+}
+.audit-trail-buttons {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.audit-trail-note {
+  margin: 4px 0;
+}
+.audit-trail-detail {
+  margin-top: 12px;
+}
+.audit-trail-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 0 0 8px;
+}
+.audit-trail-facts dd {
+  margin: 0;
+}
+.audit-trail-diff {
+  border-collapse: collapse;
+}
+.audit-trail-diff th,
+.audit-trail-diff td {
+  border: 1px solid var(--border, #d4d4d8);
+  padding: 3px 8px;
+  text-align: left;
+}
+.audit-trail-changed {
+  background: var(--warn-bg, rgba(180, 83, 9, 0.12));
+}
+
+/* colunas do histórico alinhadas pelo topo, cabeçalho numérico à direita */
+.client-history-table th,
+.client-history-table td {
+  vertical-align: top;
+}
+
+.client-history-table th.num,
+.client-history-table td.num {
+  text-align: right;
+}
+
+/* quando as abas não cabem, a borda que continua some aos poucos, em vez de cortar a aba
+   no meio ("C" de Consultas). Só vale quando a faixa rola: sem rolagem a linha do tempo fica
+   inativa e não há máscara. */
+@property --tabs-fade-l {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --tabs-fade-r {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes diag-tabs-fade {
+  0% {
+    --tabs-fade-l: 0px;
+    --tabs-fade-r: 56px;
+  }
+  8%,
+  92% {
+    --tabs-fade-l: 40px;
+    --tabs-fade-r: 56px;
+  }
+  100% {
+    --tabs-fade-l: 40px;
+    --tabs-fade-r: 0px;
+  }
+}
+
+.diag-tabs {
+  mask-image: linear-gradient(to right, transparent, #000 var(--tabs-fade-l), #000 calc(100% - var(--tabs-fade-r)), transparent);
+  animation: diag-tabs-fade linear both;
+  animation-timeline: scroll(self inline);
+}
+
+/* Texto de apresentação das abas com medida de leitura, em vez da largura toda, e um respiro antes
+   do conteúdo (no Servidor o cartão encostava no texto; em Usuários, o primeiro aviso) */
+.lock-intro {
+  max-width: 78ch;
+  margin-bottom: 14px;
+}
+
+/* Acessos: subabas Usuários e Grupos logo acima da grade */
+.access-view .access-tabs {
+  margin-top: 0;
+}
+
+.access-view .ti-table-wrap {
+  margin-top: 8px;
+}
+
+/* linhas mais compactas para 15 contas caberem em 1600x900 sem rolar */
+.access-view .dg-table td {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+/* Sem rolagem da página: 15 linhas cabem em 1600x900; acima disso rola só a grade */
+.access-view .ti-table-wrap > .data-grid .dg-scroll {
+  max-height: max(280px, calc(100vh - 405px));
+}
+
+/* estados como botões (um ou mais) e a barra das ações em lote */
+.client-states {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+
+.client-states-label {
+  font-size: 0.85em;
+  margin-right: 2px;
+}
+
+.client-states-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--border-subtle);
+}
+
+.client-state-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--control-h-sm);
+  padding: 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.85em;
+  cursor: pointer;
+}
+
+.client-state-chip:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.client-state-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text-primary);
+}
+
+.client-state-chip[data-state]::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.client-state-chip[data-state="active"]::before {
+  background: var(--success);
+}
+
+.client-state-chip[data-state="idle_in_transaction"]::before {
+  background: var(--warning);
+}
+
+.client-state-chip[data-state="rolling_back"]::before {
+  background: var(--danger);
+  border-radius: 2px;
+}
+
+.client-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--control-h);
+  margin: 6px 0;
+  padding: 4px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  font-size: 0.9em;
+}
+
+.client-bulk:not([data-count="0"]) {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+.client-bulk:not([data-count="0"]) .client-bulk-count {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.dg-table th.dg-pinned,
+.dg-table td:has(> .client-mark),
+.dg-table td:has(> .client-mark-own) {
+  width: 36px;
+  text-align: center;
+}
+
+.client-mark,
+.client-mark-all {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--danger);
+  cursor: pointer;
+}
+
+.dg-table tr.row-marked td {
+  background: color-mix(in srgb, var(--danger) 7%, transparent);
+}
+
+.client-bulk-list ul {
+  max-height: 180px;
+  overflow: auto;
+  margin: 4px 0 8px;
+  padding-left: 18px;
+  font-size: 0.9em;
+}
+
+.intervention-step-error {
+  color: var(--danger);
+}
+
+.client-bulk-count {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.client-bulk > .spacer {
+  display: none;
+}
+
+/* Abas no alto contraste do Windows: a borda transparente das outras abas viraria
+   sublinhado também; só a escolhida fica sublinhada, com a cor de destaque do sistema. */
+@media (forced-colors: active) {
+  .diag-tab,
+  .er-insp-tab {
+    border-bottom-color: Canvas;
+  }
+
+  .diag-tab[aria-selected="true"],
+  .er-insp-tab[aria-selected="true"] {
+    border-bottom-color: Highlight;
+  }
+}
+
+/* seletores de usuário e de programa/origem no histórico de sessões */
+.client-history-pickers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0;
+}
+
+.client-history-pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.client-history-pick select {
+  width: auto;
+  max-width: 28rem;
+}
+
+/* Ver histórico de sessões acima dos limites do usuário na Inspeção */
+.user-inspect-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+/* Ver histórico de sessões ocupa a linha toda nas ações do usuário em Acessos */
+.access-actions [data-action="open-user-history"] {
+  grid-column: 1 / -1;
+  justify-self: start;
 }

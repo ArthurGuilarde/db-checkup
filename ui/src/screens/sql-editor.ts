@@ -3,6 +3,9 @@ import type { BridgeClient, BridgeError } from "../bridge/client";
 import type { ConnectionRecord, EditApplied, EditChanges, EditInfo, EditorConfirmation, EditorRunResult, StatementResult } from "../bridge/commands";
 import { openDialog } from "../components/dialog";
 import { el } from "../components/dom";
+import { setupTabs, type TabsHandle } from "../components/tabs";
+import { createSqlBlock } from "../components/sql-block";
+import { createScreenCache } from "../components/screen-cache";
 import { icon } from "../components/icons";
 import type { Layout } from "../components/layout";
 import { createSqlCode, type SqlCode } from "../components/sql-code";
@@ -10,7 +13,7 @@ import { createResultGrid, type ResultGrid } from "../components/result-grid";
 import { showToast } from "../components/toast";
 import { splitStatements } from "../components/sql-split";
 import { techName } from "../components/tech";
-import { bind, bindText, t, type MessageKey } from "../i18n";
+import { bind, bindAttr, bindText, t, type MessageKey } from "../i18n";
 import { renderError } from "./connections";
 import { formatNumber } from "./tables-indexes";
 
@@ -83,7 +86,7 @@ function editNote(info: EditInfo): HTMLElement {
 }
 
 function statementList(statements: string[]): HTMLElement {
-  return el("div", "sql-confirm-list", ...statements.map((sql) => el("pre", "intervention-sql", techName(sql))));
+  return el("div", "sql-confirm-list", ...statements.map((sql) => createSqlBlock({ sql, expanded: true, className: "intervention-sql" }).root));
 }
 
 function failureContent(applied: EditApplied): HTMLElement {
@@ -91,7 +94,7 @@ function failureContent(applied: EditApplied): HTMLElement {
   const parts: HTMLElement[] = [bindText(el("p"), "sqlEditor.edit.failedBody")];
   if (error) {
     const sql = applied.statements[error.index];
-    if (sql) parts.push(el("p", "field-label", t("sqlEditor.edit.failedCommand")), el("pre", "intervention-sql", techName(sql)));
+    if (sql) parts.push(el("p", "field-label", t("sqlEditor.edit.failedCommand")), createSqlBlock({ sql, expanded: true, className: "intervention-sql" }).root);
     parts.push(
       el(
         "p",
@@ -180,6 +183,7 @@ function resultBlock(
   result: StatementResult,
   editing?: GridEditingContext,
   onSaved?: (fresh: StatementResult) => void,
+  tableName: () => string = () => t("tableExport.tables.sqlResult"),
 ): HTMLElement {
   if (!result.rows.length && !editing) return bindText(el("p", "diag-empty"), "sqlEditor.empty");
   const parts: HTMLElement[] = [];
@@ -190,7 +194,14 @@ function resultBlock(
       }),
     );
   }
-  const grid = createResultGrid(result);
+  // Exportar o resultado, com o módulo, a tabela e o SQL no topo do arquivo
+  const grid = createResultGrid(result, {
+    exportOrigin: () => ({
+      module: t("sqlEditor.title"),
+      table: tableName(),
+      details: [{ label: t("tableExport.origin.sql"), value: result.sql.slice(0, 2000) }],
+    }),
+  });
   parts.push(grid.root);
   const block = el("div", "sql-result-block", ...parts);
   if (editing && onSaved) void attachEditing(editing, grid, block, result, onSaved);
@@ -212,17 +223,25 @@ export function renderRun(run: EditorRunResult, editing?: GridEditingContext): H
       const item = tables[index];
       if (!item) return;
       host.replaceChildren(
-        resultBlock(item, editing, (fresh) => {
-          tables[index] = fresh;
-          show(index);
-        }),
+        resultBlock(
+          item,
+          editing,
+          (fresh) => {
+            tables[index] = fresh;
+            show(index);
+          },
+          () => (tables.length > 1 ? t("tableExport.tables.sqlResultN", { n: String(index + 1) }) : t("tableExport.tables.sqlResult")),
+        ),
       );
       tabs?.querySelectorAll<HTMLButtonElement>("button").forEach((b, i) => {
         b.classList.toggle("is-active", i === index);
         b.setAttribute("aria-selected", String(i === index));
+        if (i === index) tabsKeys?.linkPanel(b, host);
       });
+      tabsKeys?.sync();
     };
     let tabs: HTMLElement | null = null;
+    let tabsKeys: TabsHandle | null = null;
     if (tables.length > 1) {
       tabs = el(
         "div",
@@ -238,7 +257,8 @@ export function renderRun(run: EditorRunResult, editing?: GridEditingContext): H
           return tab;
         }),
       );
-      tabs.setAttribute("role", "tablist");
+      bindAttr(tabs, "aria-label", "sqlEditor.resultsLabel");
+      tabsKeys = setupTabs(tabs);
       parts.push(tabs);
     }
     parts.push(host);
@@ -260,6 +280,18 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
   let runButton: HTMLButtonElement | null = null;
   let modeNote: HTMLElement | null = null;
   let maxRows: number | null = null;
+  // O editor de cada conexão (texto, resultados, rolagem) fica guardado enquanto o app está aberto
+  interface EditorSnapshot {
+    card: HTMLElement;
+    noticeHost: HTMLElement;
+    code: SqlCode;
+    output: HTMLElement;
+    status: HTMLElement;
+    runButton: HTMLButtonElement;
+    modeNote: HTMLElement;
+  }
+  const cache = createScreenCache<EditorSnapshot>();
+  let currentCard: { card: HTMLElement; noticeHost: HTMLElement } | null = null;
 
   async function flush(): Promise<void> {
     if (timer) clearTimeout(timer);
@@ -352,9 +384,31 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
     flush,
     show(connectionId) {
       void flush();
-      code?.destroy();
+      if (current !== null && currentCard && code && output && status && runButton && modeNote) {
+        cache.set(current, { ...currentCard, code, output, status, runButton, modeNote });
+      } else {
+        code?.destroy();
+      }
       code = null;
+      currentCard = null;
       const records = deps.connections();
+      cache.keepOnly(records.map((r) => r.id));
+      const want = connectionId ?? layout.active.id() ?? current;
+      const snap = want !== null ? cache.get(want) : undefined;
+      if (snap && records.some((r) => r.id === want)) {
+        // volta ao editor como estava: texto e resultados, sem ler nada
+        cache.delete(want as number);
+        ({ code, output, status, runButton, modeNote } = snap);
+        currentCard = { card: snap.card, noticeHost: snap.noticeHost };
+        current = want;
+        syncing = true;
+        layout.active.set(want as number);
+        syncing = false;
+        layout.main.replaceChildren(snap.card);
+        notice(snap.noticeHost, current as number);
+        showMode(current as number);
+        return;
+      }
       const header = el(
         "header",
         "conn-detail-header",
@@ -425,6 +479,7 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
       );
       card.dataset.connection = String(startId);
       layout.main.replaceChildren(card);
+      currentCard = { card, noticeHost };
       void load(startId, noticeHost);
     },
     async run() {
@@ -472,7 +527,7 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
     const content = el(
       "div",
       "sql-confirm-list",
-      ...writes.map((sql) => el("pre", "intervention-sql", techName(sql))),
+      ...writes.map((sql) => createSqlBlock({ sql, expanded: true, className: "intervention-sql" }).root),
     );
     const answer = await openDialog({
       title: t("sqlEditor.confirmTitle"),

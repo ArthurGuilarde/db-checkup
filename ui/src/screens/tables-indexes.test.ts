@@ -4,7 +4,7 @@ import type { ConnectionRecord } from "../bridge/commands";
 import { setLanguage } from "../i18n";
 import { diagnosticsResult, tablesIndexesResult } from "../test/fixtures";
 import { expectOnlyLanguageTexts, fakeClient, type Handler } from "../test/helpers";
-import { createTablesIndexesView, findingsByObject, formatBytes } from "./tables-indexes";
+import { createTablesIndexesView, findingsByObject, formatBytes, matchesUsage } from "./tables-indexes";
 
 afterEach(() => {
   setLanguage("pt");
@@ -475,5 +475,99 @@ describe("fim da rolagem longa", () => {
     const counts = [...view.root.querySelectorAll('.ti-table[data-kind="tables"] .ti-quality-count')].map((n) => n.textContent);
     expect(counts.length).toBeGreaterThan(0);
     expect(counts.every((c) => /^\d+$/.test(c ?? ""))).toBe(true);
+  });
+});
+
+describe("Grade única", () => {
+  it("Tabelas e índices usam a grade única", async () => {
+    const { view } = setup({ "inventory.tables_indexes": ok() });
+    await view.refresh();
+    expect(view.root.querySelector('[data-grid="inventory-tables"] .dg-toolbar')).not.toBeNull();
+    // ordenar, mover, redimensionar, escolher colunas e paginar: tudo do componente único
+    expect(view.root.querySelector('[data-grid="inventory-tables"] [data-action="choose-columns"]')).not.toBeNull();
+    expect(view.root.querySelector('[data-grid="inventory-tables"] [data-action="page-size"]')).not.toBeNull();
+    click(view.root, '[data-kind="indexes"]');
+    expect(view.root.querySelector('[data-grid="inventory-indexes"] .dg-toolbar')).not.toBeNull();
+    // ordenar, mover, redimensionar, escolher colunas e paginar: tudo do componente único
+    expect(view.root.querySelector('[data-grid="inventory-indexes"] [data-action="choose-columns"]')).not.toBeNull();
+    expect(view.root.querySelector('[data-grid="inventory-indexes"] [data-action="page-size"]')).not.toBeNull();
+  });
+
+  describe("Filtro por selo de uso e exportação", () => {
+    const need = <T>(value: T | undefined): T => {
+      if (value === undefined) throw new Error("faltou");
+      return value;
+    };
+    const base = tablesIndexesResult();
+    const withUsage = tablesIndexesResult({
+      inventory: {
+        ...base.inventory,
+        usage_supported: true,
+        tables: [
+          { ...need(base.inventory.tables[0]), name: "orders", last_used_at: "2026-12-14 09:30", last_used_days: 2, usage_status: "active" },
+          { ...need(base.inventory.tables[1]), name: "audit_log", usage_status: "inactive" },
+          { ...need(base.inventory.tables[2]), name: "customers", last_used_at: "2026-12-01", last_used_days: 15, usage_status: "idle" },
+        ],
+      },
+    });
+    const handlers = (): Record<string, Handler> => ({
+      "inventory.tables_indexes": () => ({ ok: true, result: withUsage }),
+      "report.save_table": () => ({ ok: true, result: { path: "/tmp/x.csv", cancelled: false } }),
+    });
+    const pick = (view: { root: HTMLElement }, name: string, value: string): void => {
+      const select = view.root.querySelector<HTMLSelectElement>(`select[name="${name}"]`);
+      if (!select) throw new Error(`sem ${name}`);
+      select.value = value;
+      select.dispatchEvent(new Event("change"));
+    };
+
+    it("Só ativas, não ativas (parada + inativa), parada e inativa", async () => {
+      const { view } = setup(handlers());
+      await view.refresh();
+      pick(view, "usage-filter", "active");
+      expect(rows(view).map((r) => r[0])).toEqual(["public.orders"]);
+      pick(view, "usage-filter", "not_active");
+      expect(rows(view).map((r) => r[0]).sort()).toEqual(["public.audit_log", "public.customers"]);
+      pick(view, "usage-filter", "idle");
+      expect(rows(view).map((r) => r[0])).toEqual(["public.customers"]);
+      pick(view, "usage-filter", "inactive");
+      expect(rows(view).map((r) => r[0])).toEqual(["public.audit_log"]);
+      pick(view, "usage-filter", "all");
+      expect(rows(view)).toHaveLength(3);
+    });
+
+    it("A regra do filtro e o filtro por texto combinam", async () => {
+      expect(matchesUsage("not_active", "idle")).toBe(true);
+      expect(matchesUsage("not_active", "active")).toBe(false);
+      expect(matchesUsage("not_active", "insufficient")).toBe(false);
+      const { view } = setup(handlers());
+      await view.refresh();
+      pick(view, "usage-filter", "not_active");
+      const search = view.root.querySelector<HTMLInputElement>('input[name="search"]');
+      if (!search) throw new Error("sem busca");
+      search.value = "audit";
+      search.dispatchEvent(new Event("input"));
+      expect(rows(view).map((r) => r[0])).toEqual(["public.audit_log"]);
+    });
+
+    it("Exporta as linhas filtradas, nas colunas visíveis, com nome com conexão, filtro e data", async () => {
+      const { view, calls } = setup(handlers());
+      await view.refresh();
+      pick(view, "usage-filter", "not_active");
+      click(view.root, '[data-action="export-csv"]');
+      await vi.waitFor(() => expect(calls.some((c) => c[0] === "report.save_table")).toBe(true));
+      const call = calls.find((c) => c[0] === "report.save_table");
+      const params = call?.[1] as { filename: string; format: string; headers: string[]; rows: unknown[][] };
+      expect(params.format).toBe("csv");
+      expect(params.headers[0]).toBe("Tabela");
+      expect(params.headers).not.toContain("Ações");
+      expect(params.rows.map((r) => r[0]).sort()).toEqual(["public.audit_log", "public.customers"]);
+      expect(params.rows.every((r) => r.length === params.headers.length)).toBe(true);
+      expect(params.filename).toMatch(new RegExp(`_tabelas_not-active_\\d{4}-\\d{2}-\\d{2}$`));
+      expect(params.filename.startsWith(record.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""))).toBe(true);
+      click(view.root, '[data-action="export-xlsx"]');
+      await vi.waitFor(() => expect(calls.filter((c) => c[0] === "report.save_table")).toHaveLength(2));
+      expect((calls.filter((c) => c[0] === "report.save_table")[1]?.[1] as { format: string }).format).toBe("xlsx");
+    });
   });
 });

@@ -160,8 +160,10 @@ def test_history_is_a_simple_timeline_of_one_client(store: SampleStore) -> None:
         "active",
     )
     assert second["state"] == "idle_in_transaction"
-    assert second["max_seconds"] == 33
-    assert second["query"] == "SELECT 1"
+    # Duração e comando são da sessão do pior estado (a 11, parada com transação)
+    assert second["worst_pid"] == 11
+    assert second["max_seconds"] == 3
+    assert second["query"] == "UPDATE"
     assert second["pids"] == [10, 11]  # o cliente "outro" não entra
 
 
@@ -181,9 +183,10 @@ def test_history_point_says_which_session_gives_the_worst_state_and_the_query(
     (bucket,) = store.history(1, KEY, since=T0, until=T0 + dt.timedelta(minutes=1))["buckets"]
     assert bucket["sessions"] == 3
     assert bucket["worst_pid"] == 11  # parada com transação é o pior estado
-    assert bucket["query_pid"] == 10  # a consulta mostrada é a da sessão mais longa
-    assert bucket["query"] == "SELECT lenta"
-    assert bucket["query_state"] == "active"
+    # Estado e comando vêm da mesma sessão (a do pior estado), não da mais longa
+    assert bucket["query_pid"] == bucket["worst_pid"] == 11
+    assert bucket["query"] == "UPDATE x"
+    assert bucket["query_state"] == "idle_in_transaction"
 
 
 def test_rollback_is_the_worst_state_and_its_duration_is_kept(store: SampleStore) -> None:
@@ -307,10 +310,20 @@ def test_history_groups_many_samples_into_few_points(store: SampleStore) -> None
     for i in range(0, 24 * 120):  # 24 h a cada 30 s
         store.record(1, T0 + dt.timedelta(seconds=30 * i), [session(query_seconds=i)])
     history = store.history(1, KEY, since=T0, until=T0 + dt.timedelta(hours=24))
-    assert len(history["buckets"]) == 240
-    assert history["bucket_seconds"] == 360
-    assert history["buckets"][0]["samples"] == 12
-    assert history["buckets"][0]["max_seconds"] == 11
+    # O ponto tem um tamanho redondo (10 min), que a tela escreve por extenso
+    assert len(history["buckets"]) == 144
+    assert history["bucket_seconds"] == 600
+    assert history["buckets"][0]["samples"] == 20
+    assert history["buckets"][0]["max_seconds"] == 19
+
+
+def test_bucket_size_is_round_and_keeps_the_period_under_the_point_limit() -> None:
+    """1 h, 6 h, 24 h e 7 dias dão pontos de 15 s, 2 min, 10 min e 1 h."""
+    from dbcheckup.sampling.store import MAX_BUCKETS, bucket_size  # noqa: PLC0415
+
+    sizes = {h: bucket_size(h * 3600) for h in (1, 6, 24, 168)}
+    assert sizes == {1: 15, 6: 120, 24: 600, 168: 3600}
+    assert all(h * 3600 / size <= MAX_BUCKETS for h, size in sizes.items())
 
 
 # --- thread de amostragem -------------------------------------------------------------------
@@ -595,3 +608,57 @@ def test_history_commands(api: BridgeApi) -> None:
     assert compact["vacuumed"] is True
     cleared = api.call("history.clear", {"connection_id": cid})["result"]
     assert (cleared["deleted"], cleared["stats"]["rows"]) == (2, 0)
+
+
+def test_history_of_the_whole_user_joins_programs_and_origins(store: SampleStore) -> None:
+    """Programa e origem em None valem todos os do usuário."""
+    store.record(
+        1,
+        T0,
+        [
+            session(pid=10),
+            session(pid=11, application="psql", client="10.0.0.9:5000"),
+            session(pid=12, user="outro"),
+        ],
+    )
+    until = T0 + dt.timedelta(minutes=1)
+    whole = ClientKey("app", None, None)
+    (bucket,) = store.history(1, whole, since=T0, until=until)["buckets"]
+    assert bucket["sessions"] == 2
+    rows, _ = store.session_samples(1, whole, since=T0, until=until)
+    assert sorted(r["pid"] for r in rows) == [10, 11]
+    (only,) = store.history(1, KEY, since=T0, until=until)["buckets"]
+    assert only["sessions"] == 1
+
+
+def test_clients_seen_lists_who_was_recorded(store: SampleStore) -> None:
+    """Quem aparece no histórico gravado, do visto há menos tempo ao mais antigo."""
+    store.record(1, T0, [session(user="etl", application="", client="")])
+    store.record(1, T0 + dt.timedelta(minutes=1), [session(), session(pid=11)])
+    seen = store.clients_seen(1)
+    assert [(c["user"], c["application"], c["client_host"], c["samples"]) for c in seen] == [
+        ("app", "billing", "10.0.0.5", 2),
+        ("etl", "", "", 1),
+    ]
+    assert seen[0]["last_seen"] == "2026-12-15T10:01:00+00:00"
+
+
+def test_history_clients_command_and_whole_user(api: BridgeApi) -> None:
+    """Lista quem foi gravado e abre o usuário sem programa e origem."""
+    cid = api.call("connections.create", {"connection": FORM, "password": "p"})["result"]["id"]
+    now = dt.datetime.now(dt.UTC)
+    SampleStore(get_database()).record(
+        cid,
+        now - dt.timedelta(minutes=5),
+        [session(), session(pid=11, application="psql", client="10.0.0.9:5000")],
+    )
+    res = api.call("clients.history_clients", {"id": cid})
+    assert res["ok"] is True, res
+    assert sorted(c["application"] for c in res["result"]["clients"]) == ["billing", "psql"]
+    whole = api.call("clients.history", {"id": cid, "user": "app"})["result"]
+    assert (whole["application"], whole["client_host"]) == (None, None)
+    assert whole["buckets"][0]["sessions"] == 2
+    rows = api.call("clients.history_sessions", {"id": cid, "user": "app"})["result"]["rows"]
+    assert sorted(r["pid"] for r in rows) == [10, 11]
+    missing = api.call("clients.history_clients", {"id": 999})
+    assert missing["error"]["code"] == "connection_not_found"

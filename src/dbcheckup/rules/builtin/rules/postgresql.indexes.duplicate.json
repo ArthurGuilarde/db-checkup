@@ -2,8 +2,8 @@
   "id": "postgresql.indexes.duplicate",
   "engine": "postgresql",
   "versions": {
-    "min": "17",
-    "max": "17"
+    "min": "15",
+    "max": "19"
   },
   "area": "indexes",
   "title": {

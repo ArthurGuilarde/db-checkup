@@ -85,6 +85,12 @@ class LoadedPackage:
         rules: list[dict[str, Any]] = self.data["rules"]
         return rules
 
+    @property
+    def query_hints(self) -> list[dict[str, Any]]:
+        """Dicas da aba Consultas; vazio quando o pacote não traz."""
+        hints: list[dict[str, Any]] = self.data.get("query_hints", [])
+        return hints
+
     def targets(self, engine: str) -> list[str]:
         return [t["version"] for t in self.data["manifest"]["targets"] if t["engine"] == engine]
 

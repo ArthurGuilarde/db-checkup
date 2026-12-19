@@ -107,3 +107,13 @@ describe("tela Histórico de ações", () => {
     expectOnlyLanguageTexts(layout.main);
   });
 });
+
+describe("Grade única", () => {
+  it("O histórico de ações usa a grade única", async () => {
+    const { layout, screen } = setup();
+    await screen.show();
+    const main = layout.main;
+    expect(main.querySelector('[data-grid="actions"] [data-action="choose-columns"]')).not.toBeNull();
+    expect(main.querySelector('[data-grid="actions"] [data-action="page-size"]')).not.toBeNull();
+  });
+});

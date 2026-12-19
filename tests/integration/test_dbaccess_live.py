@@ -21,21 +21,29 @@ def _params(db: SampleDatabase, **change: object) -> ConnectionParams:
     return dataclasses.replace(params, **change)  # type: ignore[arg-type]
 
 
-def test_detects_postgres_17(pg_db: SampleDatabase) -> None:
+PG_SUPPORTED = (15, 16, 17, 18, 19)
+MYSQL_SUPPORTED_MAJORS = (8, 9, 26)  # 8.0, 8.4, 9.7 e 26.10 (numeração por calendário)
+
+
+def test_detects_postgres_supported_major(pg_db: SampleDatabase) -> None:
+    """A versão real do servidor é detectada (PostgreSQL 15 a 19)."""
     version = probe(_params(pg_db))
-    assert (version.product, version.major) == ("postgresql", 17)
-    assert version.display.startswith("PostgreSQL 17.")
-    assert "PostgreSQL 17" in version.raw
+    assert version.product == "postgresql"
+    assert version.major in PG_SUPPORTED
+    assert version.display.startswith(f"PostgreSQL {version.major}.")
+    assert f"PostgreSQL {version.major}" in version.raw
 
 
-def test_detects_mysql_8(mysql_db: SampleDatabase) -> None:
+def test_detects_mysql_supported_major(mysql_db: SampleDatabase) -> None:
+    """A versão real do MySQL é detectada, inclusive a numeração 9.x e 26.x."""
     version = probe(_params(mysql_db))
-    assert (version.product, version.major) == ("mysql", 8)
-    assert version.display.startswith("MySQL 8.")
+    assert version.product == "mysql"
+    assert version.major in MYSQL_SUPPORTED_MAJORS
+    assert version.display.startswith(f"MySQL {version.major}.")
 
 
 def test_without_database_uses_the_default(any_db: SampleDatabase) -> None:
-    assert probe(_params(any_db, database="")).major in (8, 17)
+    assert probe(_params(any_db, database="")).major in (*MYSQL_SUPPORTED_MAJORS, *PG_SUPPORTED)
 
 
 @pytest.mark.parametrize(

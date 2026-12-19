@@ -173,12 +173,29 @@
 }
 
 .panel {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: var(--panel-width);
   flex-shrink: 0;
   background: rgba(17, 24, 39, 0.98);
   border-left: 1px solid var(--border-strong);
+}
+
+/* Alça da borda esquerda da Inspeção */
+.panel-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  z-index: 5;
+  width: 6px;
+  cursor: col-resize;
+}
+
+.panel-resizer:hover {
+  background: var(--accent);
+  opacity: 0.5;
 }
 
 .panel[hidden] {
@@ -330,4 +347,26 @@
 .layout-narrow .active-chip-label,
 .layout-narrow .active-chip-version {
   display: none;
+}
+
+/* itens que leem banco ficam opacos sem conexão ligada */
+.nav-item:disabled,
+.nav-item[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.nav-item:disabled:hover,
+.nav-item[aria-disabled="true"]:hover {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.active-chip-state {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.active-chip-state[data-connected="true"] {
+  color: var(--success, #34d399);
 }

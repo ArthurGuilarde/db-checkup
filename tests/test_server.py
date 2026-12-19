@@ -19,7 +19,14 @@ from dbcheckup.dbaccess import (
 )
 from dbcheckup.report import ReportInput, build_report
 from dbcheckup.sampling import SampleStore
-from dbcheckup.server import LocalPeak, NotReadOnlyError, ServerInfo, ServerLimit, read_server
+from dbcheckup.server import (
+    LocalPeak,
+    NotReadOnlyError,
+    ServerInfo,
+    ServerLimit,
+    read_server,
+    read_session_limits,
+)
 from dbcheckup.storage import get_database
 
 
@@ -387,3 +394,19 @@ def test_postgres_reads_the_servers_value_from_the_view_without_the_apps_timeout
     assert limit(info, "statement_timeout")["session_override"] is False
     # só os limites vêm da sessão do servidor; o uso e o pico vêm da sessão de leitura
     assert not any("pg_stat_activity" in sql for sql, _ in server_view.calls)
+
+
+def test_session_limits_for_the_duration_filter() -> None:
+    """A referência de cada estado vem do limite do servidor, em segundos."""
+    pg = read_session_limits(pg_session())
+    assert pg["active"] == {"name": "statement_timeout", "seconds": 30.0}
+    # 0 no PostgreSQL = sem limite
+    assert pg["idle"] == {"name": "idle_session_timeout", "seconds": None}
+    assert pg["idle_in_transaction"] == {
+        "name": "idle_in_transaction_session_timeout",
+        "seconds": None,
+    }
+    my = read_session_limits(my_session())
+    assert my["idle"] == {"name": "wait_timeout", "seconds": 28800.0}
+    assert my["idle_in_transaction"] == {"name": "wait_timeout", "seconds": 28800.0}
+    assert my["active"] == {"name": "max_execution_time", "seconds": None}

@@ -43,3 +43,15 @@ def save_report(content: str, filename: str, chooser: Chooser | None = None) -> 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8", newline="\n")
     return str(path)
+
+
+def save_report_bytes(data: bytes, filename: str, chooser: Chooser | None = None) -> str | None:
+    """Como `save_report`, para arquivos binários (xlsx). None quando o usuário cancela."""
+    safe = Path(filename).name or "dados.bin"
+    chosen = (chooser or window_chooser)(safe)
+    if chosen is None:
+        return None
+    path = Path(chosen)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return str(path)

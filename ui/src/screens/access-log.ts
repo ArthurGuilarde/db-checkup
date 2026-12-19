@@ -1,10 +1,11 @@
 import { FileSearch, FileX, RefreshCw, Search } from "lucide";
 import type { BridgeClient } from "../bridge/client";
 import type { AccessEntry, AccessLog, AccessLogResult, ConnectionRecord } from "../bridge/commands";
-import { rowSelection } from "../components/row-select";
-import { columnTools } from "../components/column-tools";
+import { createDataGrid } from "../components/data-grid";
+import { diagnosticsModule } from "../components/table-export";
 import type { InspectionItem } from "../components/inspection";
 import { el } from "../components/dom";
+import { createLoadingArea, withLoadingArea } from "../components/loading";
 import { createFindingList } from "../components/finding-list";
 import { runIntervention } from "../components/intervention";
 import { icon } from "../components/icons";
@@ -13,6 +14,7 @@ import { bind, bindAttr, bindText, t, type MessageKey } from "../i18n";
 import { renderError } from "./connections";
 import { ruleErrorItem } from "./rule-errors";
 import { formatDateTime, formatNumber } from "./tables-indexes";
+import { gateIntervention } from "../components/privileges";
 
 export const EVENTS: AccessEntry["event"][] = ["connect", "disconnect", "auth_failed"];
 
@@ -125,17 +127,40 @@ export function createAccessLogView(client: BridgeClient, deps: AccessLogDeps): 
   const typed = new Map<number, string>();
 
   const refreshLabel = bindText(el("span"), "accessLog.refresh");
-  const columns = columnTools("access-log");
-  let shownEntries: AccessEntry[] = [];
-  // clicar numa linha do log abre os detalhes do acesso na Inspeção
-  const selection = rowSelection(
-    (tr) => tr.dataset.key,
-    (key) => {
-      const entry = key === null ? undefined : shownEntries[Number(key)];
-      if (!entry) {
+  interface Row {
+    index: number;
+    entry: AccessEntry;
+  }
+  const dash = (v: string): Node | string => (v ? techName(v) : "—");
+  // Clicar numa linha do log abre os detalhes do acesso na Inspeção
+  const grid = createDataGrid<Row>({
+    id: "access-log",
+    // Exportar na barra da grade, com módulo e tabela no arquivo
+    exportOrigin: () => ({ module: diagnosticsModule("access-log"), table: t("tableExport.tables.accessLog") }),
+    exportClient: client,
+    columns: [
+      { key: "at", label: "accessLog.col.at", value: (r) => r.entry.at ?? null, render: (r) => (r.entry.at ? formatDateTime(r.entry.at) : "—") },
+      {
+        key: "event",
+        label: "accessLog.col.event",
+        value: (r) => t(`accessLog.event.${r.entry.event}`),
+        render: (r) => el("span", `access-event access-event-${r.entry.event}`, t(`accessLog.event.${r.entry.event}`)),
+      },
+      { key: "user", label: "accessLog.col.user", value: (r) => r.entry.user, render: (r) => dash(r.entry.user) },
+      { key: "client", label: "accessLog.col.client", value: (r) => r.entry.client, render: (r) => dash(r.entry.client) },
+      { key: "database", label: "accessLog.col.database", value: (r) => r.entry.database, render: (r) => dash(r.entry.database) },
+      { key: "application", label: "accessLog.col.application", value: (r) => r.entry.application, render: (r) => dash(r.entry.application) },
+      { key: "pid", label: "accessLog.col.pid", value: (r) => r.entry.pid, render: (r) => dash(r.entry.pid) },
+    ],
+    rowKey: (r) => String(r.index),
+    rowAttrs: (r) => ({ event: r.entry.event }),
+    tableClass: "access-table",
+    onSelect(row) {
+      if (!row) {
         deps.inspect?.(null);
         return;
       }
+      const entry = row.entry;
       deps.inspect?.(() => ({
         kind: "log",
         title: `${t(`accessLog.event.${entry.event}`)} · ${entry.at ? formatDateTime(entry.at) : "—"}`,
@@ -146,7 +171,7 @@ export function createAccessLogView(client: BridgeClient, deps: AccessLogDeps): 
         findings: [],
       }));
     },
-  );
+  });
   const refreshButton = el("button", "btn btn-primary", icon(RefreshCw), refreshLabel);
   refreshButton.type = "button";
   refreshButton.dataset.action = "refresh-access-log";
@@ -177,39 +202,19 @@ export function createAccessLogView(client: BridgeClient, deps: AccessLogDeps): 
   const findingsHost = el("div", "ti-findings");
   const body = el("div", "ti-body", statusHost, entriesHost, findingsHost);
   body.hidden = true;
+  const loading = createLoadingArea({ timeoutMs: 120_000, onRetry: () => void view.refresh() });
+  loading.content.append(body);
   const root = el(
     "div",
     "access-view",
-    el("div", "ti-header", refreshButton, readAt, el("span", "spacer"), columns.resetButton),
+    el("div", "ti-header", refreshButton, readAt, el("span", "spacer")),
     bindText(el("p", "muted lock-intro"), "accessLog.intro"),
     status,
-    body,
+    loading.root,
   );
   bind(root, () => {
     if (current) render();
   });
-
-  function entriesTable(entries: AccessEntry[]): HTMLElement {
-    shownEntries = entries;
-    const cols = ["at", "event", "user", "client", "database", "application", "pid"] as const;
-    const head = el("tr", undefined, ...cols.map((c) => el("th", undefined, t(`accessLog.col.${c}`))));
-    const rows = entries.map((e, i) => {
-      const tr = el(
-        "tr",
-        `access-${e.event}`,
-        el("td", undefined, e.at ? formatDateTime(e.at) : "—"),
-        el("td", undefined, el("span", `access-event access-event-${e.event}`, t(`accessLog.event.${e.event}`))),
-        ...[e.user, e.client, e.database, e.application, e.pid].map((v) => el("td", undefined, v ? techName(v) : "—")),
-      );
-      tr.dataset.event = e.event;
-      tr.dataset.key = String(i);
-      return tr;
-    });
-    const table = el("table", "ti-table access-table", el("thead", undefined, head), el("tbody", undefined, ...rows));
-    columns.apply(table);
-    selection.attach(table);
-    return table;
-  }
 
   /** Nota extra no diálogo do PostgreSQL quando o log nem vai para arquivo. */
   function collectorNote(log: AccessLog): HTMLElement | null {
@@ -226,6 +231,7 @@ export function createAccessLogView(client: BridgeClient, deps: AccessLogDeps): 
     button.type = "button";
     button.dataset.action = "enable-access-log";
     bindAttr(button, "title", "accessLog.enableHint");
+    gateIntervention(button, deps.connectionId, ENABLE_LOG[log.engine]);
     button.addEventListener("click", () => {
       button.disabled = true;
       const note = collectorNote(log);
@@ -258,6 +264,7 @@ export function createAccessLogView(client: BridgeClient, deps: AccessLogDeps): 
       );
       eventSelect.value = filters.event;
       const rows = filterEntries(log.entries, filters);
+      grid.setRows(rows.map((entry) => ({ entry, index: log.entries.indexOf(entry) })));
       const parts: HTMLElement[] = [
         el("h3", "ti-findings-title", t("accessLog.count", { count: formatNumber(log.entries.length) })),
         el("div", "ti-toolbar", el("label", "ti-search-wrap", icon(Search), searchInput), eventSelect),
@@ -271,7 +278,7 @@ export function createAccessLogView(client: BridgeClient, deps: AccessLogDeps): 
         !log.entries.length
           ? el("p", "diag-empty access-none", t("accessLog.none"))
           : rows.length
-            ? el("div", "ti-table-wrap", entriesTable(rows))
+            ? el("div", "ti-table-wrap", grid.root)
             : el("p", "diag-empty ti-empty", t("accessLog.noMatch")),
       );
       entriesHost.replaceChildren(...parts);
@@ -326,11 +333,9 @@ export function createAccessLogView(client: BridgeClient, deps: AccessLogDeps): 
     },
     async refresh() {
       refreshButton.disabled = true;
-      bindText(refreshLabel, "accessLog.refreshing");
       status.hidden = true;
       const result = await load();
       refreshButton.disabled = false;
-      bindText(refreshLabel, "accessLog.refresh");
       if (result) {
         current = result;
         render();
@@ -338,5 +343,6 @@ export function createAccessLogView(client: BridgeClient, deps: AccessLogDeps): 
       return result;
     },
   };
+  view.refresh = withLoadingArea(loading, view.refresh, () => t("accessLog.loadingStep"));
   return view;
 }

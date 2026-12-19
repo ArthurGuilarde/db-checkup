@@ -211,8 +211,11 @@ def test_bridge_returns_sessions_findings_and_read_time(monkeypatch: pytest.Monk
     assert result["clients"]["sessions"][0]["pid"] == 4242
     assert result["read_at"].endswith("+00:00")
     # só as regras da área clients rodam (a sessão de mentira não devolve as colunas delas)
-    assert result["rules_run"] == 2
+    assert result["rules_run"] == 6  # 2 antigas + 4 novas do PostgreSQL
     assert {e["rule_id"].split(".")[1] for e in result["errors"]} == {"clients"}
+    # Referência do filtro de Duração e a margem de Configurações (padrão 20%)
+    assert "session_limits" in result
+    assert result["duration_margin_pct"] == 20
 
 
 def test_bridge_explains_errors(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -16,7 +16,7 @@ from dbcheckup.dbaccess import (
     parse_mysql_version,
     parse_postgres_version,
 )
-from dbcheckup.schema import MAX_SCHEMA_TABLES, read_schema
+from dbcheckup.schema import MAX_SCHEMA_TABLES, read_neighbors, read_schema, read_schema_names
 from dbcheckup.schema.reader import NotReadOnlyError
 
 
@@ -308,3 +308,232 @@ def test_invalid_positions_are_refused(positions: dict[str, Any]) -> None:
     res = api.call("er.save_positions", {"id": cid, "positions": positions})
     assert res["error"]["code"] == "invalid_params"
     assert api.call("er.get_positions", {"id": cid})["result"]["positions"] == {}
+
+
+# --- Árvore leve de nomes e seleção -----------------------------------------------------
+
+NAMES_ROWS = [("public", "customers"), ("public", "orders"), ("sales", "invoices")]
+
+
+def test_postgres_names_are_light_and_grouped_by_schema() -> None:
+    """Só nomes, agrupados por schema, numa consulta sem colunas nem DDL."""
+    session = Scripted(
+        {
+            "SELECT current_database()": [("shop",)],
+            "ORDER BY n.nspname, c.relname\nLIMIT": NAMES_ROWS,
+        },
+        parse_postgres_version(170012),
+    )
+    names = read_schema_names(session)
+    assert names["engine"] == "postgresql"
+    assert names["database"] == "shop"
+    assert names["schemas"] == [
+        {"name": "public", "tables": ["customers", "orders"]},
+        {"name": "sales", "tables": ["invoices"]},
+    ]
+    assert names["truncated"] is False
+
+
+def test_mysql_names_group_by_database() -> None:
+    """No MySQL: os schemas são os bancos."""
+    session = Scripted(
+        {"information_schema.tables": [("shop", "orders"), ("shop", "items")]},
+        parse_mysql_version("8.0.40"),
+    )
+    names = read_schema_names(session)
+    assert names["schemas"] == [{"name": "shop", "tables": ["orders", "items"]}]
+
+
+def test_names_refuse_session_that_can_write() -> None:
+    session = Scripted({}, parse_postgres_version(170012), read_only=False)
+    with pytest.raises(NotReadOnlyError):
+        read_schema_names(session)
+
+
+def test_bridge_returns_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = Scripted(
+        {"SELECT current_database()": [("shop",)], "ORDER BY n.nspname, c.relname": NAMES_ROWS},
+        parse_postgres_version(170012),
+    )
+    monkeypatch.setattr("dbcheckup.bridge.commands.open_session", lambda _: session)
+    api = BridgeApi()
+    cid = api.call("connections.create", {"connection": FORM, "password": "p"})["result"]["id"]
+    res = api.call("schema.names", {"id": cid})
+    assert res["ok"] is True, res
+    assert res["result"]["names"]["schemas"][1]["tables"] == ["invoices"]
+    assert session.closed
+
+
+def test_selection_is_saved_per_connection_and_forgotten_with_it() -> None:
+    """A seleção fica lembrada por conexão."""
+    api = BridgeApi()
+    a = api.call("connections.create", {"connection": FORM, "password": "p"})["result"]["id"]
+    b = api.call("connections.create", {"connection": {**FORM, "name": "B"}, "password": "p"})[
+        "result"
+    ]["id"]
+    assert api.call("er.get_selection", {"id": a})["result"]["tables"] == []
+    saved = api.call(
+        "er.save_selection",
+        {"id": a, "tables": ["public.orders", "public.orders", "sales.invoices"]},
+    )
+    assert saved["result"]["tables"] == ["public.orders", "sales.invoices"]
+    api.call("er.save_selection", {"id": b, "tables": ["public.x"]})
+    assert BridgeApi().call("er.get_selection", {"id": a})["result"]["tables"] == [
+        "public.orders",
+        "sales.invoices",
+    ]
+    api.call("connections.delete", {"id": a})
+    assert api.call("er.get_selection", {"id": a})["result"]["tables"] == []
+    assert api.call("er.get_selection", {"id": b})["result"]["tables"] == ["public.x"]
+
+
+@pytest.mark.parametrize("tables", [[1], [""], [None], "public.orders"])
+def test_invalid_selection_is_refused(tables: Any) -> None:
+    api = BridgeApi()
+    cid = api.call("connections.create", {"connection": FORM, "password": "p"})["result"]["id"]
+    res = api.call("er.save_selection", {"id": cid, "tables": tables})
+    assert res["error"]["code"] == "invalid_params"
+
+
+# --- ler só as tabelas marcadas e avisar o que passou do limite -----------------------
+
+
+def test_without_selection_reads_everything() -> None:
+    schema = read_schema(pg_session())
+    assert schema["total_tables"] == len(PG_TABLES)
+    assert schema["omitted"] == 0
+    assert schema["truncated"] is False
+
+
+def test_with_selection_reads_only_the_marked_tables() -> None:
+    schema = read_schema(pg_session(), {"public.customers"})
+    assert [f"{t['schema']}.{t['name']}" for t in schema["tables"]] == ["public.customers"]
+    assert schema["total_tables"] == 1
+    assert schema["relations"] == []
+
+
+def test_bridge_passes_the_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("dbcheckup.bridge.commands.open_session", lambda params: pg_session())
+    api = BridgeApi()
+    cid = api.call("connections.create", {"connection": FORM, "password": "p"})["result"]["id"]
+    res = api.call("schema.read", {"id": cid, "tables": ["public.customers"]})
+    assert res["ok"] is True, res
+    assert [t["name"] for t in res["result"]["schema"]["tables"]] == ["customers"]
+    bad = api.call("schema.read", {"id": cid, "tables": "public.customers"})
+    assert bad["ok"] is False
+
+
+def test_and_ca4_above_the_limit_counts_what_was_left_out() -> None:
+    extra = 37
+    many = [("public", f"t{i:05}", i) for i in range(MAX_SCHEMA_TABLES + extra)]
+    schema = read_schema(pg_session(**{"SELECT n.nspname, c.relname, c.oid": many}))
+    assert schema["truncated"] is True
+    assert len(schema["tables"]) == MAX_SCHEMA_TABLES
+    assert schema["total_tables"] == MAX_SCHEMA_TABLES + extra
+    assert schema["omitted"] == extra
+
+
+def test_choosing_a_few_tables_fits_under_the_limit() -> None:
+    many = [("public", f"t{i:05}", i) for i in range(MAX_SCHEMA_TABLES + 50)]
+    schema = read_schema(
+        pg_session(**{"SELECT n.nspname, c.relname, c.oid": many}),
+        {"public.t00001", "public.t02040"},
+    )
+    assert schema["truncated"] is False
+    assert schema["omitted"] == 0
+    assert len(schema["tables"]) == 2
+
+
+# --- vizinhos por FK, um salto por vez, e leitura filtrada no MySQL ---------------------
+
+
+class Recording(Scripted):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    def fetch_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+        self.calls.append((sql, params))
+        return super().fetch_all(sql, params)
+
+
+def test_postgres_neighbors_both_directions_and_exact_pairs() -> None:
+
+    rows = [
+        ("orders_customer_fkey", "public", "orders", "public", "customers"),
+        ("profiles_customer_fkey", "public", "profiles", "public", "customers"),
+        # o filtro schemas x nomes é largo: este par não é das tabelas pedidas
+        ("x_fkey", "sales", "orders", "sales", "other"),
+    ]
+    session = Recording({"k.contype = 'f'": rows}, parse_postgres_version(170012))
+    edges = read_neighbors(session, {"public.customers", "sales.invoices"})
+    assert [(e["child_table"], e["parent_table"]) for e in edges] == [
+        ("orders", "customers"),
+        ("profiles", "customers"),
+    ]
+    sql, params = session.calls[0]
+    assert "ANY(%s)" in sql
+    assert params == (
+        ["public", "sales"],
+        ["customers", "invoices"],
+        ["public", "sales"],
+        ["customers", "invoices"],
+    )
+
+
+def test_mysql_neighbors_use_referential_constraints() -> None:
+
+    rows = [("FK_DM_CLIENTE", "BASE", "TB_CLIENTE_DM", "BASE", "TB_CLIENTE")]
+    session = Recording({"referential_constraints r": rows}, parse_mysql_version("8.0.42"))
+    edges = read_neighbors(session, {"BASE.TB_CLIENTE"})
+    assert edges == [
+        {
+            "name": "FK_DM_CLIENTE",
+            "child_schema": "BASE",
+            "child_table": "TB_CLIENTE_DM",
+            "parent_schema": "BASE",
+            "parent_table": "TB_CLIENTE",
+        }
+    ]
+    sql, params = session.calls[0]
+    assert "{s}" not in sql
+    assert "{n}" not in sql
+    assert params == ("BASE", "TB_CLIENTE", "BASE", "TB_CLIENTE")
+
+
+def test_neighbors_refuse_session_that_can_write() -> None:
+
+    with pytest.raises(NotReadOnlyError):
+        read_neighbors(Scripted({}, parse_mysql_version("8.0.42"), read_only=False), {"a.b"})
+
+
+def test_mysql_marked_read_filters_information_schema() -> None:
+    answers = mysql_session().answers
+    session = Recording(answers, parse_mysql_version("8.4.13"))
+    schema = read_schema(session, {"shop.orders"})
+    assert [t["name"] for t in schema["tables"]] == ["orders"]
+    filtered = [(sql, p) for sql, p in session.calls if "SHOW CREATE" not in sql]
+    assert filtered
+    assert all(p == ("shop", "orders") for _, p in filtered)
+    assert all("table_schema IN (%s) AND" in sql for sql, _ in filtered)
+
+
+def test_mysql_full_read_has_no_filter() -> None:
+    session = Recording(mysql_session().answers, parse_mysql_version("8.4.13"))
+    read_schema(session)
+    assert all(p == () for _, p in session.calls)
+
+
+def test_bridge_returns_edges(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = Recording(
+        {"k.contype = 'f'": [("orders_customer_fkey", "public", "orders", "public", "customers")]},
+        parse_postgres_version(170012),
+    )
+    monkeypatch.setattr("dbcheckup.bridge.commands.open_session", lambda params: session)
+    api = BridgeApi()
+    cid = api.call("connections.create", {"connection": FORM, "password": "p"})["result"]["id"]
+    res = api.call("schema.neighbors", {"id": cid, "tables": ["public.customers"]})
+    assert res["ok"] is True, res
+    assert res["result"]["edges"][0]["child_table"] == "orders"
+    bad = api.call("schema.neighbors", {"id": cid, "tables": "public.customers"})
+    assert bad["ok"] is False

@@ -1,0 +1,60 @@
+/* Leituras em segundo plano: indicador discreto no topo */
+.bg-indicator {
+  position: relative;
+}
+
+.bg-button {
+  position: relative;
+  color: var(--accent);
+}
+
+.bg-count {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--surface, #0b1220);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+}
+
+.bg-popover {
+  flex-direction: column;
+  gap: 8px;
+  min-width: 280px;
+  max-width: 420px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-card);
+  color: var(--text-primary);
+  box-shadow: 0 12px 28px rgba(2, 6, 23, 0.5);
+}
+
+.bg-popover:popover-open {
+  display: flex;
+}
+
+.bg-title {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.bg-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.bg-item-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

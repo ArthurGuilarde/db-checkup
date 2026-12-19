@@ -1,4 +1,4 @@
-import { CircleCheck, Database, Pencil, Plug, Plus, ShieldCheck, ShieldOff, Trash2, Unplug } from "lucide";
+import { CircleCheck, Database, Pencil, Plug, Plus, RefreshCw, ShieldCheck, ShieldOff, Trash2, Unplug } from "lucide";
 import type { BridgeClient, BridgeError } from "../bridge/client";
 import type {
   ConnectionForm,
@@ -11,9 +11,11 @@ import { ConnectionErrorCode } from "../bridge/commands";
 import { openDialog } from "../components/dialog";
 import { el } from "../components/dom";
 import { icon } from "../components/icons";
-import type { Layout } from "../components/layout";
+import { DB_NAVS, type Layout } from "../components/layout";
 import { fillTemplate, techName } from "../components/tech";
 import { onConnectionLost } from "../components/live";
+import { createPrivilegeTable } from "../components/privilege-table";
+import { checkPrivileges, localized, onPrivilegesChange, privilegeState, setPrivilegeState } from "../components/privileges";
 import { showToast } from "../components/toast";
 import { bind, bindAttr, bindText, t, type MessageKey } from "../i18n";
 
@@ -199,6 +201,8 @@ export function createConnectionsScreen(
   let vaultAvailable = true;
   let selected: number | null = null;
   const opened = new Map<number, OpenedConnection>();
+  // Conexões que caíram: o botão da conexão passa a dizer Reconectar
+  const lost = new Set<number>();
   const welcome = layout.main.firstElementChild;
 
   const items = el("ul", "conn-list");
@@ -226,7 +230,46 @@ export function createConnectionsScreen(
 
   /** Atualiza o que a conexão ativa sabe das salvas; o desenho da lista vem do aviso dela. */
   function renderList(): void {
+    layout.active.setConnected([...opened.keys()]);
+    layout.setDbNavEnabled(layout.active.isConnected());
     layout.active.describe(records);
+  }
+
+  /** Sem conexão ativa ligada, uma tela que lê banco não pode ficar aberta: volta para a conexão. */
+  function leaveDbScreen(): void {
+    if (layout.active.isConnected() || !DB_NAVS.includes(layout.getActiveNav())) return;
+    layout.setActiveNav("connections");
+    layout.setPanelContent(null);
+    const id = layout.active.id();
+    if (id !== null) screen.showDetail(id);
+    else screen.showWelcome();
+  }
+
+  /** Clicar na conexão salva: liga (senha do cofre; pede só se não houver) e torna ativa. */
+  async function activate(id: number): Promise<void> {
+    // clicar de novo na conexão que já é a ativa abre o cartão dela (Desconectar, Editar), de qualquer tela
+    if (id === layout.active.id() && opened.has(id)) {
+      if (layout.getActiveNav() !== "connections") {
+        layout.setActiveNav("connections");
+        layout.setPanelContent(null);
+      }
+      screen.showDetail(id);
+      return;
+    }
+    if (!opened.has(id)) {
+      const record = find(id);
+      const info = await openWithStatus(id, undefined, (error) =>
+        showToast(t("connections.openFailed", { name: record?.name ?? "", message: error.message }), {
+          kind: "error",
+          durationMs: 8000,
+        }),
+      );
+      if (!info) lost.add(id);
+      else lost.delete(id);
+    }
+    layout.active.set(id);
+    if (layout.getActiveNav() === "connections") screen.showDetail(id);
+    else leaveDbScreen();
   }
 
   function paintList(): void {
@@ -235,11 +278,18 @@ export function createConnectionsScreen(
     items.replaceChildren(
       ...records.map((record) => {
         const engineBadge = el("span", `engine-badge engine-${record.engine}`, ENGINE_LABELS[record.engine]);
-        engineBadge.dataset.short = shorts.get(record.id) ?? record.name.slice(0, 2).toUpperCase();
+        // Menu recolhido: selo de tamanho fixo com o ícone do banco e as iniciais do nome
+        const tile = el(
+          "span",
+          `conn-tile engine-${record.engine}`,
+          icon(Database),
+          el("span", "conn-tile-text", shorts.get(record.id) ?? record.name.slice(0, 2).toUpperCase()),
+        );
         const item = el(
           "button",
           "conn-item",
           engineBadge,
+          tile,
           el("span", "conn-name", record.name),
           versionLabel(record),
         );
@@ -257,20 +307,22 @@ export function createConnectionsScreen(
           item.append(badge);
         }
         item.type = "button";
-        // menu recolhido: só o selo do banco fica; o nome vem da dica e do nome acessível
-        item.title = record.name;
-        item.setAttribute("aria-label", record.name);
+        // Menu recolhido: só o selo fica; nome, banco, versão e estado vêm da dica
+        const hint = t("connections.itemHint", {
+          name: record.name,
+          engine: ENGINE_LABELS[record.engine],
+          version: record.server_version ?? t("connections.notChecked"),
+          state: t(opened.has(record.id) ? "connections.itemOn" : "connections.itemOff"),
+        });
+        item.title = hint;
+        item.setAttribute("aria-label", hint);
         item.dataset.id = String(record.id);
         // o destaque é da conexão ativa global (a que todas as telas usam)
         if (record.id === layout.active.id()) {
           item.setAttribute("aria-current", "true");
           item.dataset.active = "true";
         }
-        item.addEventListener("click", () => {
-          // clicar troca o banco de todas as telas; na tela Conexões também abre os detalhes
-          layout.active.set(record.id);
-          if (layout.getActiveNav() === "connections") screen.showDetail(record.id);
-        });
+        item.addEventListener("click", () => void activate(record.id));
         return el("li", undefined, item);
       }),
     );
@@ -351,6 +403,10 @@ export function createConnectionsScreen(
     portPlaceholder();
     databaseRules();
 
+    // Tabela de permissões recomendadas do motor escolhido; o Testar marca o que o usuário atende
+    const permissions = createPrivilegeTable(client, { open: !record, engine: engine.value as Engine });
+    engine.addEventListener("change", () => void permissions.setEngine(engine.value as Engine));
+
     const status = el("div", "conn-status");
     status.setAttribute("role", "status");
     status.hidden = true;
@@ -390,6 +446,7 @@ export function createConnectionsScreen(
       void (async () => {
         clearInvalid();
         testButton.disabled = true;
+        permissions.setResult(null);
         status.hidden = false;
         status.className = "conn-status";
         bindText(status, "connections.form.testing");
@@ -410,6 +467,10 @@ export function createConnectionsScreen(
             el("p", undefined, t("connections.test.ok", { version: version.display })),
           );
         });
+        if (res.result.privileges) {
+          permissions.setResult(res.result.privileges);
+          permissions.root.open = true;
+        }
       })();
     });
 
@@ -431,6 +492,7 @@ export function createConnectionsScreen(
       ),
       el("label", "check", savePassword, bindText(el("span"), "connections.form.savePassword")),
       vaultHint,
+      permissions.root,
       status,
       el("div", "conn-actions", testButton, el("span", "spacer"), cancelButton, saveButton),
     );
@@ -454,6 +516,7 @@ export function createConnectionsScreen(
           return;
         }
         opened.delete(res.result.id);
+        setPrivilegeState(res.result.id, null);
         upsert(res.result);
         showToast(t("connections.form.saved", { name: res.result.name }), { kind: "success" });
         screen.showDetail(res.result.id);
@@ -488,6 +551,7 @@ export function createConnectionsScreen(
       const rules = renderRules(info.rules);
       rows.push(...row("connections.detail.rules", rules));
     }
+    if (info) rows.push(...row("privileges.detail.label", permissionLevel(record)));
     rows.push(
       ...row("connections.detail.safeMode", safeModeControl(record)),
       ...row(
@@ -501,7 +565,7 @@ export function createConnectionsScreen(
     const status = el("div", "conn-status");
     status.setAttribute("role", "status");
     status.hidden = true;
-    const openButton = button("connections.detail.open", "btn btn-primary", Plug);
+    const openButton = button(lost.has(record.id) ? "connections.detail.reconnect" : "connections.detail.open", "btn btn-primary", Plug);
     openButton.dataset.action = "open";
     openButton.addEventListener("click", () => {
       void (async () => {
@@ -546,6 +610,48 @@ export function createConnectionsScreen(
     );
   }
 
+  /** Categoria de permissão da conexão e o botão para verificar de novo. */
+  function permissionLevel(record: ConnectionRecord): HTMLElement {
+    const label = el("span", "perm-level");
+    const recheck = button("privileges.detail.recheck", "btn btn-small", RefreshCw);
+    recheck.dataset.action = "recheck-privileges";
+    const paint = (): void => {
+      const state = privilegeState(record.id);
+      const level = state?.report.level ?? null;
+      const category = state?.catalog.categories.find((c) => c.id === level);
+      label.dataset.level = state ? (level ?? "none") : "unknown";
+      label.textContent = !state
+        ? t("privileges.detail.none")
+        : category
+          ? localized(category.name)
+          : t("privileges.detail.noneFound");
+    };
+    bind(label, paint);
+    const stop = onPrivilegesChange(() => {
+      if (!label.isConnected) stop();
+      else paint();
+    });
+    recheck.addEventListener("click", () => {
+      void (async () => {
+        recheck.disabled = true;
+        bindText(recheck.querySelector("span") ?? recheck, "privileges.detail.checking");
+        let res = await checkPrivileges(client, record.id, record.engine);
+        if (res.error?.code === "password_required") {
+          const password = await askPassword(record);
+          if (password !== null) res = await checkPrivileges(client, record.id, record.engine, password);
+        }
+        recheck.disabled = false;
+        bindText(recheck.querySelector("span") ?? recheck, "privileges.detail.recheck");
+        if (res.error) {
+          showToast(t("privileges.detail.failed", { message: res.error.message }), { kind: "error" });
+          return;
+        }
+        showToast(t("privileges.detail.done"), { kind: "success" });
+      })();
+    });
+    return el("span", "perm-row", label, recheck);
+  }
+
   /** Conectada nesta sessão (com a versão detectada) ou ainda não. */
   function connectionState(info: OpenedConnection | undefined): HTMLElement {
     if (!info) return bindText(el("span", "conn-state muted"), "connections.detail.stateIdle");
@@ -573,22 +679,33 @@ export function createConnectionsScreen(
     return el("span", "safe-mode", state, toggle);
   }
 
-  async function openWithStatus(id: number, status?: HTMLElement): Promise<OpenedConnection | null> {
+  async function openWithStatus(
+    id: number,
+    status?: HTMLElement,
+    onError?: (error: BridgeError) => void,
+  ): Promise<OpenedConnection | null> {
     const record = find(id);
     if (!record) return null;
     let res = await client.call("connections.open", { id });
+    let typed: string | null = null;
     if (!res.ok && res.error.code === "password_required") {
       const password = await askPassword(record);
       if (password === null) return null;
+      typed = password;
       res = await client.call("connections.open", { id, password });
     }
     if (!res.ok) {
       if (status) renderError(status, res.error);
+      onError?.(res.error);
       return null;
     }
     const info = { version: res.result.version, rules: res.result.rules };
     opened.set(id, info);
+    lost.delete(id);
     upsert(res.result.connection);
+    // O que o usuário do banco pode fazer fica guardado para a barra lateral, as abas e os botões
+    setPrivilegeState(id, null);
+    void checkPrivileges(client, id, res.result.connection.engine, typed);
     return info;
   }
 
@@ -599,7 +716,10 @@ export function createConnectionsScreen(
     markLost(id) {
       const record = find(id);
       const wasOpen = opened.delete(id);
+      if (wasOpen) lost.add(id);
+      setPrivilegeState(id, null);
       renderList();
+      leaveDbScreen();
       // só redesenha os detalhes se eles estão na tela (o usuário pode estar no diagnóstico)
       if (selected === id && shown?.parentNode === layout.main) screen.showDetail(id);
       if (wasOpen && record) {
@@ -613,8 +733,10 @@ export function createConnectionsScreen(
         return false;
       }
       opened.delete(id);
+      setPrivilegeState(id, null);
       renderList();
       if (selected === id) screen.showDetail(id);
+      leaveDbScreen();
       return true;
     },
     async refresh() {
@@ -636,7 +758,15 @@ export function createConnectionsScreen(
       const action = button("connections.new", "btn btn-primary", Plus);
       action.dataset.action = "new-connection";
       action.addEventListener("click", () => screen.showForm());
-      const container = el("div", "conn-welcome", ...(welcome ? [welcome] : []), action);
+      // Já há conexões salvas: a boas-vindas de primeira vez engana; pede para escolher uma
+      const pick = el(
+        "section",
+        "card",
+        bindText(el("h2"), "welcome.pickTitle"),
+        bindText(el("p", "muted"), "welcome.pickBody"),
+      );
+      pick.dataset.welcome = "pick";
+      const container = el("div", "conn-welcome", ...(records.length ? [pick] : welcome ? [welcome] : []), action);
       show(container);
     },
     showForm(record) {
@@ -682,8 +812,10 @@ export function createConnectionsScreen(
       }
       records = records.filter((r) => r.id !== id);
       opened.delete(id);
+      setPrivilegeState(id, null);
       showToast(t("connections.delete.done", { name: record.name }), { kind: "success" });
       screen.showWelcome();
+      leaveDbScreen();
       return true;
     },
   };

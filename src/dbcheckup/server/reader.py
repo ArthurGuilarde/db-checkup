@@ -591,3 +591,65 @@ def _read_mysql(session: Session, warn_percent: int) -> ServerInfo:
         "overrides_readable": readable,
         "started_at": started,
     }
+
+
+# --- Limites de tempo das sessões --------------------------------------------------------
+
+
+class SessionLimit(TypedDict):
+    #: parâmetro do servidor que vale para sessões nesse estado
+    name: str
+    #: o limite em segundos; None quando o servidor não limita (0)
+    seconds: float | None
+
+
+class SessionLimits(TypedDict):
+    """Limite do servidor por estado de sessão; None quando o servidor não tem o parâmetro."""
+
+    active: SessionLimit | None
+    idle: SessionLimit | None
+    idle_in_transaction: SessionLimit | None
+
+
+_SESSION_LIMIT_NAMES: dict[str, dict[str, str]] = {
+    "postgresql": {
+        "active": "statement_timeout",
+        "idle": "idle_session_timeout",
+        "idle_in_transaction": "idle_in_transaction_session_timeout",
+    },
+    # no MySQL a sessão parada, com ou sem transação, cai no wait_timeout
+    "mysql": {
+        "active": "max_execution_time",
+        "idle": "wait_timeout",
+        "idle_in_transaction": "wait_timeout",
+    },
+}
+
+
+def read_session_limits(session: Session, settings_session: Session | None = None) -> SessionLimits:
+    """Os limites de tempo do servidor que a aba Sessões usa de referência na Duração.
+
+    `settings_session` (PostgreSQL): sessão sem o tempo limite do app, como na aba Servidor.
+    """
+    engine = session.server_version.engine
+    if engine == "postgresql":
+        limits = _pg_limits(settings_session or session)[0]
+    else:
+        limits = _my_limits(session)
+    by_name = {limit["name"]: limit for limit in limits}
+
+    def one(name: str) -> SessionLimit | None:
+        limit = by_name.get(name)
+        if limit is None:
+            return None
+        value = limit["value"]
+        if limit["unlimited"] or value is None or value <= 0:
+            return {"name": name, "seconds": None}
+        return {"name": name, "seconds": value / 1000 if limit["unit"] == "ms" else float(value)}
+
+    names = _SESSION_LIMIT_NAMES["postgresql" if engine == "postgresql" else "mysql"]
+    return {
+        "active": one(names["active"]),
+        "idle": one(names["idle"]),
+        "idle_in_transaction": one(names["idle_in_transaction"]),
+    }

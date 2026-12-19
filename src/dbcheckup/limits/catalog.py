@@ -17,6 +17,8 @@ FRAGMENTATION_MIN_PCT = "fragmentation_min_pct"
 RULE_TIMEOUT_S = "rule_timeout_s"
 CONNECTIONS_WARN_PCT = "connections_warn_pct"
 USER_INACTIVITY_DAYS = "user_inactivity_days"
+COUNTERS_MIN_AGE_DAYS = "counters_min_age_days"
+SESSION_DURATION_MARGIN_PCT = "session_duration_margin_pct"
 
 
 class Texts(TypedDict):
@@ -98,6 +100,60 @@ APP_PARAMS: tuple[ParamDef, ...] = (
         "default": 80,
         "min": 1,
         "max": 100,
+        "factor": 1,
+        "source": "app",
+    },
+    {
+        "id": SESSION_DURATION_MARGIN_PCT,
+        "group": GROUP_SESSIONS,
+        "label": {
+            "pt": "Margem da duração em relação ao limite do servidor (%)",
+            "en": "Duration margin around the server limit (%)",
+        },
+        "explanation": {
+            "pt": (
+                "Na aba Sessões, o filtro de Duração compara cada sessão com o limite de tempo do "
+                "servidor (wait_timeout no MySQL; idle_session_timeout, "
+                "idle_in_transaction_session_timeout ou statement_timeout no PostgreSQL), com "
+                "esta margem para mais e para menos."
+            ),
+            "en": (
+                "On the Sessions tab, the Duration filter compares each session with the server "
+                "time limit (wait_timeout on MySQL; idle_session_timeout, "
+                "idle_in_transaction_session_timeout or statement_timeout on PostgreSQL), with "
+                "this margin above and below."
+            ),
+        },
+        "unit": "%",
+        "default": 20,
+        "min": 1,
+        "max": 100,
+        "factor": 1,
+        "source": "app",
+    },
+    {
+        "id": COUNTERS_MIN_AGE_DAYS,
+        "group": GROUP_USE,
+        "label": {
+            "pt": "Idade mínima dos contadores (dias)",
+            "en": "Minimum counter age (days)",
+        },
+        "explanation": {
+            "pt": (
+                "Achados que dependem dos contadores do servidor (índice sem uso, tabela lida "
+                "inteira) avisam que os contadores são recentes quando acumulam há menos "
+                "que isso. O padrão é 7 dias."
+            ),
+            "en": (
+                "Findings that depend on the server counters (unused index, full table read) "
+                "warn that the counters are recent when they have been accumulating for less "
+                "than this. The default is 7 days."
+            ),
+        },
+        "unit": "days",
+        "default": 7,
+        "min": 0,
+        "max": 3650,
         "factor": 1,
         "source": "app",
     },

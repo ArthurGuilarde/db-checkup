@@ -1,21 +1,29 @@
 import "./styles/theme.css";
 import "./styles/layout.css";
 import "./styles/toast.css";
+import "./styles/background.css";
 import "./styles/language.css";
 import "./styles/connections.css";
 import "./styles/diagnostics.css";
+import "./styles/access-matrix.css";
+import "./styles/grid.css";
+import "./styles/tracking.css";
+import "./styles/inspection.css";
 import "./styles/sql-editor.css";
 import "./styles/er-diagram.css";
 import "./styles/compare.css";
 import "./styles/settings.css";
+import "./styles/privileges.css";
+import "./styles/rhythm.css";
 import { ClientErrorCode, type BridgeClient, type BridgeError } from "./bridge/client";
 import { chooseLanguage } from "./components/language";
 import { createLayout, type Layout } from "./components/layout";
 import { watchConnectionLost } from "./components/live";
+import { configureTableExport } from "./components/table-export";
 import { showToast } from "./components/toast";
 import { createCompareScreen, type CompareScreen } from "./screens/compare";
 import { createConnectionsScreen, type ConnectionsScreen } from "./screens/connections";
-import { createDiagnosticsScreen, type DiagnosticsScreen } from "./screens/diagnostics";
+import { createDiagnosticsScreen, type DiagnosticsDeps, type DiagnosticsScreen } from "./screens/diagnostics";
 import { createErDiagramScreen, type ErDiagramScreen } from "./screens/er-diagram";
 import { createActionsScreen, type ActionsScreen } from "./screens/actions";
 import { createSettingsScreen, type SettingsScreen } from "./screens/settings";
@@ -110,8 +118,9 @@ export function startDiagnostics(
   layout: Layout,
   client: BridgeClient,
   connections: ConnectionsScreen,
+  deps: Partial<DiagnosticsDeps> = {},
 ): DiagnosticsScreen {
-  const screen = createDiagnosticsScreen(layout, client, () => connections.records());
+  const screen = createDiagnosticsScreen(layout, client, () => connections.records(), deps);
   layout.sidebar
     .querySelector('[data-nav="diagnostics"]')
     ?.addEventListener("click", () => screen.show());
@@ -186,6 +195,8 @@ export async function startApp(root: HTMLElement, bridgeClient: BridgeClient): P
   // toda resposta connection_lost desliga a conexão na interface
   const client = watchConnectionLost(bridgeClient);
   const layout = renderApp(root, client);
+  // Toda grade exporta pelo mesmo cliente e cita a conexão ativa no arquivo
+  configureTableExport({ client, activeConnection: () => layout.active.info()?.name ?? null });
   await initLanguage(client);
   await loadAppInfo(layout, client);
   let diagnostics: DiagnosticsScreen | null = null;
@@ -194,11 +205,23 @@ export async function startApp(root: HTMLElement, bridgeClient: BridgeClient): P
     layout.setActiveNav("diagnostics");
     diagnostics?.show(id);
   });
-  diagnostics = startDiagnostics(layout, client, connections);
+  let settings: SettingsScreen | null = null;
+  diagnostics = startDiagnostics(layout, client, connections, {
+    // Configurar histórico (Clientes) abre Configurações na conexão e volta para Clientes ao salvar
+    openSettings: (id) => {
+      void settings?.show({
+        connectionId: id,
+        returnTo: () => {
+          layout.setActiveNav("diagnostics");
+          diagnostics?.show(id, "clients");
+        },
+      });
+    },
+  });
   startSqlEditor(layout, client, connections);
   startErDiagram(layout, client, connections, diagnostics);
   startCompare(layout, client);
   startActions(layout, client, connections);
-  startSettings(layout, client, connections);
+  settings = startSettings(layout, client, connections);
   return layout;
 }

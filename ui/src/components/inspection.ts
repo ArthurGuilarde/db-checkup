@@ -8,7 +8,7 @@ import { bind, t } from "../i18n";
 import { el } from "./dom";
 import { createFinding } from "./finding";
 import type { Layout } from "./layout";
-import { techName } from "./tech";
+import { createSqlBlock } from "./sql-block";
 
 export interface InspectionField {
   label: string;
@@ -25,6 +25,8 @@ export interface InspectionItem {
   /** Só os achados deste item. */
   findings: Finding[];
   actions?: HTMLElement | null;
+  /** Item que nunca tem achados (um usuário em Acessos): não mostra a seção "Achados (0)". */
+  hideFindings?: boolean;
 }
 
 const BREAKS = /\s+(FROM|WHERE|GROUP BY|ORDER BY|HAVING|LIMIT|LEFT JOIN|RIGHT JOIN|INNER JOIN|JOIN|SET|VALUES|UNION)\b/gi;
@@ -49,15 +51,17 @@ export function renderInspection(build: () => InspectionItem): HTMLElement {
       parts.push(list);
     }
     if (item.query?.sql) {
-      parts.push(el("h4", "inspection-heading", item.query.label), el("pre", "inspection-sql", techName(formatSql(item.query.sql))));
+      parts.push(el("h4", "inspection-heading", item.query.label), createSqlBlock({ sql: item.query.sql, display: formatSql, expanded: true }).root);
     }
     if (item.actions) parts.push(el("div", "inspection-actions", item.actions));
-    parts.push(el("h4", "inspection-heading", t("inspection.findings", { count: String(item.findings.length) })));
-    parts.push(
-      item.findings.length
-        ? el("div", "inspection-findings", ...item.findings.map((f) => createFinding(f, { expanded: true })))
-        : el("p", "muted inspection-none", t("inspection.noFindings")),
-    );
+    if (!item.hideFindings || item.findings.length) {
+      parts.push(el("h4", "inspection-heading", t("inspection.findings", { count: String(item.findings.length) })));
+      parts.push(
+        item.findings.length
+          ? el("div", "inspection-findings", ...item.findings.map((f) => createFinding(f, { expanded: true })))
+          : el("p", "muted inspection-none", t("inspection.noFindings")),
+      );
+    }
     node.replaceChildren(...parts);
   });
   return root;

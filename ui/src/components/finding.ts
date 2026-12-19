@@ -3,8 +3,10 @@ import type { IconNode } from "lucide";
 import type { Finding, Severity } from "../bridge/commands";
 import { bind, bindAttr, bindText, getLanguage, type MessageKey } from "../i18n";
 import { el } from "./dom";
+import { findingBlockReason, gateControl } from "./privileges";
 import { executeFinding, getFindingExecutor, hasPlaceholder } from "./finding-actions";
 import { icon } from "./icons";
+import { createSqlBlock } from "./sql-block";
 import { LONG_TERM, fillTemplate, isQueryKey, querySummary, techName } from "./tech";
 
 const SEVERITY_ICON: Record<Severity, IconNode> = {
@@ -147,21 +149,6 @@ export function createFinding(finding: Finding, options: FindingOptions = {}): H
   );
   if (finding.suggested_sql) {
     const sql = finding.suggested_sql;
-    const label = bindText(el("span"), "finding.copy");
-    const copyButton = el("button", "btn finding-copy", icon(Copy), label);
-    copyButton.type = "button";
-    copyButton.dataset.action = "copy-sql";
-    bindAttr(copyButton, "title", "finding.copy");
-    copyButton.addEventListener("click", () => {
-      void (async () => {
-        const ok = await copy(sql);
-        copyButton.dataset.copied = String(ok);
-        copyButton.replaceChildren(
-          icon(ok ? Check : Copy),
-          bindText(el("span"), ok ? "finding.copied" : "finding.copyFailed"),
-        );
-      })();
-    });
     const executor = getFindingExecutor();
     let runButton: HTMLButtonElement | null = null;
     if (executor && !hasPlaceholder(sql)) {
@@ -170,6 +157,8 @@ export function createFinding(finding: Finding, options: FindingOptions = {}): H
       runButton.dataset.action = "run-finding";
       bindAttr(runButton, "title", "findingRun.buttonHint");
       const button = runButton;
+      // Sem permissão para a intervenção do achado, o botão fica opaco com o motivo
+      gateControl(button, executor.connectionId, (id) => findingBlockReason(id, finding));
       button.addEventListener("click", () => {
         button.disabled = true;
         void executeFinding(finding, executor).finally(() => {
@@ -178,16 +167,16 @@ export function createFinding(finding: Finding, options: FindingOptions = {}): H
       });
     }
     const kind = finding.suggested_sql_kind === "intervention" ? "finding.sqlIntervention" : "finding.sqlRead";
+    // A prévia é o bloco de SQL padrão (Copiar copia o comando inteiro)
     details.append(
-      el(
-        "div",
-        "finding-sql-header",
-        bindText(el("span", `finding-label finding-kind-${finding.suggested_sql_kind ?? "read"}`), kind),
-        el("span", "spacer"),
-        ...(runButton ? [runButton] : []),
-        copyButton,
-      ),
-      el("pre", "finding-sql", el("code", "tech", sql)),
+      createSqlBlock({
+        sql,
+        expanded: true,
+        copy,
+        className: "finding-sql",
+        label: bindText(el("span", `finding-label finding-kind-${finding.suggested_sql_kind ?? "read"}`), kind),
+        actions: runButton ? [runButton] : [],
+      }).root,
     );
   }
   if (finding.docs.length) {

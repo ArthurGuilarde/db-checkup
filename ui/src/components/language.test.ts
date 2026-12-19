@@ -10,12 +10,12 @@ afterEach(() => {
 describe("chooseLanguage", () => {
   it("mostra a escolha nos dois idiomas e resolve com o idioma clicado", async () => {
     const promise = chooseLanguage("pt");
-    const dialog = document.querySelector('[role="dialog"]');
+    const dialog = document.querySelector("dialog");
     expect(dialog?.textContent).toContain("Escolha o idioma");
     expect(dialog?.textContent).toContain("Choose your language");
     document.querySelector<HTMLElement>('.lang-choice[data-language="en"]')?.click();
     expect(await promise).toBe("en");
-    expect(document.querySelector(".overlay")).toBeNull();
+    expect(document.querySelector("dialog")).toBeNull();
   });
 });
 

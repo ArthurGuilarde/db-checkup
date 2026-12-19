@@ -24,6 +24,8 @@ export const MIN_WIDTH = 48;
 export interface ColumnTools {
   /** Aplica a preferência e liga as alças na tabela recém-montada. */
   apply(table: HTMLTableElement): void;
+  /** Depois de trocar só as linhas da tabela: numera as células novas e refaz a ordem das colunas. */
+  refreshRows(table: HTMLTableElement): void;
   /** Volta ao padrão (ordem e larguras) e refaz a tabela em tela. */
   reset(): void;
   /** Botão Restaurar colunas, para a barra da grade. */
@@ -44,7 +46,7 @@ function read(key: string): Saved {
 }
 
 function isPermutation(order: number[], n: number): boolean {
-  return order.length === n && [...order].sort((a, b) => a - b).every((v, i) => v === i);
+  return order.length === n && order.toSorted((a, b) => a - b).every((v, i) => v === i);
 }
 
 export function columnTools(gridId: string): ColumnTools {
@@ -137,7 +139,7 @@ export function columnTools(gridId: string): ColumnTools {
     layout(table);
   }
 
-  const resetButton = el("button", "btn btn-small col-reset", icon(RotateCcw), bindText(el("span"), "columns.reset"));
+  const resetButton = el("button", "btn btn-small btn-quiet col-reset", icon(RotateCcw), bindText(el("span"), "columns.reset"));
   resetButton.type = "button";
   resetButton.dataset.action = "reset-columns";
   bindAttr(resetButton, "title", "columns.resetHint");
@@ -148,6 +150,20 @@ export function columnTools(gridId: string): ColumnTools {
       saved = { order: [], widths: {} };
       persist();
       if (current?.isConnected) layout(current);
+    },
+    refreshRows(table) {
+      const head = table.tHead?.rows[0];
+      if (!head) return;
+      for (const row of table.rows) {
+        if (row.cells.length !== head.cells.length) continue;
+        // linha nova vem na ordem original; a que já foi numerada mantém o número
+        if ([...row.cells].some((cell) => cell.dataset.col === undefined)) {
+          [...row.cells].forEach((cell, i) => {
+            cell.dataset.col = String(i);
+          });
+        }
+      }
+      layout(table);
     },
     apply(table) {
       current = table;

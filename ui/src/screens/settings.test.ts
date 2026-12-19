@@ -119,6 +119,20 @@ describe("tela de configurações", () => {
     expect(calls.at(-1)).toEqual(["limits.set", { id: "inactivity_days", value: null, connection_id: null }]);
   });
 
+  it("Enter no campo salva, mas não o Enter que confirma a composição de um IME", async () => {
+    const { layout, screen, calls } = setup();
+    await screen.show();
+    const input = layout.main.querySelector('input[name="limit-inactivity_days"]') as HTMLInputElement;
+    input.value = "90";
+    const before = calls.length;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.length).toBe(before);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.at(-1)).toEqual(["limits.set", { id: "inactivity_days", value: 90, connection_id: null }]);
+  });
+
   it("sobrescreve por conexão e mostra a mensagem de valor inválido", async () => {
     const { layout, screen, calls } = setup();
     await screen.show();
@@ -137,6 +151,19 @@ describe("tela de configurações", () => {
     expect(document.body.textContent).toContain("aceita de 7 a 3650");
   });
 
+  it("Aberta pelo botão de Clientes, já fica na conexão e volta para Clientes ao salvar", async () => {
+    const returnTo = vi.fn();
+    const { layout, screen, calls } = setup();
+    await screen.show({ connectionId: 7, returnTo });
+    expect(calls).toContainEqual(["limits.list", { connection_id: 7 }]);
+    expect((layout.main.querySelector('select[name="limit-scope"]') as HTMLSelectElement).value).toBe("7");
+    (layout.main.querySelector('[data-action="back-to-clients"]') as HTMLElement).click();
+    expect(returnTo).toHaveBeenCalledOnce();
+    (layout.main.querySelector('input[name="sampling-interval"]') as HTMLInputElement).value = "10";
+    (layout.main.querySelector('[data-action="save-sampling"]') as HTMLElement).click();
+    await vi.waitFor(() => expect(returnTo).toHaveBeenCalledTimes(2));
+  });
+
   it("muda o intervalo do histórico e troca de idioma sem misturar textos", async () => {
     const { layout, screen, calls } = setup();
     await screen.show();
@@ -146,7 +173,7 @@ describe("tela de configurações", () => {
     expect(calls.at(-1)?.[0]).toBe("sampling.set_settings");
     setLanguage("en");
     expect(layout.main.querySelector('[data-limit="inactivity_days"]')?.textContent).toContain("Inactivity (days without use)");
-    expect(layout.main.textContent).toContain("Client history");
+    expect(layout.main.textContent).toContain("Session history");
     expectOnlyLanguageTexts(layout.main);
   });
 

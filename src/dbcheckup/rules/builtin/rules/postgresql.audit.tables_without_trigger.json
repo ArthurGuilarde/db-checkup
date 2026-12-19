@@ -1,0 +1,47 @@
+{
+  "id": "postgresql.audit.tables_without_trigger",
+  "engine": "postgresql",
+  "versions": {
+    "min": "15",
+    "max": "19"
+  },
+  "area": "audit",
+  "audit_questions": [
+    "what"
+  ],
+  "title": {
+    "pt": "Tabela sem trigger de auditoria",
+    "en": "Table without an audit trigger"
+  },
+  "technical_term": "pg_trigger",
+  "query": {
+    "sql": "SELECT n.nspname AS table_schema, c.relname AS table_name, greatest(c.reltuples, 0)::bigint AS estimated_rows FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgrelid = c.oid AND NOT t.tgisinternal) ORDER BY estimated_rows DESC, n.nspname, c.relname LIMIT 200",
+    "columns": [
+      "table_schema",
+      "table_name",
+      "estimated_rows"
+    ]
+  },
+  "finding": {
+    "object": "{table_schema}.{table_name}"
+  },
+  "severity": "info",
+  "explanation": {
+    "pt": "A tabela {table_name} não tem nenhum trigger. Em uma tabela crítica, isso significa que as alterações de linhas (\"o quê\": valor antes e depois) não ficam gravadas em uma trilha de auditoria. Se a tabela não é crítica, ignore este aviso: a tela de prontidão só cobra as tabelas que você marcou como críticas.",
+    "en": "Table {table_name} has no trigger at all. For a critical table, that means row changes (\"what\": value before and after) are not written to an audit trail. If the table is not critical, ignore this notice: the readiness screen only holds the tables you marked as critical to it."
+  },
+  "suggestion": {
+    "pt": "Marque as tabelas críticas na tela de prontidão da auditoria. Para cada uma, crie um trigger AFTER INSERT OR UPDATE OR DELETE que grava quem, quando e o que mudou numa tabela de auditoria.",
+    "en": "Mark the critical tables on the audit readiness screen. For each one, create an AFTER INSERT OR UPDATE OR DELETE trigger that records who, when and what changed in an audit table."
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/trigger-definition.html",
+      "title": "PostgreSQL 17: Overview of Trigger Behavior"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/sql-createtrigger.html",
+      "title": "PostgreSQL 17: CREATE TRIGGER"
+    }
+  ]
+}

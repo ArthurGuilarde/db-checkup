@@ -93,7 +93,8 @@ def open_window(
         js_api = BridgeApi()
     wv.create_window(
         config.title,
-        url=page.as_uri(),
+        # Com --debug a interface liga o medidor de interações lentas (console).
+        url=page.as_uri() + ("?debug=1" if debug else ""),
         width=config.width,
         height=config.height,
         min_size=config.min_size,

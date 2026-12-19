@@ -3,12 +3,15 @@ import type { BridgeClient } from "../bridge/client";
 import type { ConnectionRecord, DiagnosticsResult, Finding } from "../bridge/commands";
 import type { InspectionItem } from "../components/inspection";
 import { el } from "../components/dom";
-import { rowSelection } from "../components/row-select";
-import { columnTools } from "../components/column-tools";
+import { createLoadingArea, withLoadingArea } from "../components/loading";
+import { createSqlBlock } from "../components/sql-block";
+import { createDataGrid, type GridColumn } from "../components/data-grid";
+import { diagnosticsModule } from "../components/table-export";
 import { createFinding, severityBadge } from "../components/finding";
+import type { BackgroundTasks } from "../components/background";
 import { icon } from "../components/icons";
 import { sessionActions } from "../components/session-actions";
-import { fillTemplate, techName } from "../components/tech";
+import { fillTemplate, isBlankValue, techName } from "../components/tech";
 import { bind, bindAttr, bindText, t } from "../i18n";
 import { renderError } from "./connections";
 import { ruleErrorItem } from "./rule-errors";
@@ -77,7 +80,7 @@ export function buildLockTree(findings: Finding[]): LockNode[] {
   const roots: LockNode[] = [];
   const rootEdges = edges.filter((f) => !blockedPids.has(f.values.blocking_pid ?? ""));
   // ciclos: nenhuma bloqueadora livre; começa pela espera mais longa
-  const pending = [...rootEdges, ...[...edges].sort((a, b) => wait(b) - wait(a))];
+  const pending = [...rootEdges, ...edges.toSorted((a, b) => wait(b) - wait(a))];
   for (const f of pending) {
     const pid = f.values.blocking_pid ?? "";
     if (visited.has(pid)) continue;
@@ -95,14 +98,6 @@ export function lockHolders(findings: Finding[]): Finding[] {
     .sort((a, b) => Number(b.values.rows_locked ?? b.values.locks_held ?? 0) - Number(a.values.rows_locked ?? a.values.locks_held ?? 0));
 }
 
-function holderCell(text: string, className?: string): HTMLElement {
-  const cell = el("td", className);
-  cell.textContent = text;
-  return cell;
-}
-
-const holderColumns = columnTools("lock-holders");
-
 function holdersSection(
   findings: Finding[],
   actions?: BlockerActions,
@@ -111,79 +106,91 @@ function holdersSection(
   const holders = lockHolders(findings);
   if (!holders.length) return null;
   const mysql = holders.some((f) => f.values.rows_locked !== undefined);
-  const head = el(
-    "tr",
-    undefined,
-    ...(
-      [
-        "locks.colSession",
-        "locks.colUser",
-        "locks.colApp",
-        "locks.colState",
-        "locks.colAge",
-        mysql ? "locks.colRows" : "locks.colLocks",
-        "locks.colTables",
-        "locks.colWaiters",
-        "locks.colLastQuery",
-      ] as const
-    ).map((key) => bindText(el("th"), key)),
-    el("th"),
-  );
-  const rows = holders.map((f) => {
-    const v = f.values;
-    const rolling = (v.holder_state ?? "").toUpperCase() === "ROLLING BACK";
-    const waiters = Number(v.waiters ?? 0);
-    const query = v.holder_query ?? "";
-    const queryCell = el("td", "holder-query");
-    queryCell.title = query;
-    queryCell.append(techName(query.split("\n")[0]?.slice(0, 90) ?? ""));
-    const last = el("td", "holder-actions");
-    if (waiters > 0) {
-      const link = bindText(el("button", "btn btn-small"), "locks.seeWaiters");
-      link.type = "button";
-      link.dataset.action = "see-waiters";
-      link.addEventListener("click", () => {
-        const node = document.querySelector(`.lock-node[data-pid="${v.holder_pid}"]`);
-        node?.scrollIntoView({ block: "center" });
-      });
-      last.append(link);
-    }
-    if (rolling) {
-      const note = bindText(el("span", "muted holder-rolling"), "locks.rollingBack");
-      last.append(note);
-    } else if (actions && /^\d+$/.test(v.holder_pid ?? "")) {
-      last.append(actions(Number(v.holder_pid)));
-    }
-    const row = el(
-      "tr",
-      `holder-row holder-${f.severity}`,
-      el("td", undefined, severityBadge(f.severity), " ", techName(v.holder_pid ?? "?")),
-      holderCell(v.holder_user ?? "—"),
-      holderCell(v.holder_app ?? "—"),
-      holderCell(v.holder_state ?? "—", rolling ? "holder-state-rolling" : undefined),
-      holderCell(t("locks.ageSeconds", { seconds: v.xact_seconds ?? "0" })),
-      holderCell(v.rows_locked ?? v.locks_held ?? "—"),
-      holderCell(v.tables_locked ?? "—"),
-      holderCell(String(waiters)),
-      queryCell,
-      last,
-    );
-    row.dataset.pid = v.holder_pid ?? "";
-    return row;
-  });
-  const holderTable = el("table", "ti-table holder-table", el("thead", undefined, head), el("tbody", undefined, ...rows));
-  holderColumns.apply(holderTable);
-  // clicar na linha abre os detalhes da transação e a ação de encerrar na Inspeção
-  rowSelection(
-    (tr) => tr.dataset.pid,
-    (key) => {
-      const found = key === null ? undefined : holders.find((f) => f.values.holder_pid === key);
+  const isRolling = (f: Finding): boolean => (f.values.holder_state ?? "").toUpperCase() === "ROLLING BACK";
+  const columns: GridColumn<Finding>[] = [
+    {
+      key: "session",
+      label: "locks.colSession",
+      value: (f) => Number(f.values.holder_pid) || 0,
+      render: (f) => el("span", "cell-badge", severityBadge(f.severity), techName(f.values.holder_pid ?? "?")),
+    },
+    { key: "user", label: "locks.colUser", value: (f) => f.values.holder_user ?? "—" },
+    { key: "app", label: "locks.colApp", value: (f) => f.values.holder_app ?? "—" },
+    {
+      key: "state",
+      label: "locks.colState",
+      value: (f) => f.values.holder_state ?? "—",
+      render: (f) => el("span", isRolling(f) ? "holder-state-rolling" : undefined, f.values.holder_state ?? "—"),
+    },
+    {
+      key: "age",
+      label: "locks.colAge",
+      numeric: true,
+      value: (f) => Number(f.values.xact_seconds ?? 0),
+      render: (f) => t("locks.ageSeconds", { seconds: f.values.xact_seconds ?? "0" }),
+    },
+    {
+      key: "locked",
+      label: mysql ? "locks.colRows" : "locks.colLocks",
+      numeric: true,
+      value: (f) => Number(f.values.rows_locked ?? f.values.locks_held ?? 0),
+      render: (f) => f.values.rows_locked ?? f.values.locks_held ?? "—",
+    },
+    { key: "tables", label: "locks.colTables", value: (f) => f.values.tables_locked ?? "—" },
+    { key: "waiters", label: "locks.colWaiters", numeric: true, value: (f) => Number(f.values.waiters ?? 0), render: (f) => String(Number(f.values.waiters ?? 0)) },
+    {
+      key: "query",
+      label: "locks.colLastQuery",
+      value: (f) => f.values.holder_query ?? "",
+      hint: (f) => f.values.holder_query || null,
+      render: (f) => {
+        const query = f.values.holder_query ?? "";
+        const cell = el("span", "holder-query", techName(query.split("\n")[0]?.slice(0, 90) ?? ""));
+        return cell;
+      },
+    },
+    {
+      key: "actions",
+      label: "locks.colActions",
+      value: (f) => Number(Number(f.values.waiters ?? 0) > 0),
+      render: (f) => {
+        const v = f.values;
+        const last = el("span", "holder-actions");
+        if (Number(v.waiters ?? 0) > 0) {
+          const link = bindText(el("button", "btn btn-small"), "locks.seeWaiters");
+          link.type = "button";
+          link.dataset.action = "see-waiters";
+          link.addEventListener("click", () => {
+            const node = document.querySelector(`.lock-node[data-pid="${v.holder_pid}"]`);
+            node?.scrollIntoView({ block: "center" });
+          });
+          last.append(link);
+        }
+        if (isRolling(f)) {
+          last.append(bindText(el("span", "muted holder-rolling"), "locks.rollingBack"));
+        } else if (actions && /^\d+$/.test(v.holder_pid ?? "")) {
+          last.append(actions(Number(v.holder_pid)));
+        }
+        return last;
+      },
+    },
+  ];
+  // Clicar na linha abre os detalhes da transação e a ação de encerrar na Inspeção
+  const grid = createDataGrid<Finding>({
+    id: "lock-holders",
+    // Exportar na barra da grade, com módulo e tabela no arquivo
+    exportOrigin: () => ({ module: diagnosticsModule("locks"), table: t("tableExport.tables.lockHolders") }),
+    columns,
+    rowKey: (f) => f.values.holder_pid ?? "",
+    rowAttrs: (f) => ({ pid: f.values.holder_pid ?? "" }),
+    tableAttrs: { kind: "holders" },
+    onSelect(found) {
       if (!found) {
         inspect?.(null);
         return;
       }
       const v = found.values;
-      const rolling = (v.holder_state ?? "").toUpperCase() === "ROLLING BACK";
+      const rolling = isRolling(found);
       inspect?.(() => ({
         kind: "holder",
         title: `${t("locks.colSession")} ${v.holder_pid} · ${v.holder_user ?? "—"}`,
@@ -200,13 +207,14 @@ function holdersSection(
         actions: !rolling && actions && /^\d+$/.test(v.holder_pid ?? "") ? actions(Number(v.holder_pid)) : null,
       }));
     },
-  ).attach(holderTable);
+  });
+  grid.setRows(holders);
   return el(
     "section",
     "lock-holders",
     bindText(el("h3"), "locks.holdersTitle"),
     bindText(el("p", "muted"), "locks.holdersIntro"),
-    el("div", "grid-scroll", holderTable),
+    grid.root,
   );
 }
 
@@ -216,11 +224,9 @@ function sessionLine(session: LockSession, role: "blocker" | "blocked"): HTMLEle
     const key = role === "blocker" ? "locks.blocker" : "locks.blocked";
     node.replaceChildren(
       el("span", "lock-role", icon(Lock), t(key)),
-      fillTemplate(t("locks.session"), {
-        pid: techName(session.pid),
-        user: techName(session.user),
-        app: techName(session.app),
-      }),
+      // Usuário ou programa vazio não deixa "· —" solto na linha
+      fillTemplate(t("locks.session"), { pid: techName(session.pid) }),
+      ...[session.user, session.app].filter((v) => !isBlankValue(v)).flatMap((v) => [" · ", techName(v)]),
     );
     if (role === "blocker" && session.state) {
       node.append(
@@ -234,7 +240,7 @@ function sessionLine(session: LockSession, role: "blocker" | "blocked"): HTMLEle
 
 function queryBlock(query: string): HTMLElement | null {
   if (!query) return null;
-  return el("pre", "finding-sql lock-query", techName(query));
+  return createSqlBlock({ sql: query, className: "finding-sql lock-query" }).root;
 }
 
 /** Ações de uma sessão bloqueadora; nula quando o pid não é um número. */
@@ -280,11 +286,14 @@ export interface LocksDeps {
   now?: () => Date;
   /** Mostra o item selecionado na Inspeção; null limpa. */
   inspect?: (build: (() => InspectionItem) | null) => void;
+  /** Lista de leituras em segundo plano: a atualização automática se registra aqui. */
+  background?: BackgroundTasks;
 }
 
 export interface LocksView {
   root: HTMLElement;
-  refresh(): Promise<DiagnosticsResult | null>;
+  /** `auto`: leitura da atualização automática, sem o indicador de carregamento. */
+  refresh(options?: { auto?: boolean }): Promise<DiagnosticsResult | null>;
   /** Liga ou desliga a atualização automática (segundos; null desliga). */
   setAuto(seconds: number | null): void;
   /** Para a atualização automática (ao sair da aba ou da tela). */
@@ -298,6 +307,7 @@ export function createLocksView(client: BridgeClient, deps: LocksDeps): LocksVie
   const now = deps.now ?? (() => new Date());
   let current: DiagnosticsResult | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
+  let taskKey: string | null = null;
   let busy = false;
   let readTime: Date | null = null;
   // senha digitada nesta tela, só em memória, para a atualização automática não pedir de novo
@@ -341,13 +351,15 @@ export function createLocksView(client: BridgeClient, deps: LocksDeps): LocksVie
   const status = el("div", "conn-status");
   status.hidden = true;
   const output = el("div", "lock-output");
+  const loading = createLoadingArea({ timeoutMs: 120_000, onRetry: () => void view.refresh() });
+  loading.content.append(output);
   const root = el(
     "div",
     "lock-view",
     el("div", "ti-header lock-header", refreshButton, readAt, el("span", "spacer"), auto, autoInterval),
     bindText(el("p", "muted lock-intro"), "locks.intro"),
     status,
-    output,
+    loading.root,
   );
 
   function render(result: DiagnosticsResult, at: Date): void {
@@ -411,11 +423,9 @@ export function createLocksView(client: BridgeClient, deps: LocksDeps): LocksVie
       if (busy) return current;
       busy = true;
       refreshButton.disabled = true;
-      bindText(refreshLabel, "locks.refreshing");
       const result = await load();
       busy = false;
       refreshButton.disabled = false;
-      bindText(refreshLabel, "locks.refresh");
       if (result) {
         status.hidden = true;
         current = result;
@@ -428,17 +438,23 @@ export function createLocksView(client: BridgeClient, deps: LocksDeps): LocksVie
     setAuto(seconds) {
       if (timer !== null) clearInterval(timer);
       timer = null;
+      if (taskKey !== null) deps.background?.unregister(taskKey);
+      taskKey = null;
       autoToggle.checked = seconds !== null;
       if (seconds === null) return;
       autoInterval.value = String(seconds);
-      timer = setInterval(() => {
-        // tela fechada: para sozinho
-        if (!root.isConnected) {
-          view.stop();
-          return;
-        }
-        void view.refresh();
-      }, seconds * 1000);
+      // Segue rodando com a tela fechada: só para ao pausar, trocar de conexão ou o erro
+      timer = setInterval(() => void view.refresh({ auto: true }), seconds * 1000);
+      const id = deps.connectionId();
+      taskKey = `locks:${id}`;
+      deps.background?.register({
+        key: taskKey,
+        connectionId: id,
+        label: t("background.locks"),
+        connectionName: deps.connection(id)?.name ?? String(id),
+        intervalSeconds: seconds,
+        pause: () => view.setAuto(null),
+      });
     },
     stop() {
       view.setAuto(null);
@@ -452,5 +468,6 @@ export function createLocksView(client: BridgeClient, deps: LocksDeps): LocksVie
       readAt.textContent = "";
     },
   };
+  view.refresh = withLoadingArea(loading, view.refresh, () => t("locks.loadingStep"), (options) => options?.auto === true);
   return view;
 }

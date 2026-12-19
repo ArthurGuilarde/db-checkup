@@ -14,21 +14,33 @@ from dbcheckup.schema.positions import ErPositions, Positions
 from dbcheckup.schema.reader import (
     MAX_SCHEMA_TABLES,
     Column,
+    Edge,
     Relation,
     SchemaIndex,
+    SchemaNames,
+    SchemaNode,
     SchemaTable,
     SchemaView,
+    read_neighbors,
     read_schema,
+    read_schema_names,
 )
+from dbcheckup.schema.selection import TableSelection
 
 __all__ = [
     "MAX_SCHEMA_TABLES",
     "Column",
+    "Edge",
     "ErPositions",
     "Positions",
     "Relation",
     "SchemaIndex",
+    "SchemaNames",
+    "SchemaNode",
     "SchemaTable",
     "SchemaView",
+    "TableSelection",
+    "read_neighbors",
     "read_schema",
+    "read_schema_names",
 ]

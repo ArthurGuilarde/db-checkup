@@ -1,0 +1,47 @@
+{
+  "id": "mysql.audit.tables_without_trigger",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "26.10"
+  },
+  "area": "audit",
+  "audit_questions": [
+    "what"
+  ],
+  "title": {
+    "pt": "Tabela sem trigger de auditoria",
+    "en": "Table without an audit trigger"
+  },
+  "technical_term": "information_schema.triggers",
+  "query": {
+    "sql": "SELECT t.table_schema AS table_schema, t.table_name AS table_name, COALESCE(t.table_rows, 0) AS estimated_rows FROM information_schema.tables t WHERE t.table_type = 'BASE TABLE' AND t.table_schema NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema') AND NOT EXISTS (SELECT 1 FROM information_schema.triggers g WHERE g.event_object_schema = t.table_schema AND g.event_object_table = t.table_name) ORDER BY estimated_rows DESC, t.table_schema, t.table_name LIMIT 200",
+    "columns": [
+      "table_schema",
+      "table_name",
+      "estimated_rows"
+    ]
+  },
+  "finding": {
+    "object": "{table_schema}.{table_name}"
+  },
+  "severity": "info",
+  "explanation": {
+    "pt": "A tabela {table_name} não tem nenhum trigger. Em uma tabela crítica, isso significa que as alterações de linhas (\"o quê\": valor antes e depois) não ficam gravadas em uma trilha de auditoria. Se a tabela não é crítica, ignore este aviso: a tela de prontidão só cobra as tabelas que você marcou como críticas.",
+    "en": "Table {table_name} has no trigger at all. For a critical table, that means row changes (\"what\": value before and after) are not written to an audit trail. If the table is not critical, ignore this notice: the readiness screen only holds the tables you marked as critical to it."
+  },
+  "suggestion": {
+    "pt": "Marque as tabelas críticas na tela de prontidão da auditoria. Para cada uma, crie triggers AFTER INSERT, AFTER UPDATE e AFTER DELETE que gravam quem, quando e o que mudou numa tabela de auditoria.",
+    "en": "Mark the critical tables on the audit readiness screen. For each one, create AFTER INSERT, AFTER UPDATE and AFTER DELETE triggers that record who, when and what changed in an audit table."
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/triggers.html",
+      "title": "MySQL 8.4: Using Triggers"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/create-trigger.html",
+      "title": "MySQL 8.4: CREATE TRIGGER Statement"
+    }
+  ]
+}

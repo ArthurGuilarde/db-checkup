@@ -12,7 +12,7 @@ from dbcheckup.bridge.api import BridgeApi
 from dbcheckup.dbaccess import ConnectionParams, Session, open_session
 from testenv.settings import SampleDatabase
 
-TEST_INDEX = "idx_test_f044_dup"
+TEST_INDEX = "idx_test_dup"
 
 
 def _admin(db: SampleDatabase) -> Session:

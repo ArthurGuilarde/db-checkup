@@ -247,3 +247,83 @@ describe("relatório pós-manutenção", () => {
     expect(back.querySelector(".change-after")?.textContent).toBe("statement_timeout = segue o do servidor");
   });
 });
+
+describe("RunIntervention com parâmetro secreto", () => {
+  const secretPreview = (engine: "postgresql" | "mysql") =>
+    preview({
+      sql: "ALTER ROLE \"app\" PASSWORD '***'",
+      intervention: { ...preview().intervention, engine, params: [{ name: "password", kind: "secret" }], session_param: null },
+    });
+
+  it("Pede a senha, manda no comando e apaga ao fechar; a prévia mostra '***'", async () => {
+    const sent: unknown[] = [];
+    const { client } = fakeClient({
+      "interventions.preview": (p) => {
+        sent.push((p as { params: { password: string } }).params.password);
+        return { ok: true, result: secretPreview("postgresql") };
+      },
+      "interventions.run": (p) => {
+        sent.push((p as { params: { password: string } }).params.password);
+        return { ok: true, result: { status: "ok", result: "ok", entry, steps: [{ sql: "ALTER ROLE \"app\" PASSWORD '***'", result: "ok", duration_ms: 1 }], duration_ms: 1 } };
+      },
+    });
+    const done = runIntervention(client, record.id, "x", { role: "app" }, { askPassword: vi.fn(), secret: { name: "password", subject: "app" } });
+    await flush();
+    expect(dialog()?.textContent).toContain("Senha de app");
+    const input = document.querySelector<HTMLInputElement>(".dialog input") as HTMLInputElement;
+    expect(input.type).toBe("password");
+    input.value = "S3gredo'\\%";
+    press("confirm");
+    await flush();
+    expect(dialog()?.querySelector(".intervention-sql")?.textContent).toBe("ALTER ROLE \"app\" PASSWORD '***'");
+    expect(dialog()?.textContent).not.toContain("S3gredo");
+    press("confirm");
+    expect(await done).toBe("done");
+    expect(sent).toEqual(["S3gredo'\\%", "S3gredo'\\%"]);
+    expect(document.body.textContent).not.toContain("S3gredo");
+    expect(document.querySelectorAll("input")).toHaveLength(0);
+  });
+
+  it("No MySQL a confirmação avisa do log geral do servidor", async () => {
+    const { client } = fakeClient({ "interventions.preview": () => ({ ok: true, result: secretPreview("mysql") }) });
+    const done = runIntervention(client, record.id, "x", {}, { askPassword: vi.fn(), secret: { name: "password" } });
+    await flush();
+    (document.querySelector(".dialog input") as HTMLInputElement).value = "abc";
+    press("confirm");
+    await flush();
+    expect(dialog()?.textContent).toContain("log geral");
+    press("cancel");
+    expect(await done).toBe("cancelled");
+  });
+
+  it("cancelar a senha não chama o banco", async () => {
+    const { client, calls } = fakeClient({});
+    const done = runIntervention(client, record.id, "x", {}, { askPassword: vi.fn(), secret: { name: "password" } });
+    await flush();
+    press("cancel");
+    expect(await done).toBe("cancelled");
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("Lote com passo que falhou", () => {
+  it("O passo com erro aparece marcado com a mensagem do banco e os outros como ok", () => {
+    const run = {
+      status: "ok",
+      result: "1/2 ok; KILL 13: Unknown thread id: 13",
+      entry: {},
+      steps: [
+        { sql: "KILL 11", result: "ok", duration_ms: 1 },
+        { sql: "KILL 13", result: "", duration_ms: 1, error: "Unknown thread id: 13" },
+      ],
+      duration_ms: 2,
+      maintenance: null,
+      change: null,
+    } as unknown as InterventionRun;
+    const report = doneReport(preview(), run);
+    const steps = [...report.querySelectorAll<HTMLElement>(".intervention-step")];
+    expect(steps.map((s) => s.dataset.status)).toEqual(["ok", "error"]);
+    expect(steps[1]?.textContent).toContain("Erro");
+    expect(steps[1]?.textContent).toContain("Unknown thread id: 13");
+  });
+});

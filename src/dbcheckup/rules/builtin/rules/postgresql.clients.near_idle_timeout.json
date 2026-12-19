@@ -1,0 +1,109 @@
+{
+  "id": "postgresql.clients.near_idle_timeout",
+  "engine": "postgresql",
+  "versions": {
+    "min": "15",
+    "max": "19"
+  },
+  "area": "clients",
+  "title": {
+    "pt": "Sessão parada perto do tempo limite de inatividade",
+    "en": "Idle session close to the idle timeout"
+  },
+  "technical_term": "idle_session_timeout",
+  "query": {
+    "sql": "SELECT s.pid AS pid, s.user_name, s.app, s.client_addr, s.database_name, s.state, s.query, s.idle_seconds, s.timeout_seconds, least(100, (s.idle_seconds * 100 / s.timeout_seconds))::bigint AS used_percent, s.xact_seconds FROM (SELECT a.pid, coalesce(a.usename, '—') AS user_name, coalesce(nullif(a.application_name, ''), '—') AS app, coalesce(host(a.client_addr), 'local') AS client_addr, coalesce(a.datname, '—') AS database_name, coalesce(a.state, '—') AS state, left(coalesce(a.query, ''), 2000) AS query, greatest(0, extract(epoch FROM now() - a.state_change))::bigint AS idle_seconds, greatest(0, extract(epoch FROM now() - coalesce(a.xact_start, a.state_change)))::bigint AS xact_seconds, (coalesce((SELECT CASE WHEN u.unit = 'us' THEN u.n / 1000 WHEN u.unit = 'ms' OR u.unit = '' THEN u.n WHEN u.unit = 's' THEN u.n * 1000 WHEN u.unit = 'min' THEN u.n * 60000 WHEN u.unit = 'h' THEN u.n * 3600000 WHEN u.unit = 'd' THEN u.n * 86400000 END FROM (SELECT substring(split_part(c.cfg, '=', 2) from '^\\s*([0-9.]+)')::numeric AS n, coalesce(substring(split_part(c.cfg, '=', 2) from '([a-z]+)\\s*$'), '') AS unit FROM (SELECT unnest(r.setconfig) AS cfg, r.setrole, r.setdatabase FROM pg_catalog.pg_db_role_setting r WHERE r.setrole IN (0, a.usesysid) AND r.setdatabase IN (0, a.datid)) c WHERE c.cfg LIKE 'idle_session_timeout=%' ORDER BY (c.setrole <> 0) DESC, (c.setdatabase <> 0) DESC LIMIT 1) u), (SELECT st.reset_val::numeric FROM pg_catalog.pg_settings st WHERE st.name = 'idle_session_timeout'), 0) / 1000)::numeric AS timeout_seconds FROM pg_catalog.pg_stat_activity a WHERE a.backend_type = 'client backend' AND a.pid <> pg_catalog.pg_backend_pid() AND a.state = 'idle') s WHERE s.timeout_seconds > 0 ORDER BY used_percent DESC, s.pid",
+    "columns": [
+      "pid",
+      "user_name",
+      "app",
+      "client_addr",
+      "database_name",
+      "state",
+      "query",
+      "idle_seconds",
+      "timeout_seconds",
+      "used_percent",
+      "xact_seconds"
+    ]
+  },
+  "finding": {
+    "object": "{pid} · {user_name}@{client_addr} · {app}",
+    "conditions": [
+      {
+        "column": "used_percent",
+        "op": "gte",
+        "param": "idle_timeout_warn_percent"
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "used_percent",
+          "op": "gte",
+          "param": "idle_timeout_critical_percent"
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "idle_timeout_warn_percent",
+      "label": {
+        "pt": "Sessão perto do tempo limite de inatividade: avisar a partir de (%)",
+        "en": "Session close to the idle timeout: warn from (%)"
+      },
+      "explanation": {
+        "pt": "Sessão parada que já usou esta parte do tempo limite de inatividade do servidor vira achado.",
+        "en": "An idle session that has used this share of the server idle timeout becomes a finding."
+      },
+      "group": "sessions",
+      "unit": "%",
+      "default": 80,
+      "min": 1,
+      "max": 100
+    },
+    {
+      "id": "idle_timeout_critical_percent",
+      "label": {
+        "pt": "Sessão perto do tempo limite de inatividade: crítico a partir de (%)",
+        "en": "Session close to the idle timeout: critical from (%)"
+      },
+      "explanation": {
+        "pt": "A partir desta parte do tempo limite a severidade sobe para crítica.",
+        "en": "From this share of the timeout on the severity becomes critical."
+      },
+      "group": "sessions",
+      "unit": "%",
+      "default": 95,
+      "min": 1,
+      "max": 100
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {pid} ({user_name}, {app}, de {client_addr}, banco {database_name}) está parada há {idle_seconds} s, {used_percent}% do tempo limite de inatividade do servidor ({timeout_seconds} s). Quando chegar a 100%, o servidor derruba a conexão sem aviso, e quem usa a conexão (um pool, um programa) leva erro na próxima consulta. Última consulta: {query}",
+    "en": "Session {pid} ({user_name}, {app}, from {client_addr}, database {database_name}) has been idle for {idle_seconds} s, {used_percent}% of the server idle timeout ({timeout_seconds} s). At 100% the server drops the connection without warning, and whoever uses it (a pool, a program) gets an error on the next query. Last query: {query}"
+  },
+  "suggestion": {
+    "pt": "Se a conexão é de um pool ou de um programa de longa duração, faça-o testar ou renovar a conexão antes de usar (por exemplo, um intervalo de validação menor que o tempo limite). Se o tempo limite for curto demais para o uso real, ajuste idle_session_timeout para o usuário ou o banco.",
+    "en": "If the connection belongs to a pool or a long-running program, make it test or renew the connection before use (for example, a validation interval shorter than the timeout). If the timeout is too short for real use, tune idle_session_timeout for the user or database."
+  },
+  "suggested_sql": {
+    "sql": "SHOW idle_session_timeout;",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW",
+      "title": "PostgreSQL 17: pg_stat_activity"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-IDLE-SESSION-TIMEOUT",
+      "title": "PostgreSQL 17: idle_session_timeout"
+    }
+  ]
+}

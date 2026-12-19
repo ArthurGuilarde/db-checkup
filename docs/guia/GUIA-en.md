@@ -2,7 +2,7 @@
 
 > Português: [GUIA-pt.md](GUIA-pt.md)
 
-DB-Checkup shows, in plain language, what is wrong or slow in your PostgreSQL 17 or MySQL 8. It runs on your computer, with no installation, and **starts read-only**: nothing changes in the database while safe mode is on.
+DB-Checkup shows, in plain language, what is wrong or slow in your PostgreSQL (15 to 19) or MySQL (8.0, 8.4, 9.7 or 26.10). It runs on your computer, with no installation, and **starts read-only**: nothing changes in the database while safe mode is on.
 
 ## 1. Open it and pick a language
 

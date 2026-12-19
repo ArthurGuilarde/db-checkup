@@ -19,7 +19,7 @@ from decimal import Decimal
 from typing import Any, TypedDict
 
 from dbcheckup.dbaccess import DbAccessError, ErrorKind, Session
-from dbcheckup.dbaccess.base import STATEMENT_TIMEOUT_MS
+from dbcheckup.dbaccess.base import STATEMENT_TIMEOUT_MS, ServerVersion
 from dbcheckup.diagnostics import progress
 from dbcheckup.rules.package import PLACEHOLDER_RE
 
@@ -211,29 +211,55 @@ def resolve_limits(
     return out, used
 
 
-# versões do MySQL cuja documentação oficial existe no mesmo formato de endereço
-_MYSQL_DOC_VERSIONS = ("8.0", "8.4")
+# Versões cuja documentação oficial existe no mesmo formato de endereço
+_PG_DOC_VERSIONS = ("15", "16", "17", "18", "19")
+_MYSQL_DOC_VERSIONS = ("8.0", "8.4", "9.7", "26.10")
 
 
-def doc_links(rule: Mapping[str, Any], mysql_version: str | None) -> list[DocLink]:
-    """Links da regra; no MySQL apontam para a documentação da versão conectada.
+def _doc_version(version: ServerVersion) -> str | None:
+    """Versão da documentação do servidor conectado: "17" (PostgreSQL) ou "8.4" (MySQL)."""
+    if version.product == "mariadb":
+        return None
+    if version.engine == "postgresql":
+        return str(version.major)
+    return f"{version.major}.{version.minor}"
 
-    O pacote traz os links da 8.4. Conectado num 8.0, a regra que vale nas duas versões troca
-    `/refman/8.4/` por `/refman/8.0/` (e `MySQL 8.4:` no título); regra só da 8.4 mantém os seus.
+
+def _target_key(value: str) -> tuple[int, ...]:
+    return tuple(int(p) for p in value.split("."))
+
+
+def doc_links(rule: Mapping[str, Any], doc_version: str | None) -> list[DocLink]:
+    """Links da regra; apontam para a documentação da versão conectada.
+
+    O pacote traz os links da PostgreSQL 17 (`/docs/17/`, título `PostgreSQL 17:`) e da MySQL 8.4
+    (`/refman/8.4/`, título `MySQL 8.4:`). Conectado numa versão com documentação oficial
+    (PostgreSQL 15 a 19; MySQL 8.0, 8.4, 9.7 e 26.10), a troca é feita no endereço e no título.
+    Versões intermediárias (nearest) e regra cuja versão mínima é maior que a conectada mantêm
+    os links do pacote. `doc_version` é "17" para PostgreSQL e "8.4" para MySQL.
     """
     links: list[DocLink] = [
         {"url": d["url"], "title": d.get("title", d["url"])} for d in rule["docs"]
     ]
-    if rule["engine"] != "mysql" or mysql_version not in _MYSQL_DOC_VERSIONS:
+    if doc_version is None:
         return links
-    versions = rule.get("versions", {})
-    low = versions.get("min", "8.0")
-    if mysql_version == "8.4" or tuple(map(int, low.split("."))) > (8, 0):
+    if rule["engine"] == "postgresql":
+        if doc_version not in _PG_DOC_VERSIONS:
+            return links
+        old_url, old_title = "/docs/17/", "PostgreSQL 17:"
+        new_url, new_title = f"/docs/{doc_version}/", f"PostgreSQL {doc_version}:"
+    else:
+        if doc_version not in _MYSQL_DOC_VERSIONS:
+            return links
+        old_url, old_title = "/refman/8.4/", "MySQL 8.4:"
+        new_url, new_title = f"/refman/{doc_version}/", f"MySQL {doc_version}:"
+    low = rule.get("versions", {}).get("min")
+    if (low is not None and _target_key(low) > _target_key(doc_version)) or old_url == new_url:
         return links
     return [
         {
-            "url": d["url"].replace("/refman/8.4/", f"/refman/{mysql_version}/"),
-            "title": d["title"].replace("MySQL 8.4:", f"MySQL {mysql_version}:"),
+            "url": d["url"].replace(old_url, new_url),
+            "title": d["title"].replace(old_title, new_title),
         }
         for d in links
     ]
@@ -244,7 +270,7 @@ def _finding(
     row: Mapping[str, Any],
     language: str,
     limits: Mapping[str, float] | None = None,
-    mysql_version: str | None = None,
+    doc_version: str | None = None,
 ) -> Finding:
     values = {k: format_value(v) for k, v in row.items()}
     explanation = rule["explanation"][language]
@@ -272,7 +298,7 @@ def _finding(
         },
         "suggested_sql": fill(sql["sql"], values, rule["engine"]) if sql else None,
         "suggested_sql_kind": sql["kind"] if sql else None,
-        "docs": doc_links(rule, mysql_version),
+        "docs": doc_links(rule, doc_version),
         "limits": dict(limits or {}),
     }
 
@@ -297,7 +323,7 @@ def run_rule(
     """
     rule, used = resolve_limits(rule, limits)
     version = session.server_version
-    mysql_version = f"{version.major}.{version.minor}" if version.product == "mysql" else None
+    doc_version = _doc_version(version)
     result = session.query(rule["query"]["sql"])
     missing = [c for c in rule["query"]["columns"] if c not in result.columns]
     if missing:
@@ -311,7 +337,7 @@ def run_rule(
     try:
         for row in result.dicts():
             if all_match(row, conditions):
-                findings.append(_finding(rule, row, language, used, mysql_version))
+                findings.append(_finding(rule, row, language, used, doc_version))
                 if len(findings) >= MAX_FINDINGS_PER_RULE:
                     break
     except (KeyError, TypeError, ValueError) as exc:

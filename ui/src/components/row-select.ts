@@ -1,3 +1,5 @@
+import { createRowAnnouncer } from "./row-announcer";
+
 /**
  * Seleção de linha de uma grade: clique seleciona, setas movem, Esc limpa.
  * A tabela é refeita a cada leitura; `select` guarda a chave e remarca a linha na nova tabela.
@@ -5,6 +7,11 @@
 export interface RowSelection {
   /** Liga a seleção na tabela recém-montada e remarca a linha selecionada, se ela ainda existir. */
   attach(table: HTMLTableElement): void;
+  /**
+   * Depois de trocar só as linhas da tabela (sem refazê-la): remarca a linha selecionada.
+   * Devolve `kept` se ela ainda existe, `gone` se sumiu (a seleção continua guardada) e `none` sem seleção.
+   */
+  sync(): "kept" | "gone" | "none";
   /** Seleciona pela chave (null limpa). */
   select(key: string | null): void;
   selected(): string | null;
@@ -15,6 +22,13 @@ const INTERACTIVE = "button, a, input, select, textarea, label";
 export function rowSelection(keyOf: (row: HTMLTableRowElement) => string | undefined, onSelect: (key: string | null, row: HTMLTableRowElement | null) => void): RowSelection {
   let current: string | null = null;
   let table: HTMLTableElement | null = null;
+  // A linha escolhida é anunciada ao leitor de tela; a região fica logo depois da tabela
+  const announcer = createRowAnnouncer();
+  const announce = (): void => {
+    if (table && announcer.root.previousElementSibling !== table) table.after(announcer.root);
+    const list = rows();
+    announcer.announce(list.find((r) => keyOf(r) === current) ?? null, list);
+  };
 
   const rows = (): HTMLTableRowElement[] => [...(table?.tBodies[0]?.rows ?? [])].filter((r) => keyOf(r) !== undefined);
 
@@ -39,11 +53,15 @@ export function rowSelection(keyOf: (row: HTMLTableRowElement) => string | undef
         if (target.closest(INTERACTIVE)) return;
         const row = target.closest("tbody tr") as HTMLTableRowElement | null;
         const key = row ? keyOf(row) : undefined;
-        if (key !== undefined) api.select(key);
+        if (key !== undefined) {
+          api.select(key);
+          announce();
+        }
       });
       table.addEventListener("keydown", (event) => {
         if (event.key === "Escape") {
           api.select(null);
+          announce();
           return;
         }
         if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -55,6 +73,7 @@ export function rowSelection(keyOf: (row: HTMLTableRowElement) => string | undef
         const key = keyOf(list[next] as HTMLTableRowElement);
         if (key !== undefined) api.select(key);
         list[next]?.scrollIntoView?.({ block: "nearest" });
+        announce();
       });
       if (current === null) return;
       const row = mark();
@@ -66,6 +85,10 @@ export function rowSelection(keyOf: (row: HTMLTableRowElement) => string | undef
         current = null;
         onSelect(null, null);
       }
+    },
+    sync() {
+      if (current === null) return "none";
+      return mark() ? "kept" : "gone";
     },
     select(key) {
       current = key;

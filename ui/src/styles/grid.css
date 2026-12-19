@@ -1,0 +1,451 @@
+/* Aparência do componente de grade único, revisada na cabeçalho legível, linhas
+   compactas, números alinhados, barra de paginação com controles do mesmo tamanho. */
+
+.dg-toolbar {
+  gap: 6px;
+  min-height: var(--control-h-sm);
+}
+
+/* Colunas e Restaurar: mesma altura dos controles de página; Restaurar é ação de apoio,
+   sem caixa, para não competir com Colunas */
+.dg-columns-btn[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.dg-reset {
+  margin-left: -2px;
+}
+
+.dg-toolbar .spacer {
+  flex: 1;
+}
+
+.dg-info {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dg-size {
+  height: var(--control-h-sm);
+  padding: 0 28px 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background-color: var(--surface-card);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.dg-size:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.dg-prev,
+.dg-next {
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  padding: 0;
+  justify-content: center;
+}
+
+.dg-page-text {
+  min-width: 76px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.dg-scroll {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--surface-panel);
+}
+
+.dg-table {
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.dg-table th,
+.dg-table td {
+  padding: 8px 12px;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.dg-table thead th {
+  padding-top: 9px;
+  padding-bottom: 9px;
+  background: var(--surface-card);
+  border-bottom: 1px solid var(--border-strong);
+  white-space: nowrap;
+}
+
+.dg-table thead .ti-sort {
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+}
+
+.dg-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.dg-table tbody tr:nth-child(even) {
+  background: rgba(148, 163, 184, 0.035);
+}
+
+.dg-table tbody tr:hover {
+  background: var(--surface-hover);
+}
+
+.dg-table tbody tr.row-selected,
+.dg-table tbody tr.row-selected:hover {
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.dg-table td:first-child {
+  white-space: nowrap;
+}
+
+.dg-empty {
+  padding: 28px 16px;
+}
+
+/* Botões dentro das linhas: menores, para a linha da grade não crescer */
+.dg-table .btn-small {
+  min-height: var(--control-h-xs);
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+/* Escolha de colunas: lista com a mesma letra da barra, linhas com área de clique cheia */
+.dg-chooser {
+  gap: 0;
+  min-width: 220px;
+  padding: 4px;
+  font-size: 13px;
+}
+
+.dg-chooser-item {
+  min-height: var(--control-h-sm);
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.dg-chooser-item:hover {
+  background: var(--surface-hover);
+}
+
+/* Células com mais de uma informação ficam em linha, para a linha da tabela não crescer em altura */
+.dg-table .ti-quality {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.dg-table .ti-quality-count {
+  margin-right: 0;
+}
+
+.dg-table .ti-quality-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dg-table .ti-flag-cell {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+
+.dg-table .session-actions {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+/* Uma linha só por célula: o texto longo ganha reticências (o valor inteiro está na Inspeção e no title) */
+.dg-table .ti-quality {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.dg-table .ti-quality-item {
+  min-width: 0;
+}
+
+.dg-table .ti-quality-title,
+.dg-table .ti-flag-cell > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dg-table .ti-flag-cell {
+  flex-wrap: nowrap;
+  max-width: 100%;
+}
+
+/* com uma página só, setas e "Página 1 de 1" somem; sem linhas, a contagem "0–0 de 0" também
+   (a tabela já diz "Nenhuma linha") */
+.data-grid[data-pages="one"] .dg-prev,
+.data-grid[data-pages="one"] .dg-next,
+.data-grid[data-pages="one"] .dg-page-text,
+.data-grid[data-empty="true"] .dg-info {
+  display: none;
+}
+
+/* a grade já tem a própria caixa (.dg-scroll). O invólucro antigo das tabelas (.ti-table-wrap)
+   desenhava uma segunda borda em volta da barra e da tabela, com a barra encostada na borda. */
+.ti-table-wrap:has(> .data-grid) {
+  max-height: none;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+}
+
+.ti-table-wrap > .data-grid .dg-scroll {
+  max-height: max(280px, calc(100vh - 330px));
+}
+
+.dg-table td.dg-empty {
+  padding: 28px 16px;
+  text-align: center;
+}
+
+/* A barra vira o cabeçalho da caixa da grade. Antes ela flutuava acima da tabela,
+   encostada nas bordas e nos controles vizinhos. Agora: uma caixa só (barra + tabela), respiro interno
+   de 8 x 10 px, e três grupos com espaço entre eles: colunas, contagem com itens por página, páginas. */
+.data-grid {
+  gap: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--surface-panel);
+}
+
+.data-grid > .dg-toolbar {
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.data-grid > .dg-scroll {
+  border: 0;
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+
+.dg-columns + .dg-reset {
+  margin-left: 0;
+}
+
+.dg-info {
+  margin-right: 4px;
+  color: var(--text-secondary);
+}
+
+.dg-size {
+  margin-right: 8px;
+}
+
+.dg-page-text {
+  min-width: 0;
+  padding: 0 6px;
+}
+
+.dg-prev,
+.dg-next {
+  border-color: transparent;
+  background: transparent;
+}
+
+.dg-prev:hover:not(:disabled),
+.dg-next:hover:not(:disabled) {
+  border-color: var(--border-subtle);
+}
+
+.dg-prev:disabled,
+.dg-next:disabled {
+  opacity: 0.35;
+}
+
+/* cabeçalho da tabela sem o canto arredondado próprio, já que a caixa é da grade */
+.data-grid .dg-table thead th {
+  border-top: 0;
+}
+
+.data-grid[data-pages="one"] .dg-size {
+  margin-right: 0;
+}
+
+/* Exportar: mesmo jeito de Colunas; o menu tem duas opções, CSV e Excel */
+.dg-export {
+  position: relative;
+}
+
+.dg-export[hidden] {
+  display: none;
+}
+
+.dg-export-btn[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.dg-export-menu {
+  min-width: 160px;
+}
+
+.dg-export-item {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-h-sm);
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dg-export-item:hover,
+.dg-export-item:focus-visible {
+  background: var(--surface-hover);
+}
+
+/* Exportar no resultado do Editor SQL fica no fim da barra; no histórico de clientes, ao lado do título */
+.sql-grid-tools .dg-export {
+  margin-left: auto;
+}
+
+.sql-grid-tools .dg-export-menu,
+.client-history-table-head .dg-export-menu {
+  position-area: block-end span-inline-start;
+}
+
+/* Painéis suspensos ancorados ao botão que os abre (anchor positioning): embaixo, alinhados
+   ao começo (ou ao fim) do botão; sem espaço, viram para cima e/ou para o outro lado. */
+.anchored {
+  inset: auto;
+  margin: 4px 0;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+}
+
+.anchored-start {
+  position-area: block-end span-inline-end;
+}
+
+.anchored-end {
+  position-area: block-end span-inline-start;
+}
+
+.client-history-table-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Dica que o teclado alcança: popover="hint" ancorado no gatilho */
+.hint {
+  max-width: min(520px, 90vw);
+  max-height: 40vh;
+  padding: 6px 10px;
+  overflow: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-card);
+  color: var(--text-primary);
+  box-shadow: 0 8px 24px rgba(2, 6, 23, 0.5);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.hint-sql {
+  font-family: var(--font-mono, monospace);
+}
+
+/* a grade se ajusta ao espaço que sobra para ela (container .data-grid), não à janela. Com a
+   Inspeção aberta ao lado, os cabeçalhos quebram em várias linhas e as colunas numéricas ficam
+   da largura do número: a tabela fica bem mais estreita. Só as linhas com
+   problema ganham uma segunda linha de texto. */
+.data-grid {
+  container: grid / inline-size;
+}
+
+@container grid (max-width: 1400px) {
+  /* .data-grid na frente: ganha de .ti-table .num, que deixa os números em uma linha só. */
+  .data-grid .dg-table thead th {
+    white-space: normal;
+    vertical-align: middle;
+  }
+
+  /* Problemas quebra o texto em até duas linhas, em vez de alargar a tabela. */
+  .data-grid .dg-table .ti-quality-item {
+    white-space: normal;
+  }
+
+  .data-grid .dg-table .ti-quality-title {
+    min-width: 9em;
+    max-width: 14em;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+}
+
+/* título de coluna centralizado na horizontal e na vertical em todas as tabelas do app
+   (grades, resultados do SQL, Acessos, histórico, auditoria). Os seletores repetem os que
+   alinhavam à esquerda ou à direita (.ti-table th, .ti-table .num, .audit-trail-diff th…) com
+   thead na frente, para ganhar deles. As células de dados seguem como estavam: texto à
+   esquerda e números à direita. */
+.ti-table thead th,
+.ti-table thead th.num,
+.data-grid .dg-table thead th,
+.client-history-table thead th.num,
+.am-table thead th,
+.sql-grid thead th,
+.audit-trail-diff thead th {
+  text-align: center;
+  vertical-align: middle;
+}
+
+/* o botão de ordenar ocupa a célula e centraliza o texto (também quando quebra em duas linhas) */
+.ti-table thead .ti-sort {
+  justify-content: center;
+  width: 100%;
+  text-align: center;
+}
+
+/* selo de severidade ao lado de outro valor na mesma célula (Bloqueios: "Crítico" + sessão).
+   Os dois ficam numa linha, centralizados na altura um do outro e da linha da tabela; antes o selo
+   (inline-flex, com padding) e o id ficavam em linhas de base diferentes e o selo subia. Qualquer
+   célula de grade que junte um selo com outro valor segue a mesma regra, mesmo sem a classe. */
+.cell-badge,
+.dg-table td > span:has(> .severity) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.dg-table td .severity {
+  vertical-align: middle;
+}

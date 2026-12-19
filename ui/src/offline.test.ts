@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// A interface precisa funcionar sem internet (ADR-005, ADR-011): nada de CDN nos fontes.
+// A interface precisa funcionar sem internet (ADR-005; ADR-011): nada de CDN nos fontes.
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);

@@ -1,0 +1,47 @@
+{
+  "id": "postgresql.audit.application_name_missing",
+  "engine": "postgresql",
+  "versions": {
+    "min": "15",
+    "max": "19"
+  },
+  "area": "audit",
+  "audit_questions": [
+    "where"
+  ],
+  "title": {
+    "pt": "Aplicação conectada sem application_name",
+    "en": "Application connected without application_name"
+  },
+  "technical_term": "application_name",
+  "query": {
+    "sql": "SELECT usename AS role_name, coalesce(client_addr::text, 'local') AS client, count(*) AS sessions FROM pg_stat_activity WHERE backend_type = 'client backend' AND usename IS NOT NULL AND application_name = '' AND pid <> pg_backend_pid() GROUP BY usename, coalesce(client_addr::text, 'local') ORDER BY count(*) DESC, usename, client",
+    "columns": [
+      "role_name",
+      "client",
+      "sessions"
+    ]
+  },
+  "finding": {
+    "object": "{role_name} @ {client}"
+  },
+  "severity": "info",
+  "explanation": {
+    "pt": "{sessions} sessão(ões) da conta {role_name}, vindas de {client}, não informam application_name. Sem esse nome, o log e a auditoria não dizem qual programa fez a ação, só o endereço de onde ela veio.",
+    "en": "{sessions} session(s) of account {role_name}, from {client}, do not set application_name. Without that name, the log and the audit do not say which program did the action, only the address it came from."
+  },
+  "suggestion": {
+    "pt": "Configure o nome da aplicação na conexão (parâmetro application_name na string de conexão ou no driver) e inclua %a no log_line_prefix para ele aparecer no log.",
+    "en": "Set the application name on the connection (the application_name parameter in the connection string or driver) and include %a in log_line_prefix so it shows up in the log."
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/runtime-config-logging.html#GUC-APPLICATION-NAME",
+      "title": "PostgreSQL 17: application_name"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/libpq-connect.html#LIBPQ-CONNECT-APPLICATION-NAME",
+      "title": "PostgreSQL 17: libpq: application_name"
+    }
+  ]
+}

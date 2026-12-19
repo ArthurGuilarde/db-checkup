@@ -1,0 +1,55 @@
+{
+  "id": "postgresql.audit.server_audit_missing",
+  "engine": "postgresql",
+  "versions": {
+    "min": "15",
+    "max": "19"
+  },
+  "area": "audit",
+  "audit_questions": [
+    "what",
+    "result"
+  ],
+  "title": {
+    "pt": "pgaudit não está ativo e configurado",
+    "en": "pgaudit is not active and configured"
+  },
+  "technical_term": "pgaudit",
+  "query": {
+    "sql": "SELECT CASE WHEN ',' || replace(current_setting('shared_preload_libraries'), ' ', '') || ',' NOT LIKE '%,pgaudit,%' THEN 'not_loaded' WHEN coalesce(nullif(replace(current_setting('pgaudit.log', true), ' ', ''), ''), 'none') = 'none' THEN 'not_configured' ELSE 'ok' END AS state, current_setting('shared_preload_libraries') AS preload, coalesce(current_setting('pgaudit.log', true), '') AS pgaudit_log",
+    "columns": [
+      "state",
+      "preload",
+      "pgaudit_log"
+    ]
+  },
+  "finding": {
+    "object": "pgaudit ({state})",
+    "conditions": [
+      {
+        "column": "state",
+        "op": "ne",
+        "value": "ok"
+      }
+    ]
+  },
+  "severity": "warning",
+  "explanation": {
+    "pt": "O pgaudit não está pronto: situação \"{state}\" (shared_preload_libraries = {preload}; pgaudit.log = {pgaudit_log}). Sem uma extensão de auditoria, o PostgreSQL não registra de forma confiável o que cada sessão executou (\"o quê\") nem se deu certo ou falhou (\"resultado\"): o log comum não cobre comandos de leitura nem de alteração de privilégios.",
+    "en": "pgaudit is not ready: state \"{state}\" (shared_preload_libraries = {preload}; pgaudit.log = {pgaudit_log}). Without an audit extension, PostgreSQL does not reliably record what each session ran (\"what\") or whether it succeeded or failed (\"result\"): the plain log covers neither reads nor privilege changes."
+  },
+  "suggestion": {
+    "pt": "Instale o pacote pgaudit, inclua pgaudit em shared_preload_libraries (exige reiniciar o servidor), rode CREATE EXTENSION pgaudit e defina pgaudit.log (por exemplo, write, ddl, role). O DB-Checkup guia isso na implantação da auditoria; o reinício precisa ser feito por você.",
+    "en": "Install the pgaudit package, add pgaudit to shared_preload_libraries (requires a server restart), run CREATE EXTENSION pgaudit and set pgaudit.log (for example write, ddl, role). DB-Checkup guides this in the audit rollout; the restart has to be done by you."
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-SHARED-PRELOAD-LIBRARIES",
+      "title": "PostgreSQL 17: shared_preload_libraries"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/runtime-config-logging.html#RUNTIME-CONFIG-LOGGING-WHAT",
+      "title": "PostgreSQL 17: What to Log"
+    }
+  ]
+}

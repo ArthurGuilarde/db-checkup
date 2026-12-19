@@ -9,4 +9,14 @@ try:
 except PackageNotFoundError:  # pragma: no cover - rodando sem instalar (ex.: executável)
     __version__ = "0.0.0"
 
-__all__ = ["APP_NAME", "__version__"]
+__all__ = [
+    "APP_NAME",
+    "ActorCount",
+    "EventCount",
+    "TimelinePoint",
+    "TimelineResult",
+    "__version__",
+    "bucket_seconds_for",
+    "build_listen_report",
+    "build_timeline",
+]

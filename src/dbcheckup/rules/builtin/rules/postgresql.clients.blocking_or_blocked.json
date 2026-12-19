@@ -1,0 +1,110 @@
+{
+  "id": "postgresql.clients.blocking_or_blocked",
+  "engine": "postgresql",
+  "versions": {
+    "min": "15",
+    "max": "19"
+  },
+  "area": "clients",
+  "title": {
+    "pt": "Sessão bloqueando ou bloqueada por outra",
+    "en": "Session blocking or blocked by another"
+  },
+  "technical_term": "pg_blocking_pids()",
+  "query": {
+    "sql": "WITH edges AS (SELECT a.pid AS blocked, bp.pid AS blocker, greatest(0, extract(epoch FROM now() - coalesce((SELECT l.waitstart FROM pg_catalog.pg_locks l WHERE l.pid = a.pid AND NOT l.granted LIMIT 1), a.query_start, a.state_change)))::bigint AS wait_seconds FROM pg_catalog.pg_stat_activity a CROSS JOIN LATERAL unnest(pg_catalog.pg_blocking_pids(a.pid)) AS bp(pid) WHERE a.backend_type = 'client backend') SELECT a.pid AS pid, coalesce(a.usename, '—') AS user_name, coalesce(nullif(a.application_name, ''), '—') AS app, coalesce(host(a.client_addr), 'local') AS client_addr, coalesce(a.datname, '—') AS database_name, coalesce(a.state, '—') AS state, left(coalesce(a.query, ''), 2000) AS query, greatest(0, extract(epoch FROM now() - coalesce(a.xact_start, a.state_change)))::bigint AS xact_seconds, (SELECT count(*) FROM edges e WHERE e.blocker = a.pid)::bigint AS blocked_count, (SELECT count(*) FROM edges e WHERE e.blocked = a.pid)::bigint AS blocker_count, (SELECT coalesce(max(e.wait_seconds), 0) FROM edges e WHERE e.blocked = a.pid OR e.blocker = a.pid)::bigint AS wait_seconds, coalesce((SELECT string_agg(DISTINCT CASE WHEN e.blocker = a.pid THEN e.blocked ELSE e.blocker END::text, ', ') FROM edges e WHERE e.blocked = a.pid OR e.blocker = a.pid), '—') AS related_pids FROM pg_catalog.pg_stat_activity a WHERE a.backend_type = 'client backend' AND a.pid <> pg_catalog.pg_backend_pid() AND EXISTS (SELECT 1 FROM edges e WHERE e.blocked = a.pid OR e.blocker = a.pid) ORDER BY wait_seconds DESC, a.pid",
+    "columns": [
+      "pid",
+      "user_name",
+      "app",
+      "client_addr",
+      "database_name",
+      "state",
+      "query",
+      "xact_seconds",
+      "blocked_count",
+      "blocker_count",
+      "wait_seconds",
+      "related_pids"
+    ]
+  },
+  "finding": {
+    "object": "{pid} · {user_name}@{client_addr} · {app}",
+    "conditions": [
+      {
+        "column": "wait_seconds",
+        "op": "gte",
+        "param": "lock_session_min_seconds"
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "wait_seconds",
+          "op": "gte",
+          "param": "lock_wait_critical_seconds"
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "lock_session_min_seconds",
+      "label": {
+        "pt": "Sessão em espera por bloqueio: avisar a partir de (s)",
+        "en": "Session waiting on a lock: warn from (s)"
+      },
+      "explanation": {
+        "pt": "Espera por um bloqueio (ou bloqueio causando espera) por mais tempo que isso vira achado.",
+        "en": "Waiting on a lock (or holding one that makes others wait) for longer than this becomes a finding."
+      },
+      "group": "locks",
+      "unit": "s",
+      "default": 5,
+      "min": 0,
+      "max": 86400
+    },
+    {
+      "id": "lock_wait_critical_seconds",
+      "label": {
+        "pt": "Espera por bloqueio: crítico a partir de (s)",
+        "en": "Lock wait: critical from (s)"
+      },
+      "explanation": {
+        "pt": "Esperar por um bloqueio por mais tempo que isso vira crítico.",
+        "en": "Waiting on a lock for longer than this becomes critical."
+      },
+      "group": "locks",
+      "unit": "s",
+      "default": 60,
+      "min": 1,
+      "max": 86400
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {pid} ({user_name}, {app}, de {client_addr}, banco {database_name}) está envolvida num bloqueio há {wait_seconds} s: bloqueia {blocked_count} sessão(ões) e é bloqueada por {blocker_count}. Sessões relacionadas: {related_pids}. Quem bloqueia segura um bloqueio (uma linha, uma tabela) que a outra precisa; quem é bloqueada fica parada até a primeira terminar. Consulta: {query}",
+    "en": "Session {pid} ({user_name}, {app}, from {client_addr}, database {database_name}) has been involved in a lock for {wait_seconds} s: it blocks {blocked_count} session(s) and is blocked by {blocker_count}. Related sessions: {related_pids}. The blocking side holds a lock (a row, a table) that the other needs; the blocked side stays stopped until the first finishes. Query: {query}"
+  },
+  "suggestion": {
+    "pt": "Veja quem está na ponta da fila (a sessão que bloqueia e não é bloqueada) e por que ela não termina: normalmente uma transação esquecida aberta. Termine a transação dela (COMMIT ou ROLLBACK) ou, em último caso, encerre a sessão. A tela Bloqueios mostra a cadeia completa.",
+    "en": "Find who is at the head of the queue (the session that blocks and is not blocked) and why it does not finish: usually a forgotten open transaction. End its transaction (COMMIT or ROLLBACK) or, as a last resort, end the session. The Locks screen shows the full chain."
+  },
+  "suggested_sql": {
+    "sql": "SELECT pid, pg_blocking_pids(pid) AS blocked_by, state, wait_event_type, wait_event, query FROM pg_stat_activity WHERE pid = {pid};",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW",
+      "title": "PostgreSQL 17: pg_stat_activity"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/functions-info.html#FUNCTIONS-INFO-SESSION-TABLE",
+      "title": "PostgreSQL 17: pg_blocking_pids"
+    }
+  ]
+}

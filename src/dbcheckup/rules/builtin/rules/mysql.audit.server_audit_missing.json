@@ -1,0 +1,56 @@
+{
+  "id": "mysql.audit.server_audit_missing",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "26.10"
+  },
+  "area": "audit",
+  "audit_questions": [
+    "what",
+    "result"
+  ],
+  "title": {
+    "pt": "Auditoria do servidor não está ativa e configurada",
+    "en": "Server audit is not active and configured"
+  },
+  "technical_term": "audit_log",
+  "query": {
+    "sql": "SELECT (SELECT COUNT(*) FROM information_schema.plugins WHERE plugin_status = 'ACTIVE' AND plugin_type = 'AUDIT' AND LOWER(plugin_name) LIKE '%audit%') AS audit_plugins, (SELECT COUNT(*) FROM performance_schema.global_variables WHERE variable_name LIKE 'audit\\\\_log%') AS audit_variables, COALESCE((SELECT variable_value FROM performance_schema.global_variables WHERE variable_name = 'audit_log_policy'), '') AS audit_log_policy, CASE WHEN (SELECT COUNT(*) FROM information_schema.plugins WHERE plugin_status = 'ACTIVE' AND plugin_type = 'AUDIT' AND LOWER(plugin_name) LIKE '%audit%') = 0 AND (SELECT COUNT(*) FROM performance_schema.global_variables WHERE variable_name LIKE 'audit\\\\_log%') = 0 THEN 'not_installed' WHEN COALESCE((SELECT variable_value FROM performance_schema.global_variables WHERE variable_name = 'audit_log_policy'), '') = 'NONE' THEN 'not_configured' ELSE 'ok' END AS state",
+    "columns": [
+      "audit_plugins",
+      "audit_variables",
+      "audit_log_policy",
+      "state"
+    ]
+  },
+  "finding": {
+    "object": "audit_log ({state})",
+    "conditions": [
+      {
+        "column": "state",
+        "op": "ne",
+        "value": "ok"
+      }
+    ]
+  },
+  "severity": "warning",
+  "explanation": {
+    "pt": "A auditoria do servidor não está pronta: situação \"{state}\" (plugins de auditoria ativos: {audit_plugins}; audit_log_policy = {audit_log_policy}). Sem um plugin ou componente de auditoria, o MySQL não registra de forma confiável o que cada conta executou (\"o quê\") nem o resultado, e o general log pesa demais para ficar ligado sempre.",
+    "en": "Server audit is not ready: state \"{state}\" (active audit plugins: {audit_plugins}; audit_log_policy = {audit_log_policy}). Without an audit plugin or component, MySQL does not reliably record what each account ran (\"what\") or the result, and the general log is too heavy to leave on."
+  },
+  "suggestion": {
+    "pt": "Instale um plugin de auditoria (MySQL Enterprise Audit, ou o audit_log do Percona Server, ou outro compatível) e defina a política para registrar conexões e comandos. O DB-Checkup guia isso na implantação da auditoria; instalar o plugin pode exigir acesso ao servidor e reinício.",
+    "en": "Install an audit plugin (MySQL Enterprise Audit, Percona Server's audit_log, or another compatible one) and set the policy to record connections and statements. DB-Checkup guides this in the audit rollout; installing the plugin may need server access and a restart."
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/audit-log.html",
+      "title": "MySQL 8.4: MySQL Enterprise Audit"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/audit-log-reference.html",
+      "title": "MySQL 8.4: Audit Log Reference"
+    }
+  ]
+}

@@ -30,6 +30,8 @@ services:
 
   mysql:
     image: mysql:8.4.13
+    # o dbcheckup cria gatilhos da trilha sem SUPER (o log binário vem ligado por padrão)
+    command: --log-bin-trust-function-creators=1
     environment:
       MYSQL_ROOT_PASSWORD: dbcheckup
       MYSQL_USER: dbcheckup
@@ -50,6 +52,8 @@ services:
   mysql80:
     profiles: ["extra"]
     image: mysql:8.0
+    # o dbcheckup cria gatilhos da trilha sem SUPER (o log binário vem ligado por padrão)
+    command: --log-bin-trust-function-creators=1
     environment:
       MYSQL_ROOT_PASSWORD: dbcheckup
       MYSQL_USER: dbcheckup
@@ -57,6 +61,118 @@ services:
       MYSQL_DATABASE: shop
     ports:
       - "127.0.0.1:53307:3306"
+    volumes:
+      - ./mysql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -h 127.0.0.1 -udbcheckup -pdbcheckup shop -NBe 'select 1 from testenv_ready' 2>/dev/null | grep -q 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 80
+
+  # as demais versões suportadas. Portas: PG 15 55433, 16 55434, 18 55435,
+  # 19 55436; MySQL 8.0 53307, 9.7 53308, 26.10 53309.
+  postgres15:
+    profiles: ["extra"]
+    image: postgres:15
+    environment:
+      POSTGRES_USER: dbcheckup
+      POSTGRES_PASSWORD: dbcheckup
+      POSTGRES_DB: shop
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "track_io_timing=on", "-c", "logging_collector=on"]
+    ports:
+      - "127.0.0.1:55433:5432"
+    volumes:
+      - ./postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dbcheckup -d shop && psql -U dbcheckup -d shop -tAc 'select 1 from testenv_ready' | grep -q 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+
+  postgres16:
+    profiles: ["extra"]
+    image: postgres:16
+    environment:
+      POSTGRES_USER: dbcheckup
+      POSTGRES_PASSWORD: dbcheckup
+      POSTGRES_DB: shop
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "track_io_timing=on", "-c", "logging_collector=on"]
+    ports:
+      - "127.0.0.1:55434:5432"
+    volumes:
+      - ./postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dbcheckup -d shop && psql -U dbcheckup -d shop -tAc 'select 1 from testenv_ready' | grep -q 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+
+  postgres18:
+    profiles: ["extra"]
+    image: postgres:18
+    environment:
+      POSTGRES_USER: dbcheckup
+      POSTGRES_PASSWORD: dbcheckup
+      POSTGRES_DB: shop
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "track_io_timing=on", "-c", "logging_collector=on"]
+    ports:
+      - "127.0.0.1:55435:5432"
+    volumes:
+      - ./postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dbcheckup -d shop && psql -U dbcheckup -d shop -tAc 'select 1 from testenv_ready' | grep -q 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+
+  postgres19:
+    profiles: ["extra"]
+    image: postgres:19
+    environment:
+      POSTGRES_USER: dbcheckup
+      POSTGRES_PASSWORD: dbcheckup
+      POSTGRES_DB: shop
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "track_io_timing=on", "-c", "logging_collector=on"]
+    ports:
+      - "127.0.0.1:55436:5432"
+    volumes:
+      - ./postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dbcheckup -d shop && psql -U dbcheckup -d shop -tAc 'select 1 from testenv_ready' | grep -q 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+
+  mysql97:
+    profiles: ["extra"]
+    image: mysql:9.7
+    command: --log-bin-trust-function-creators=1
+    environment:
+      MYSQL_ROOT_PASSWORD: dbcheckup
+      MYSQL_USER: dbcheckup
+      MYSQL_PASSWORD: dbcheckup
+      MYSQL_DATABASE: shop
+    ports:
+      - "127.0.0.1:53308:3306"
+    volumes:
+      - ./mysql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -h 127.0.0.1 -udbcheckup -pdbcheckup shop -NBe 'select 1 from testenv_ready' 2>/dev/null | grep -q 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 80
+
+  mysql2610:
+    profiles: ["extra"]
+    image: mysql:26.10
+    command: --log-bin-trust-function-creators=1
+    environment:
+      MYSQL_ROOT_PASSWORD: dbcheckup
+      MYSQL_USER: dbcheckup
+      MYSQL_PASSWORD: dbcheckup
+      MYSQL_DATABASE: shop
+    ports:
+      - "127.0.0.1:53309:3306"
     volumes:
       - ./mysql:/docker-entrypoint-initdb.d:ro
     healthcheck:

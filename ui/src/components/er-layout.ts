@@ -6,7 +6,7 @@ export const ROW_HEIGHT = 22;
 /** Colunas mostradas no cartão; o resto vira "+N colunas" (o painel mostra todas). */
 export const MAX_CARD_COLUMNS = 14;
 const CARD_PADDING = 6;
-const COLUMN_GAP = 140;
+const COLUMN_GAP = 110;
 const ROW_GAP = 36;
 const GRID_GAP = 40;
 
@@ -65,7 +65,7 @@ export function autoLayout(nodes: LayoutNode[], edges: LayoutEdge[]): Record<str
   for (const [child, parent] of useful) parentsOf.set(child, [...(parentsOf.get(child) ?? []), parent]);
 
   const columns: string[][] = [];
-  for (const node of [...nodes].sort((a, b) => a.key.localeCompare(b.key))) {
+  for (const node of nodes.toSorted((a, b) => a.key.localeCompare(b.key))) {
     if (!linked.has(node.key)) continue;
     const d = depth.get(node.key) ?? 0;
     (columns[d] ??= []).push(node.key);
@@ -80,7 +80,7 @@ export function autoLayout(nodes: LayoutNode[], edges: LayoutEdge[]): Record<str
       const ys = (parentsOf.get(key) ?? []).map((p) => centerY.get(p)).filter((y): y is number => y !== undefined);
       return ys.length ? ys.reduce((a, b) => a + b, 0) / ys.length : 0;
     };
-    const ordered = index === 0 ? keys : [...keys].sort((a, b) => average(a) - average(b) || a.localeCompare(b));
+    const ordered = index === 0 ? keys : keys.toSorted((a, b) => average(a) - average(b) || a.localeCompare(b));
     let y = 0;
     const x = index * (CARD_WIDTH + COLUMN_GAP);
     for (const key of ordered) {

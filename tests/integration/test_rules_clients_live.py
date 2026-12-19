@@ -86,8 +86,9 @@ def _wait(check: Callable[[], Any], timeout: float = 8.0) -> Any:
 def test_rules_run_clean_without_scenarios(session: Session) -> None:
     result = run_rules(session, _rules(session), language="pt")
     assert result["errors"] == []
-    # PostgreSQL: consultas longas e sessão parada; MySQL ganha a de transação em rollback
-    assert result["rules_run"] == (3 if session.server_version.engine == "mysql" else 2)
+    # PostgreSQL: 2 antigas (consulta longa, sessão parada) + 4 novas; MySQL ganha a de rollback
+    # E a de transação grande
+    assert result["rules_run"] == (8 if session.server_version.engine == "mysql" else 6)
 
 
 def test_idle_in_transaction_is_listed_and_found(session: Session, any_db: SampleDatabase) -> None:

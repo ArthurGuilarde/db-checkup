@@ -32,3 +32,19 @@ export function querySummary(query: string, max = 90): string {
 export function isQueryKey(key: string): boolean {
   return key === "query" || key.endsWith("_query");
 }
+
+/** Valor que não diz nada: vazio, só espaços ou o "—" de "sem valor". */
+export function isBlankValue(value: string | null | undefined): boolean {
+  const text = (value ?? "").trim();
+  return text === "" || text === "—";
+}
+
+/**
+ * Junta nomes técnicos com " · " pulando os vazios: "psql · shop" em vez de "— · shop" ou
+ * "psql · —". Sem nenhum valor, devolve só `empty` (o "—" uma vez, por padrão).
+ */
+export function joinTechNames(values: (string | null | undefined)[], empty: Node | string = "—"): (Node | string)[] {
+  const filled = values.filter((value): value is string => !isBlankValue(value));
+  if (!filled.length) return [empty];
+  return filled.flatMap((value, index) => (index === 0 ? [techName(value)] : [" · ", techName(value)]));
+}

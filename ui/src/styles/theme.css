@@ -1,4 +1,4 @@
-/* Tema escuro do DB-Checkup, a partir da referência docs/ux/referencias/diagrama-er-interativo.html. */
+/* Tema escuro do DB-Checkup. */
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/jetbrains-mono";
 
@@ -37,6 +37,11 @@
   --sidebar-collapsed-width: 60px;
   --panel-width: 384px;
   --radius: 10px;
+
+  /* Altura dos controles: botão, campo e seletor da mesma linha têm a mesma altura */
+  --control-h: 32px;
+  --control-h-sm: 28px;
+  --control-h-xs: 24px;
 }
 
 * {
@@ -69,4 +74,25 @@ button {
   border-radius: 4px;
   padding: 0 4px;
   overflow-wrap: anywhere;
+}
+
+/* Caixas de marcar e opções na cor do tema, no mesmo tamanho em toda a interface */
+input[type="checkbox"],
+input[type="radio"] {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+/* Só para leitor de tela: fora da vista, mas não display:none (que cala o anúncio) */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

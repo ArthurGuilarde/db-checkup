@@ -238,7 +238,8 @@ describe("modo seguro e limite no editor", () => {
     const pending = screen.run();
     await tick();
     const dialog = must(document.querySelector<HTMLElement>(".dialog"));
-    const cancel = must([...dialog.querySelectorAll<HTMLButtonElement>("button")].find((b) => !b.classList.contains("btn-danger")));
+    // O bloco de SQL do diálogo tem o botão Copiar: o cancelar se acha pela ação, não por ser o primeiro botão
+    const cancel = must(dialog.querySelector<HTMLButtonElement>('[data-action="cancel"]'));
     cancel.click();
     expect(await pending).toBeNull();
     expect(calls.filter(([c]) => c === "editor.run")).toHaveLength(1);

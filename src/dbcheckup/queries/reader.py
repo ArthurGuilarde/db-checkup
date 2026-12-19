@@ -8,6 +8,7 @@ import re
 from typing import Any, Literal, TypedDict
 
 from dbcheckup.dbaccess import DbAccessError, ErrorKind, Session
+from dbcheckup.queries.hints import QueryHint, hint_for
 from dbcheckup.server import NotReadOnlyError, extract_tables
 
 DEFAULT_LIMIT = 20
@@ -73,6 +74,11 @@ class HeavyQuery(TypedDict):
     truncated: bool
     first_seen: str | None
     last_seen: str | None
+    #: o que quer dizer um tipo conhecido de consulta (COMMIT, SET...), vindo do pacote de regras
+    hint: QueryHint | None
+    #: identificador da consulta no servidor (MySQL DIGEST, PostgreSQL queryid); None quando o
+    #: servidor não diz ou o ponto vem de um snapshot antigo
+    digest: str | None
 
 
 class HeavyQueriesResult(TypedDict):
@@ -201,6 +207,7 @@ def _finish(
     top = items[: result["limit"]]
     for rank, item in enumerate(top, 1):
         item["rank"] = rank
+        item["hint"] = hint_for(result["engine"], item["sql"])
     result["queries"] = top
     return result
 
@@ -228,7 +235,7 @@ def _pg_statement_sql(major: int, sort: str) -> str:
     }[sort]
     return f"""
 SELECT r.rolname, coalesce(d.datname, ''), s.query, s.calls, s.{total}, s.{mean}, s.{high},
-       s.rows, s.shared_blks_hit + s.shared_blks_read
+       s.rows, s.shared_blks_hit + s.shared_blks_read, s.queryid::text
 FROM pg_stat_statements s
 JOIN pg_catalog.pg_roles r ON r.oid = s.userid
 LEFT JOIN pg_catalog.pg_database d ON d.oid = s.dbid
@@ -259,7 +266,7 @@ def _read_postgres(
         pass  # antes do PostgreSQL 14 não há data do reset
     result["candidates"] = len(rows)
     items: list[HeavyQuery] = []
-    for role, database, query, calls, total, mean, high, returned, blocks in rows:
+    for role, database, query, calls, total, mean, high, returned, blocks, *extra in rows:
         sql = _text(query)
         if sql == _HIDDEN_TEXT:
             result["hidden"] += 1
@@ -286,6 +293,8 @@ def _read_postgres(
                 "truncated": False,
                 "first_seen": None,
                 "last_seen": None,
+                "hint": None,
+                "digest": _text(extra[0]) if extra and extra[0] is not None else None,
             }
         )
     return _finish(result, items, params["wanted"])
@@ -308,7 +317,7 @@ def _mysql_digest_sql(sort: str) -> str:
     return f"""
 SELECT SCHEMA_NAME, DIGEST_TEXT, QUERY_SAMPLE_TEXT, COUNT_STAR, SUM_TIMER_WAIT, AVG_TIMER_WAIT,
        MAX_TIMER_WAIT, SUM_ROWS_SENT, SUM_ROWS_EXAMINED, SUM_NO_INDEX_USED,
-       UNIX_TIMESTAMP(FIRST_SEEN), UNIX_TIMESTAMP(LAST_SEEN)
+       UNIX_TIMESTAMP(FIRST_SEEN), UNIX_TIMESTAMP(LAST_SEEN), DIGEST
 FROM performance_schema.events_statements_summary_by_digest
 WHERE DIGEST_TEXT IS NOT NULL
 ORDER BY {_MY_ORDER[sort]} DESC, COUNT_STAR DESC LIMIT {MAX_CANDIDATES}
@@ -341,11 +350,27 @@ def _read_mysql(session: Session, now: dt.datetime, params: dict[str, Any]) -> H
     first: dt.datetime | None = None
     items: list[HeavyQuery] = []
     for row in rows:
-        schema_name, digest, sample, calls, total, mean, high, sent, examined, no_index, *seen = row
+        (
+            schema_name,
+            digest,
+            sample,
+            calls,
+            total,
+            mean,
+            high,
+            sent,
+            examined,
+            no_index,
+            first_seen,
+            last_seen,
+            *extra,
+        ) = row
         sql, schema = _text(digest), _text(schema_name)
         moments = [
-            dt.datetime.fromtimestamp(float(s), dt.UTC) if s is not None else None for s in seen
+            dt.datetime.fromtimestamp(float(s), dt.UTC) if s is not None else None
+            for s in (first_seen, last_seen)
         ]
+        digest_id = _text(extra[0]) if extra and extra[0] is not None else None
         if moments[0] is not None:
             first = moments[0] if first is None else min(first, moments[0])
         if not params["include_system"] and (
@@ -371,6 +396,8 @@ def _read_mysql(session: Session, now: dt.datetime, params: dict[str, Any]) -> H
                 "truncated": len(sql) >= _DIGEST_TRUNCATED,
                 "first_seen": _iso(moments[0]),
                 "last_seen": _iso(moments[1]),
+                "hint": None,
+                "digest": digest_id,
             }
         )
     result["since"] = _iso(first)

@@ -268,9 +268,21 @@ def _pg_destinations(value: str) -> list[str]:
     return [d.strip().lower() for d in value.split(",") if d.strip()]
 
 
+def log_connections_enabled(value: str) -> bool:
+    """O `log_connections` do PostgreSQL grava as conexões autorizadas?
+
+    Até a 17 é booleano ("on"/"off"). Da 18 em diante é uma lista separada por vírgula
+    (receipt, authentication, authorization, setup_durations, all; vazio = desligado), e "on"
+    é apelido de receipt,authentication,authorization. O leitor interpreta as linhas
+    "connection authorized", então só vale "on", "authorization" ou "all".
+    """
+    items = {i.strip().lower() for i in value.split(",") if i.strip()}
+    return bool(items & {"on", "true", "yes", "1", "authorization", "all"})
+
+
 def _pg(session: Session) -> AccessLog:
     settings = {_text(r[0]): _text(r[1]) for r in session.fetch_all(_PG_SETTINGS)}
-    enabled = settings.get("log_connections") == "on"
+    enabled = log_connections_enabled(settings.get("log_connections", ""))
     result: AccessLog = {
         "engine": "postgresql",
         "enabled": enabled,

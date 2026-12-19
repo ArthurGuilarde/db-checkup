@@ -27,7 +27,10 @@ def test_builtin_rules_find_table_without_primary_key(any_db: SampleDatabase) ->
         selection = catalog.select(session.server_version)
         assert selection["status"] == "exact"
         assert selection["target"] is not None
-        rules = catalog.rules_for(any_db.engine, selection["target"])
+        # As regras de auditoria listam tabelas sem trigger; este teste é da regra de PK
+        rules = [
+            r for r in catalog.rules_for(any_db.engine, selection["target"]) if r["area"] != "audit"
+        ]
         result = run_rules(session, rules, language="pt")
     finally:
         session.close()

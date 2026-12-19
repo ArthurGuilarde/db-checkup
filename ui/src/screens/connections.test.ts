@@ -129,12 +129,24 @@ afterEach(() => {
   setLanguage("pt");
 });
 
+describe("Boas-vindas", () => {
+  it("sem conexões salvas dá as boas-vindas; com conexões pede para escolher uma", async () => {
+    const empty = await setup([]);
+    expect(empty.layout.main.textContent).toContain("Bem-vindo ao DB-Checkup");
+    expect(empty.layout.main.querySelector('[data-welcome="pick"]')).toBeNull();
+    document.body.replaceChildren();
+    const saved = await setup([record(1)]);
+    expect(saved.layout.main.querySelector('[data-welcome="pick"]')?.textContent).toContain("Escolha uma conexão");
+    expect(saved.layout.main.textContent).not.toContain("Bem-vindo ao DB-Checkup");
+  });
+});
+
 describe("lista de conexões", () => {
   it("mostra tipo do banco e versão detectada de cada conexão", async () => {
     const { screen } = await setup([record(1, { server_version: "17.12" }), record(2, { engine: "mysql" })]);
     const items = screen.list.querySelectorAll(".conn-item");
     expect(items).toHaveLength(2);
-    expect(items[0]?.textContent).toBe("PostgreSQLConn 117.12");
+    expect(items[0]?.textContent).toBe("PostgreSQLC1Conn 117.12");
     expect(items[1]?.querySelector(".engine-badge")?.textContent).toBe("MySQL");
     expect(items[1]?.querySelector(".conn-version")?.textContent).toBe("versão não detectada");
   });
@@ -267,43 +279,145 @@ describe("formulário", () => {
   });
 });
 
-describe("conexão ativa global", () => {
-  it("clicar numa conexão a torna a ativa, com destaque, e abre os detalhes na tela Conexões", async () => {
+describe("Conexão ativa global", () => {
+  it("Clicar numa conexão liga e a torna a ativa, com destaque, e abre os detalhes na tela Conexões", async () => {
     window.localStorage.clear();
-    const { layout, screen } = await setup([record(1), record(2, { engine: "mysql" })]);
+    const { layout, screen, calls } = await setup([record(1), record(2, { engine: "mysql" })]);
     expect(screen.list.querySelector('[data-active="true"]')).toBeNull();
     click(screen.list, '.conn-item[data-id="2"]');
+    await tick();
+    expect(calls).toContainEqual(["connections.open", { id: 2 }]);
+    expect(screen.isOpen(2)).toBe(true);
     expect(layout.active.id()).toBe(2);
+    expect(layout.active.info()?.connected).toBe(true);
     expect(screen.list.querySelector('.conn-item[data-id="2"]')?.getAttribute("data-active")).toBe("true");
     expect(screen.list.querySelector('.conn-item[data-id="1"]')?.getAttribute("data-active")).toBeNull();
     expect(layout.main.querySelector(".conn-detail")).not.toBeNull();
+    expect(layout.root.querySelector(".active-chip-state")?.textContent).toBe("ligada");
     click(screen.list, '.conn-item[data-id="1"]');
+    await tick();
     expect(layout.active.id()).toBe(1);
     expect(screen.list.querySelectorAll('[data-active="true"]')).toHaveLength(1);
   });
 
-  it("em outra tela o clique só troca a conexão ativa, sem abrir os detalhes", async () => {
+  it("Em outra tela o clique liga e troca a conexão ativa, sem abrir os detalhes", async () => {
     window.localStorage.clear();
     const { layout, screen } = await setup([record(1), record(2)]);
+    await screen.open(1);
+    layout.active.set(1);
     layout.setActiveNav("diagnostics");
     layout.main.replaceChildren(document.createElement("p"));
     click(screen.list, '.conn-item[data-id="2"]');
+    await tick();
     expect(layout.active.id()).toBe(2);
     expect(layout.main.querySelector(".conn-detail")).toBeNull();
   });
 
-  it("cada item tem o nome na dica e no nome acessível, para o menu recolhido", async () => {
+  it("em outra tela, clicar de novo na conexão ativa abre o cartão dela com Desconectar", async () => {
+    window.localStorage.clear();
+    const { layout, screen } = await setup([record(1), record(2)]);
+    await screen.open(1);
+    layout.active.set(1);
+    layout.setActiveNav("diagnostics");
+    layout.main.replaceChildren(document.createElement("p"));
+    click(screen.list, '.conn-item[data-id="1"]');
+    await tick();
+    expect(layout.active.id()).toBe(1);
+    expect(layout.getActiveNav()).toBe("connections");
+    expect(layout.main.querySelector(".conn-detail")).not.toBeNull();
+    expect(layout.main.querySelector('[data-action="close"]')).not.toBeNull();
+  });
+
+  it("Sem conexão ligada, Diagnóstico, Editor SQL e Diagrama ER ficam desabilitados com dica; Configurações segue aberta", async () => {
+    window.localStorage.clear();
+    const { layout, screen } = await setup([record(1)]);
+    for (const nav of ["diagnostics", "sql-editor", "er-diagram"]) {
+      const button = must(layout.sidebar.querySelector<HTMLButtonElement>(`[data-nav="${nav}"]`));
+      // Indisponível mas alcançável pelo Tab; o motivo vai na dica (aria-describedby), não no title
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      expect(button.disabled).toBe(false);
+      expect(button.dataset.disabledReason).toContain("Escolha uma conexão");
+    }
+    for (const nav of ["compare", "actions", "settings"]) {
+      expect(must(layout.sidebar.querySelector<HTMLButtonElement>(`[data-nav="${nav}"]`)).getAttribute("aria-disabled")).toBeNull();
+    }
+    click(screen.list, '.conn-item[data-id="1"]');
+    await tick();
+    for (const nav of ["diagnostics", "sql-editor", "er-diagram"]) {
+      expect(must(layout.sidebar.querySelector<HTMLButtonElement>(`[data-nav="${nav}"]`)).getAttribute("aria-disabled")).toBeNull();
+    }
+  });
+
+  it("Se a conexão cai ou é desligada numa tela de banco, volta ao estado desligado com Reconectar", async () => {
+    window.localStorage.clear();
+    const { layout, screen } = await setup([record(1)]);
+    click(screen.list, '.conn-item[data-id="1"]');
+    await tick();
+    layout.setActiveNav("diagnostics");
+    layout.main.replaceChildren(document.createElement("p"));
+    screen.markLost(1);
+    expect(layout.getActiveNav()).toBe("connections");
+    expect(layout.main.querySelector(".conn-detail")).not.toBeNull();
+    expect(must(layout.main.querySelector('[data-action="open"]')).textContent).toBe("Reconectar");
+    expect(must(layout.sidebar.querySelector<HTMLButtonElement>('[data-nav="diagnostics"]')).getAttribute("aria-disabled")).toBe("true");
+    expect(layout.main.textContent).not.toContain("connection_lost");
+  });
+
+  it("Clicar numa conexão com senha fora do cofre pede a senha; cancelar não liga", async () => {
+    window.localStorage.clear();
+    const askPassword = vi.fn().mockResolvedValue(null);
+    const { screen } = await setup(
+      [record(1, { password_saved: false })],
+      { "connections.open": () => ({ ok: false, error: { code: "password_required", message: "x" } }) },
+      { askPassword },
+    );
+    click(screen.list, '.conn-item[data-id="1"]');
+    await tick();
+    expect(askPassword).toHaveBeenCalledOnce();
+    expect(screen.isOpen(1)).toBe(false);
+  });
+
+  it("Cada item tem o nome na dica e no nome acessível, para o menu recolhido", async () => {
     const { screen } = await setup([record(1)]);
     const item = must(screen.list.querySelector<HTMLElement>(".conn-item"));
-    expect(item.title).toBe("Conn 1");
-    expect(item.getAttribute("aria-label")).toBe("Conn 1");
+    expect(item.title).toBe("Conn 1 · PostgreSQL versão não detectada · desligada");
+    expect(item.getAttribute("aria-label")).toBe(item.title);
+  });
+});
+
+describe("Selo da conexão com o menu recolhido", () => {
+  it("Cada conexão tem um selo com o ícone do banco e as iniciais, e a dica traz banco, versão e estado", async () => {
+    const { screen } = await setup([record(1, { name: "Loja Prod", server_version: "17.12" }), record(2, { engine: "mysql", name: "Vendas" })]);
+    const tiles = [...screen.list.querySelectorAll(".conn-tile")];
+    expect(tiles).toHaveLength(2);
+    expect(tiles[0]?.querySelector("svg")).not.toBeNull();
+    expect(tiles[0]?.textContent).toBe("LP");
+    expect(tiles[1]?.className).toContain("engine-mysql");
+    expect(screen.list.querySelector<HTMLElement>('.conn-item[data-id="1"]')?.title).toBe(
+      "Loja Prod · PostgreSQL 17.12 · desligada",
+    );
+    await screen.open(1);
+    expect(screen.list.querySelector<HTMLElement>('.conn-item[data-id="1"]')?.title).toContain("ligada");
+    expect(screen.list.querySelector<HTMLElement>('.conn-item[data-id="1"]')?.title).not.toContain("desligada");
+  });
+
+  it("Com 1, 5 e 15 conexões os selos são distintos entre si", async () => {
+    for (const total of [1, 5, 15]) {
+      const rows = Array.from({ length: total }, (_, i) => record(i + 1, { name: `Servidor de teste ${i + 1}` }));
+      const { screen } = await setup(rows);
+      const labels = [...screen.list.querySelectorAll(".conn-tile-text")].map((n) => n.textContent);
+      expect(labels).toHaveLength(total);
+      expect(new Set(labels).size).toBe(total);
+      expect(Math.max(...labels.map((l) => l?.length ?? 0))).toBeLessThanOrEqual(4);
+      document.body.replaceChildren();
+    }
   });
 });
 
 describe("abrir conexão", () => {
   it("mostra a versão detectada e o pacote de regras", async () => {
     const { layout, screen } = await setup([record(1)]);
-    click(screen.list, '.conn-item[data-id="1"]');
+    screen.showDetail(1);
     expect(layout.main.textContent).toContain("Clique em Conectar");
     click(layout.main, '[data-action="open"]');
     await tick();
@@ -316,12 +430,12 @@ describe("abrir conexão", () => {
 
   it("mostra o estado conectado nos detalhes e o indicador na lista", async () => {
     const { layout, screen } = await setup([record(1), record(2)]);
-    click(screen.list, '.conn-item[data-id="1"]');
+    screen.showDetail(1);
     expect(layout.main.querySelector(".conn-state")?.textContent).toBe("não conectada");
     expect(screen.list.querySelector(".conn-live")).toBeNull();
     click(layout.main, '[data-action="open"]');
     await tick();
-    expect(layout.main.querySelector(".conn-state-live")?.textContent).toBe("conectada: PostgreSQL 17.12 · gravando o histórico de clientes");
+    expect(layout.main.querySelector(".conn-state-live")?.textContent).toBe("conectada: PostgreSQL 17.12 · gravando o histórico de sessões");
     expect(screen.list.querySelector('.conn-item[data-id="1"] .conn-live')?.getAttribute("title")).toBe(
       "Conectada nesta sessão do app",
     );
@@ -329,7 +443,7 @@ describe("abrir conexão", () => {
     expect(screen.isOpen(1)).toBe(true);
     expect(screen.isOpen(2)).toBe(false);
     setLanguage("en");
-    expect(layout.main.querySelector(".conn-state-live")?.textContent).toBe("connected: PostgreSQL 17.12 · recording the clients history");
+    expect(layout.main.querySelector(".conn-state-live")?.textContent).toBe("connected: PostgreSQL 17.12 · recording the session history");
     expect(screen.list.querySelector(".conn-live")?.getAttribute("title")).toBe("Connected in this app session");
     setLanguage("pt");
   });
@@ -338,7 +452,7 @@ describe("abrir conexão", () => {
     const { layout, screen, calls } = await setup([record(1)], {
       "connections.close": () => ({ ok: true, result: { id: 1, sampling_stopped: true } }),
     });
-    click(screen.list, '.conn-item[data-id="1"]');
+    screen.showDetail(1);
     expect(layout.main.querySelector('[data-action="close"]')).toBeNull();
     click(layout.main, '[data-action="open"]');
     await tick();
@@ -357,7 +471,7 @@ describe("abrir conexão", () => {
 
   it("o banco derrubou a conexão: desliga na lista e nos detalhes e avisa", async () => {
     const { layout, screen } = await setup([record(1)]);
-    click(screen.list, '.conn-item[data-id="1"]');
+    screen.showDetail(1);
     click(layout.main, '[data-action="open"]');
     await tick();
     expect(screen.isOpen(1)).toBe(true);
@@ -378,7 +492,7 @@ describe("abrir conexão", () => {
 
   it("outra tela aberta não é trocada pelos detalhes quando a conexão cai", async () => {
     const { layout, screen } = await setup([record(1)]);
-    click(screen.list, '.conn-item[data-id="1"]');
+    screen.showDetail(1);
     click(layout.main, '[data-action="open"]');
     await tick();
     const other = document.createElement("div");
@@ -401,7 +515,7 @@ describe("abrir conexão", () => {
       },
       { onOpened },
     );
-    click(screen.list, '.conn-item[data-id="1"]');
+    screen.showDetail(1);
     click(layout.main, '[data-action="open"]');
     await tick();
     expect(onOpened).not.toHaveBeenCalled();
@@ -430,7 +544,7 @@ describe("abrir conexão", () => {
     const opened = await screen.open(1);
     expect(askPassword).toHaveBeenCalledOnce();
     expect(attempts).toBe(2);
-    expect(calls.at(-1)).toEqual(["connections.open", { id: 1, password: "digitada" }]);
+    expect(calls.filter(([command]) => command === "connections.open").at(-1)).toEqual(["connections.open", { id: 1, password: "digitada" }]);
     expect(opened?.version.display).toBe("PostgreSQL 17.12");
   });
 

@@ -1,0 +1,223 @@
+/* Visão de permissões: matriz objeto x permissão com a origem de cada célula.
+   Acabamento faixas separadas (vista, ações, filtros, exportação), vista como controle
+   segmentado e tabela com o mesmo desenho das grades. */
+.access-matrix {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.am-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-panel);
+}
+.am-section-title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.am-section-hint {
+  margin: 0;
+  font-size: 12px;
+}
+.am-toolbar,
+.am-actions,
+.am-export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.am-toolbar .spacer {
+  flex: 1;
+}
+.am-export {
+  gap: 2px;
+  margin-left: -10px;
+}
+.am-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-canvas);
+}
+.am-tabs .am-tab {
+  min-height: var(--control-h-xs);
+  border-color: transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+}
+.am-tabs .am-tab:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+.am-tabs .am-tab.active,
+.am-tabs .am-tab.active:hover {
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.am-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.am-filters .field-input {
+  min-height: var(--control-h-sm);
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+.am-filters .am-filter-table,
+.am-filters:has(.am-filter[hidden]) .am-filter {
+  /* no MySQL (sem schema) o seletor de banco ocupa a linha toda */
+  grid-column: 1 / -1;
+}
+.am-filters[hidden],
+.am-actions[hidden],
+.am-export[hidden] {
+  display: none;
+}
+.am-legend {
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.am-scroll {
+  overflow: auto;
+  max-height: 60vh;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-panel);
+}
+.am-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.am-table th,
+.am-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  white-space: nowrap;
+}
+.am-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-card);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.am-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.am-table td {
+  color: var(--text-primary);
+}
+.am-kind {
+  color: var(--text-secondary);
+}
+.am-row {
+  cursor: pointer;
+}
+.am-row:hover {
+  background: var(--surface-hover);
+}
+.am-row.row-selected {
+  background: rgba(56, 189, 248, 0.12);
+}
+.access-matrix h3 {
+  margin: 8px 0 0;
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.am-empty {
+  margin: 0;
+  font-size: 13px;
+}
+.am-cell {
+  text-align: center;
+}
+.am-direct .am-mark {
+  font-weight: 700;
+}
+.am-inherited .am-mark {
+  opacity: 0.75;
+}
+.am-inactive .am-mark {
+  opacity: 0.45;
+}
+.am-owners {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-top: 0.25rem;
+}
+.am-reconcile-list {
+  list-style: none;
+  padding: 0;
+  max-height: 40vh;
+  overflow: auto;
+}
+.am-dialog .am-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 0.5rem;
+}
+.am-dialog .am-field[hidden],
+.am-dialog .am-defaults[hidden] {
+  display: none;
+}
+.am-dialog .am-field-hint {
+  font-size: 12px;
+}
+
+/* Clonar permissões: prévia única com resumo, avisos e todos os comandos */
+.am-clone-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.am-clone-summary {
+  margin: 0;
+  font-weight: 600;
+}
+.am-clone-warnings {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 22vh;
+  overflow: auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.am-clone-warnings li + li {
+  margin-top: 3px;
+}
+.am-clone-preview .am-clone-sql {
+  max-height: 34vh;
+  overflow: auto;
+}
+.am-clone-progress-label {
+  margin: 0;
+  font-weight: 600;
+}
+.dialog:has(.am-clone-preview) {
+  width: min(760px, 94vw);
+}

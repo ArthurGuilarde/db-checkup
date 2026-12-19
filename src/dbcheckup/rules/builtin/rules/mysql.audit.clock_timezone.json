@@ -1,0 +1,56 @@
+{
+  "id": "mysql.audit.clock_timezone",
+  "engine": "mysql",
+  "versions": {
+    "min": "8.0",
+    "max": "26.10"
+  },
+  "area": "audit",
+  "audit_questions": [
+    "when"
+  ],
+  "title": {
+    "pt": "Fuso e relógio do servidor ambíguos",
+    "en": "Ambiguous server time zone and clock"
+  },
+  "technical_term": "time_zone / log_timestamps",
+  "query": {
+    "sql": "SELECT @@global.time_zone AS time_zone, @@global.system_time_zone AS system_time_zone, @@global.log_timestamps AS log_timestamps, DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-%d %H:%i:%s') AS server_time_utc, CASE WHEN @@global.time_zone = 'SYSTEM' AND @@global.system_time_zone NOT IN ('UTC', 'GMT') THEN 'local_system' WHEN @@global.log_timestamps = 'UTC' AND TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW()) <> 0 THEN 'different' ELSE 'ok' END AS state",
+    "columns": [
+      "time_zone",
+      "system_time_zone",
+      "log_timestamps",
+      "server_time_utc",
+      "state"
+    ]
+  },
+  "finding": {
+    "object": "time_zone = {time_zone}, log_timestamps = {log_timestamps}",
+    "conditions": [
+      {
+        "column": "state",
+        "op": "ne",
+        "value": "ok"
+      }
+    ]
+  },
+  "severity": "warning",
+  "explanation": {
+    "pt": "Fuso do servidor: time_zone = {time_zone} (sistema: {system_time_zone}), log_timestamps = {log_timestamps}, situação \"{state}\". Com \"local_system\", os horários dependem do fuso local do sistema operacional (e mudam no horário de verão); com \"different\", o log de erros grava em UTC e as sessões em outro fuso. Nos dois casos, a pergunta \"quando\" fica ambígua ao cruzar auditoria e log. Hora do servidor agora (UTC): {server_time_utc}.",
+    "en": "Server time zone: time_zone = {time_zone} (system: {system_time_zone}), log_timestamps = {log_timestamps}, state \"{state}\". With \"local_system\", times depend on the operating system's local zone (and shift with daylight saving); with \"different\", the error log writes UTC while sessions use another zone. Either way, the question \"when\" becomes ambiguous when matching audit and log. Server time now (UTC): {server_time_utc}."
+  },
+  "suggestion": {
+    "pt": "Padronize em UTC: time_zone = '+00:00' (ou 'UTC', com as tabelas de fuso carregadas) e log_timestamps = UTC; mantenha o relógio do servidor sincronizado por NTP e confira se a hora acima bate com a hora real.",
+    "en": "Standardize on UTC: time_zone = '+00:00' (or 'UTC', with the time zone tables loaded) and log_timestamps = UTC; keep the server clock synchronized by NTP and check that the time above matches the real time."
+  },
+  "docs": [
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/time-zone-support.html",
+      "title": "MySQL 8.4: MySQL Server Time Zone Support"
+    },
+    {
+      "url": "https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_log_timestamps",
+      "title": "MySQL 8.4: log_timestamps"
+    }
+  ]
+}

@@ -2,8 +2,8 @@
   "id": "postgresql.logs.connections_not_logged",
   "engine": "postgresql",
   "versions": {
-    "min": "17",
-    "max": "17"
+    "min": "15",
+    "max": "19"
   },
   "area": "logs",
   "title": {
@@ -12,9 +12,10 @@
   },
   "technical_term": "log_connections",
   "query": {
-    "sql": "SELECT max(setting) FILTER (WHERE name = 'log_connections') AS log_connections, max(setting) FILTER (WHERE name = 'log_disconnections') AS log_disconnections, max(setting) FILTER (WHERE name = 'logging_collector') AS logging_collector, max(setting) FILTER (WHERE name = 'log_destination') AS log_destination FROM pg_catalog.pg_settings WHERE name IN ('log_connections', 'log_disconnections', 'logging_collector', 'log_destination')",
+    "sql": "SELECT COALESCE(NULLIF(max(setting) FILTER (WHERE name = 'log_connections'), ''), 'off') AS log_connections, CASE WHEN max(setting) FILTER (WHERE name = 'log_connections') = 'on' OR string_to_array(replace(max(setting) FILTER (WHERE name = 'log_connections'), ' ', ''), ',') && ARRAY['authorization', 'all'] THEN 'on' ELSE 'off' END AS connections_logged, max(setting) FILTER (WHERE name = 'log_disconnections') AS log_disconnections, max(setting) FILTER (WHERE name = 'logging_collector') AS logging_collector, max(setting) FILTER (WHERE name = 'log_destination') AS log_destination FROM pg_catalog.pg_settings WHERE name IN ('log_connections', 'log_disconnections', 'logging_collector', 'log_destination')",
     "columns": [
       "log_connections",
+      "connections_logged",
       "log_disconnections",
       "logging_collector",
       "log_destination"
@@ -24,7 +25,7 @@
     "object": "log_connections = {log_connections}",
     "conditions": [
       {
-        "column": "log_connections",
+        "column": "connections_logged",
         "op": "eq",
         "value": "off"
       }
@@ -32,8 +33,8 @@
   },
   "severity": "warning",
   "explanation": {
-    "pt": "O parâmetro log_connections está desligado ({log_connections}): o PostgreSQL não anota quem se conecta, de onde e em qual banco. Sem esse registro não dá para saber depois quem acessou o servidor, nem investigar um acesso estranho ou uma senha errada repetida (log_disconnections: {log_disconnections}).",
-    "en": "The log_connections parameter is off ({log_connections}): PostgreSQL does not record who connects, from where and to which database. Without that record you cannot tell later who accessed the server, nor investigate an odd access or a repeated wrong password (log_disconnections: {log_disconnections})."
+    "pt": "O parâmetro log_connections não registra as conexões ({log_connections}; a partir do PostgreSQL 18 é uma lista: receipt, authentication, authorization, setup_durations ou all): o PostgreSQL não anota quem se conecta, de onde e em qual banco. Sem esse registro não dá para saber depois quem acessou o servidor, nem investigar um acesso estranho ou uma senha errada repetida (log_disconnections: {log_disconnections}).",
+    "en": "The log_connections parameter does not record connections ({log_connections}; from PostgreSQL 18 it is a list: receipt, authentication, authorization, setup_durations or all): PostgreSQL does not record who connects, from where and to which database. Without that record you cannot tell later who accessed the server, nor investigate an odd access or a repeated wrong password (log_disconnections: {log_disconnections})."
   },
   "suggestion": {
     "pt": "Ligue log_connections (e, se quiser o tempo de cada sessão, log_disconnections). O custo é baixo: uma linha por conexão. Para o DB-Checkup conseguir mostrar os acessos, o log precisa ir para arquivo (logging_collector = on, hoje {logging_collector}) com destino stderr (hoje {log_destination}).",

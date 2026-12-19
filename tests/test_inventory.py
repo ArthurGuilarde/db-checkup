@@ -414,3 +414,31 @@ def test_postgres_before_16_asks_without_last_use_columns() -> None:
     assert not any("last_seq_scan" in sql or "last_idx_scan" in sql for sql in seen)
     assert {i["usage_status"] for i in (*inventory["tables"], *inventory["indexes"])} == {"unknown"}
     assert "greatest(s.last_seq_scan, s.last_idx_scan)" in _pg_tables_sql(True)
+
+
+class _NoPerfSchemaSession(ScriptedSession):
+    """Usuário sem SELECT em performance_schema (categoria Leitura): toda leitura dele é negada."""
+
+    def __init__(self) -> None:
+        answers = {k: v for k, v in mysql_session([]).answers.items() if k != "Uptime"}
+        super().__init__(answers, version=parse_mysql_version("8.0.42"))
+        self.sql_seen: list[str] = []
+
+    def fetch_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+        self.sql_seen.append(sql)
+        if "performance_schema." in sql:
+            raise DbAccessError(ErrorKind.PERMISSION_DENIED, "SELECT command denied")
+        return super().fetch_all(sql, params)
+
+
+def test_mysql_without_performance_schema_still_lists_tables_and_indexes() -> None:
+    """O Inventário é da categoria Leitura; sem performance_schema fica só parcial."""
+    session = _NoPerfSchemaSession()
+    inventory = read_inventory(session)
+    assert [t["name"] for t in inventory["tables"]] == ["orders"]
+    assert len(inventory["indexes"]) == 2
+    assert inventory["stats_since"] is None
+    # a segunda tentativa não toca no performance_schema
+    retries = [s for s in session.sql_seen if "WHERE FALSE" in s]
+    assert retries
+    assert all("performance_schema.table_io" not in s for s in retries)

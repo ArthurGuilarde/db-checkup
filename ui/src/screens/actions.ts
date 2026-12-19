@@ -1,8 +1,10 @@
 import { Download, History, RefreshCw } from "lucide";
 import type { BridgeClient } from "../bridge/client";
 import type { ActionKind, ActionsList, ConnectionRecord, InterventionLogEntry } from "../bridge/commands";
+import { createDataGrid } from "../components/data-grid";
 import { el } from "../components/dom";
 import { icon } from "../components/icons";
+import { createSqlBlock } from "../components/sql-block";
 import type { Layout } from "../components/layout";
 import { showToast } from "../components/toast";
 import { bind, bindText, t, type MessageKey } from "../i18n";
@@ -15,25 +17,36 @@ export interface ActionsScreen {
 
 const KINDS: ActionKind[] = ["intervention", "finding", "grid_edit", "editor_write", "safe_mode", "setting"];
 
-function entryNode(entry: InterventionLogEntry): HTMLElement {
-  const status = el("span", `action-status action-${entry.status}`);
-  bindText(status, entry.status === "ok" ? "actions.ok" : "actions.error");
-  const meta = el(
-    "div",
-    "action-meta",
-    el("time", "action-when", formatDateTime(entry.executed_at)),
-    el("span", "action-connection", entry.connection_name || t("actions.noConnection")),
-    bindText(el("span", `action-kind action-kind-${entry.kind}`), `actions.kinds.${entry.kind}` as MessageKey),
-    status,
-  );
-  if (entry.duration_ms !== null) meta.append(el("span", "muted action-duration", t("actions.duration", { ms: String(entry.duration_ms) })));
-  const root = el("article", `action action-row-${entry.status}`, meta, el("pre", "action-sql", el("code", "tech", entry.sql)));
-  if (entry.result) {
-    root.append(el("p", "action-result", el("span", "finding-label", t("actions.result")), " ", entry.result));
-  }
-  root.dataset.kind = entry.kind;
-  return root;
-}
+const entriesGrid = (): ReturnType<typeof createDataGrid<InterventionLogEntry>> =>
+  createDataGrid<InterventionLogEntry>({
+    id: "actions",
+    // Exportar na barra da grade, com módulo e tabela no arquivo
+    exportOrigin: () => ({ module: t("actions.title"), table: t("tableExport.tables.actions"), connection: null }),
+    columns: [
+      { key: "when", label: "actions.col.when", value: (e) => e.executed_at, render: (e) => el("time", "action-when", formatDateTime(e.executed_at)) },
+      { key: "connection", label: "actions.col.connection", value: (e) => e.connection_name, render: (e) => el("span", "action-connection", e.connection_name || t("actions.noConnection")) },
+      { key: "kind", label: "actions.col.kind", value: (e) => t(`actions.kinds.${e.kind}` as MessageKey), render: (e) => el("span", `action-kind action-kind-${e.kind}`, t(`actions.kinds.${e.kind}` as MessageKey)) },
+      {
+        key: "status",
+        label: "actions.col.status",
+        value: (e) => e.status,
+        render: (e) => el("span", `action-status action-${e.status}`, t(e.status === "ok" ? "actions.ok" : "actions.error")),
+      },
+      {
+        key: "duration",
+        label: "actions.col.duration",
+        numeric: true,
+        value: (e) => e.duration_ms,
+        render: (e) => (e.duration_ms === null ? "—" : el("span", "muted action-duration", t("actions.duration", { ms: String(e.duration_ms) }))),
+      },
+      { key: "sql", label: "actions.col.sql", value: (e) => e.sql, render: (e) => el("div", "action-sql", createSqlBlock({ sql: e.sql }).root) },
+      { key: "result", label: "actions.col.result", value: (e) => e.result, render: (e) => (e.result ? el("span", "action-result", e.result) : "—") },
+    ],
+    rowKey: (e) => String(e.id),
+    rowClass: (e) => `action action-row-${e.status}`,
+    rowAttrs: (e) => ({ kind: e.kind }),
+    tableClass: "actions-table",
+  });
 
 /** Tela "Histórico de ações": o que o usuário fez no app, com SQL, resultado e duração. */
 export function createActionsScreen(layout: Layout, client: BridgeClient, connections: () => ConnectionRecord[]): ActionsScreen {
@@ -44,6 +57,7 @@ export function createActionsScreen(layout: Layout, client: BridgeClient, connec
   kindSelect.name = "actions-kind";
   const note = el("p", "muted action-note");
   const list = el("div", "action-list");
+  const grid = entriesGrid();
 
   const fillFilters = (): void => {
     const connection = connectionSelect.value;
@@ -66,7 +80,8 @@ export function createActionsScreen(layout: Layout, client: BridgeClient, connec
 
   const render = (): void => {
     if (!current) return;
-    list.replaceChildren(...(current.entries.length ? current.entries.map(entryNode) : [el("p", "muted", t("actions.empty"))]));
+    grid.setRows(current.entries);
+    list.replaceChildren(current.entries.length ? grid.root : el("p", "muted", t("actions.empty")));
     note.textContent = current.entries.length
       ? t("actions.showing", { shown: String(current.entries.length), total: String(current.total) })
       : "";

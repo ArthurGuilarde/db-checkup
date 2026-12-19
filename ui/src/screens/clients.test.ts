@@ -1,21 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClientHistory, HistoryBucket } from "../bridge/commands";
+import type { ClientHistory, HistoryBucket, HistoryClients } from "../bridge/commands";
 import { setLanguage } from "../i18n";
 import { clientSession, clientsResult, diagnosticsResult } from "../test/fixtures";
 import { expectOnlyLanguageTexts, fakeClient, type Handler } from "../test/helpers";
-import { createClientsView, duration, filterSessions, findingsByPid, locksText } from "./clients";
+import { createClientsView, type ClientsDeps, duration, filterSessions, findingsByPid, humanSpan, locksText } from "./clients";
 import type { InspectionItem } from "../components/inspection";
 import { querySummary } from "../components/tech";
 
 const record = diagnosticsResult().connection;
 
-function setup(handlers: Record<string, Handler>, askPassword = vi.fn()) {
+function setup(handlers: Record<string, Handler>, extra: Partial<ClientsDeps> = {}, askPassword = vi.fn()) {
   const { client, calls } = fakeClient(handlers);
   const view = createClientsView(client, {
     connectionId: () => 1,
     connection: () => record,
     askPassword,
     now: () => new Date("2026-12-15T10:30:00Z"),
+    ...extra,
   });
   document.body.append(view.root);
   return { view, calls, askPassword };
@@ -28,6 +29,19 @@ function pids(root: HTMLElement): string[] {
 }
 
 function choose(root: HTMLElement, name: string, value: string): void {
+  if (name === "clients-state") {
+    // O estado virou botões que ligam e desligam; "all" e "not_idle" são os atalhos
+    const preset = root.querySelector<HTMLButtonElement>(`[data-state-preset="${value}"]`);
+    if (preset) {
+      preset.click();
+      return;
+    }
+    root.querySelector<HTMLButtonElement>('[data-state-preset="all"]')?.click();
+    const chip = root.querySelector<HTMLButtonElement>(`[data-filter="clients-state"] [data-state="${value}"]`);
+    if (!chip) throw new Error(value);
+    chip.click();
+    return;
+  }
   const select = root.querySelector<HTMLSelectElement>(`select[name="${name}"]`);
   if (!select) throw new Error(name);
   select.value = value;
@@ -38,6 +52,8 @@ afterEach(() => {
   setLanguage("pt");
   document.body.replaceChildren();
   vi.useRealTimers();
+  // O filtro de estado é lembrado por conexão: um teste não herda a escolha do outro
+  window.localStorage.clear();
 });
 
 describe("regras de exibição", () => {
@@ -48,8 +64,10 @@ describe("regras de exibição", () => {
 
   it("filtra por estado, usuário, duração mínima e busca", () => {
     const sessions = clientsResult().clients.sessions;
-    const base = { state: "all" as const, user: "", minSeconds: 0, search: "" };
-    expect(filterSessions(sessions, { ...base, state: "idle_in_transaction" }).map((s) => s.pid)).toEqual([7]);
+    const base = { states: [], user: "", minSeconds: 0, search: "" };
+    expect(filterSessions(sessions, { ...base, states: ["idle_in_transaction"] }).map((s) => s.pid)).toEqual([7]);
+    // Mais de um estado de uma vez
+    expect(filterSessions(sessions, { ...base, states: ["idle_in_transaction", "idle"] }).map((s) => s.pid)).toEqual([9, 7].sort((a, b) => sessions.findIndex((x) => x.pid === a) - sessions.findIndex((x) => x.pid === b)));
     expect(filterSessions(sessions, { ...base, user: "app" }).map((s) => s.pid)).toEqual([4242, 9]);
     expect(filterSessions(sessions, { ...base, minSeconds: 60 }).map((s) => s.pid)).toEqual([7]);
     expect(filterSessions(sessions, { ...base, search: "METABASE" }).map((s) => s.pid)).toEqual([7]);
@@ -61,7 +79,18 @@ describe("regras de exibição", () => {
 });
 
 describe("tela de clientes conectados", () => {
+  it("Por padrão esconde Usuário e Transação; o seletor de colunas traz de volta", async () => {
+    const { view } = setup({ "clients.list": ok() });
+    await view.refresh();
+    const heads = (): string[] => [...view.root.querySelectorAll<HTMLElement>("thead th")].map((th) => th.dataset.col ?? "");
+    expect(heads()).not.toContain("user");
+    expect(heads()).not.toContain("transaction");
+    expect(heads()).toContain("quality");
+    expect(heads()).toContain("query");
+  });
+
   it("lista as sessões com usuário, programa, origem, estado, consulta e duração, mais os achados", async () => {
+    window.localStorage.setItem("dbcheckup.ui.grid.clients", JSON.stringify({ hidden: [] }));
     const { view, calls } = setup({ "clients.list": ok() });
     await view.refresh();
     expect(calls).toEqual([["clients.list", { id: 1 }]]);
@@ -78,7 +107,9 @@ describe("tela de clientes conectados", () => {
     expect(row?.textContent).toContain("parada com transação aberta");
     expect(row?.querySelector(".client-state-raw .tech")?.textContent).toBe("idle in transaction");
     expect(row?.textContent).toContain("95 s");
-    expect(row?.querySelector(".client-query")?.getAttribute("title")).toContain("UPDATE products");
+    // A consulta inteira fica na dica da célula, não mais no title
+    row?.querySelector<HTMLElement>("td[data-hint]")?.dispatchEvent(new FocusEvent("focus"));
+    expect(document.querySelector(".hint")?.textContent).toContain("UPDATE products");
     expect(row?.querySelector(".ti-quality-item")?.getAttribute("data-rule")).toBe("postgresql.clients.idle_in_transaction");
     expect(root.querySelector('tr[data-pid="4242"] .ti-ok')).not.toBeNull();
     expect(root.querySelectorAll(".ti-findings .finding")).toHaveLength(1);
@@ -106,8 +137,8 @@ describe("tela de clientes conectados", () => {
     expect(rows?.textContent).toContain("296.000");
     expect(rows?.getAttribute("title")).toContain("não há COMMIT".replace("não há", "Não há"));
     // aparece como opção do filtro de estados
-    const options = [...view.root.querySelectorAll<HTMLOptionElement>('select[name="clients-state"] option')];
-    expect(options.map((o) => o.value)).toContain("rolling_back");
+    const chips = [...view.root.querySelectorAll<HTMLElement>('[data-filter="clients-state"] [data-state]')];
+    expect(chips.map((o) => o.dataset.state)).toContain("rolling_back");
   });
 
   it("ordena por coluna e filtra pelos seletores", async () => {
@@ -145,7 +176,7 @@ describe("tela de clientes conectados", () => {
             ? { ok: true, result: clientsResult() }
             : { ok: false, error: { code: "password_required", message: "x" } },
       },
-      askPassword,
+      { askPassword },
     );
     await view.refresh();
     await view.refresh();
@@ -179,7 +210,7 @@ describe("tela de clientes conectados", () => {
       expect(calls).toHaveLength(4);
     });
 
-    it("sair da aba para; voltar retoma; a tela fora da janela para sozinha", async () => {
+    it("stop() para; start() retoma; com a tela fora da janela segue lendo até pausar", async () => {
       const { view, calls } = setup({ "clients.list": ok() });
       view.start();
       view.stop();
@@ -187,9 +218,12 @@ describe("tela de clientes conectados", () => {
       expect(calls).toHaveLength(0);
       view.start();
       view.root.remove();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(view.running()).toBe(true);
+      expect(calls).toHaveLength(2);
+      view.setPaused(true);
       await vi.advanceTimersByTimeAsync(20_000);
-      expect(view.running()).toBe(false);
-      expect(calls).toHaveLength(0);
+      expect(calls).toHaveLength(2);
     });
 
     it("erro pausa a atualização e aparece explicado", async () => {
@@ -282,25 +316,14 @@ describe("histórico por amostragem", () => {
     expect(line?.querySelector(".tech")?.textContent).toBe("host_unreachable");
   });
 
-  it("configura intervalo e guarda", async () => {
-    const { view, calls } = setup({
-      "clients.list": ok(),
-      "sampling.set_settings": (p) => ({
-        ok: true,
-        result: { interval_seconds: 30, retention_days: 7, interval_range: [5, 3600], retention_range: [1, 90], ...(p as object) },
-      }),
-    });
+  it("Configurar histórico abre a configuração da conexão ativa", async () => {
+    const openSettings = vi.fn();
+    const { view } = setup({ "clients.list": ok() }, { openSettings });
     await view.refresh();
-    const form = view.root.querySelector<HTMLElement>(".client-sampling-form");
-    expect(form?.hidden).toBe(true);
+    expect(view.root.querySelector(".client-sampling-form")).toBeNull();
     view.root.querySelector<HTMLButtonElement>('[data-action="configure-sampling"]')?.click();
-    expect(form?.hidden).toBe(false);
-    choose(view.root, "sampling-retention", "30");
-    await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("sampling.set_settings"));
-    expect(calls.at(-1)).toEqual(["sampling.set_settings", { interval_seconds: 30, retention_days: 30 }]);
-    await vi.waitFor(() =>
-      expect(view.root.querySelector("[data-sampling]")?.textContent).toContain("guardado por 30 dias"),
-    );
+    expect(openSettings).toHaveBeenCalledOnce();
+    expect(openSettings).toHaveBeenCalledWith(1);
   });
 
   it("abre a linha do tempo do cliente da linha, troca o período e fecha", async () => {
@@ -354,7 +377,7 @@ describe("histórico por amostragem", () => {
     const rolled = rows.find((r) => r.dataset.start === "2026-12-15T10:00:00+00:00");
     expect(rolled?.textContent).toContain("desfazendo transação (rollback)");
     expect(rolled?.textContent).toContain("rollback de pelo menos 1.800 s");
-    expect(rolled?.querySelector(".client-query-tag")?.textContent).toBe("já terminou");
+    expect(rolled?.querySelector(".client-query-kind")?.textContent).toBe("Último comando");
   });
 
   it("o histórico mostra as linhas e tabelas travadas depois que a transação acabou", async () => {
@@ -400,11 +423,59 @@ describe("histórico por amostragem", () => {
     const row = view.root.querySelector(".client-history-table tbody tr");
     expect(row?.textContent).toContain("pior estado da sessão 7");
     expect(row?.textContent).toContain("consulta da sessão 9");
-    expect(row?.textContent).toContain("já terminou");
+    expect(row?.textContent).toContain("Último comando");
+    expect(row?.textContent).not.toContain("já terminou");
     expect(row?.querySelectorAll("td")[1]?.textContent).toBe("3");
   });
 
-  it("alterna para Por sessão, filtra por sessão e abre as sessões de um ponto", async () => {
+  it("Explica o agrupamento em linguagem simples e deixa escolher o período", async () => {
+    const { view } = setup({
+      "clients.list": ok(),
+      "clients.history": () => ({ ok: true, result: { ...historyResult([{}]), bucket_seconds: 2520 } }),
+    });
+    await view.refresh();
+    view.root.querySelector<HTMLButtonElement>('[data-action="client-history"]')?.click();
+    await vi.waitFor(() => expect(view.root.querySelector(".client-history-grouped")).not.toBeNull());
+    expect(view.root.querySelector(".client-history-grouped")?.textContent).toContain("Cada ponto resume 42 min de leituras");
+    const periods = [...view.root.querySelectorAll<HTMLOptionElement>('select[name="history-window"] option')].map((o) => o.value);
+    expect(periods).toEqual(["1", "6", "24", "168"]);
+    expect(humanSpan(15)).toBe("15 s");
+    expect(humanSpan(3600)).toBe("1 h");
+    expect(humanSpan(5400)).toBe("1 h 30 min");
+  });
+
+  it("Estado e consulta da mesma sessão dizem qual é, uma vez só", async () => {
+    const { view } = setup({
+      "clients.list": ok(),
+      "clients.history": () => ({
+        ok: true,
+        result: historyResult([{ sessions: 3, worst_pid: 7, query_pid: 7, query_state: "idle_in_transaction" }]),
+      }),
+    });
+    await view.refresh();
+    view.root.querySelector<HTMLButtonElement>('[data-action="client-history"]')?.click();
+    await vi.waitFor(() => expect(view.root.querySelector(".client-history-table")).not.toBeNull());
+    const text = view.root.querySelector(".client-history-table tbody tr")?.textContent ?? "";
+    expect(text).toContain("estado e consulta da sessão 7");
+    expect(text).not.toContain("consulta da sessão 7 ");
+    expect(text).toContain("Último comando");
+  });
+
+  it("Sessão parada sem comando próprio diz isso em vez de mostrar traço", async () => {
+    const { view } = setup({
+      "clients.list": ok(),
+      "clients.history": () => ({
+        ok: true,
+        result: historyResult([{ query: "", worst_pid: 8, query_pid: null, state: "idle", query_state: "" }]),
+      }),
+    });
+    await view.refresh();
+    view.root.querySelector<HTMLButtonElement>('[data-action="client-history"]')?.click();
+    await vi.waitFor(() => expect(view.root.querySelector(".client-history-table")).not.toBeNull());
+    expect(view.root.querySelector(".client-history-table tbody tr")?.textContent).toContain("sem consulta guardada");
+  });
+
+  it("Alterna para Por sessão, filtra por sessão e abre as sessões de um ponto", async () => {
     const sample = (pid: number, state: string, query = "") => ({
       sampled_at: "2026-12-15T10:00:00+00:00",
       pid,
@@ -435,7 +506,7 @@ describe("histórico por amostragem", () => {
     view.root.querySelector<HTMLButtonElement>('[data-mode="session"]')?.click();
     await vi.waitFor(() => expect(view.root.querySelectorAll(".client-session-table tbody tr")).toHaveLength(2));
     const first = view.root.querySelector('.client-session-table tr[data-pid="7"]');
-    expect(first?.textContent).toContain("já terminou");
+    expect(first?.textContent).toContain("Último comando");
     expect(view.root.querySelector('.client-session-table tr[data-pid="8"]')?.textContent).toContain("sem consulta guardada");
     // filtro por sessão
     choose(view.root, "history-session", "8");
@@ -459,6 +530,63 @@ describe("histórico por amostragem", () => {
     view.root.querySelector<HTMLButtonElement>('[data-action="client-history"]')?.click();
     await vi.waitFor(() => expect(view.root.querySelector(".client-history-empty")).not.toBeNull());
     expect(view.root.querySelector(".client-history-empty")?.textContent).toContain("conexão fica ligada");
+  });
+
+  const seenClients = (): HistoryClients => ({
+    connection_id: 1,
+    clients: [
+      { user: "report", application: "metabase", client_host: "10.0.0.5", first_seen: "2026-12-15T09:00:00+00:00", last_seen: "2026-12-15T10:00:00+00:00", samples: 40 },
+      { user: "report", application: "psql", client_host: "10.0.0.9", first_seen: "2026-12-15T08:00:00+00:00", last_seen: "2026-12-15T09:00:00+00:00", samples: 3 },
+      { user: "etl", application: "", client_host: "", first_seen: "2026-12-14T08:00:00+00:00", last_seen: "2026-12-14T09:00:00+00:00", samples: 9 },
+    ],
+  });
+
+  it("Histórico de um usuário lista quem está gravado e abre o usuário inteiro", async () => {
+    const { view, calls } = setup({
+      "clients.list": ok(),
+      "clients.history_clients": () => ({ ok: true, result: seenClients() }),
+      "clients.history": () => ({ ok: true, result: { ...historyResult([{}]), application: null, client_host: null } }),
+    });
+    await view.refresh();
+    view.root.querySelector<HTMLButtonElement>('[data-action="open-user-history"]')?.click();
+    await vi.waitFor(() => expect(view.root.querySelector('select[name="history-user"]')).not.toBeNull());
+    expect(calls.at(-1)).toEqual(["clients.history_clients", { id: 1 }]);
+    const users = [...view.root.querySelectorAll<HTMLOptionElement>('select[name="history-user"] option')].map((o) => o.value);
+    expect(users).toEqual(["", "etl", "report"]);
+    choose(view.root, "history-user", "report");
+    await vi.waitFor(() => expect(view.root.querySelector(".client-timeline")).not.toBeNull());
+    expect(calls.find((c) => c[0] === "clients.history")).toEqual(["clients.history", { id: 1, user: "report", hours: 1 }]);
+    expect(view.root.querySelector(".client-history-title .tech")?.textContent).toBe("report · todos os programas e origens");
+    const keys = [...view.root.querySelectorAll<HTMLOptionElement>('select[name="history-client"] option')].map((o) => o.textContent);
+    expect(keys).toEqual(["todos os programas e origens", "metabase · 10.0.0.5", "psql · 10.0.0.9"]);
+    choose(view.root, "history-client", "psql\u000010.0.0.9");
+    await vi.waitFor(() =>
+      expect(calls.at(-1)).toEqual(["clients.history", { id: 1, user: "report", application: "psql", client: "10.0.0.9", hours: 1 }]),
+    );
+  });
+
+  it("Sem nada gravado, o seletor explica de onde vem o histórico", async () => {
+    const { view } = setup({
+      "clients.list": ok(),
+      "clients.history_clients": () => ({ ok: true, result: { connection_id: 1, clients: [] } }),
+    });
+    await view.refresh();
+    view.root.querySelector<HTMLButtonElement>('[data-action="open-user-history"]')?.click();
+    await vi.waitFor(() => expect(view.root.querySelector(".client-history-empty")).not.toBeNull());
+    expect(view.root.querySelector(".client-history-empty")?.textContent).toContain("enquanto estava aberto com a conexão ligada");
+  });
+
+  it("Aberto por Usuários ou Acessos, usuário sem gravação aparece como sem registros", async () => {
+    const { view, calls } = setup({
+      "clients.list": ok(),
+      "clients.history_clients": () => ({ ok: true, result: seenClients() }),
+      "clients.history": () => ({ ok: true, result: { ...historyResult(), user: "ghost", application: null, client_host: null } }),
+    });
+    await view.refresh();
+    await view.openUserHistory("ghost");
+    await vi.waitFor(() => expect(view.root.querySelector(".client-history-empty")?.textContent).toContain("Sem registros deste usuário"));
+    expect(calls.find((c) => c[0] === "clients.history")?.[1]).toEqual({ id: 1, user: "ghost", hours: 1 });
+    expect(view.root.querySelector<HTMLSelectElement>('select[name="history-user"]')?.value).toBe("ghost");
   });
 
   it("histórico troca de idioma e só mostra textos do idioma", async () => {
@@ -499,16 +627,24 @@ describe("consulta resumida e rótulo de sessão parada", () => {
     expect(querySummary("")).toBe("");
   });
 
-  it("a grade marca a consulta de sessão parada como já terminada e a ativa como em execução", async () => {
+  it("A grade diz Último comando na sessão parada e Consulta em execução na ativa; o estado fica só na coluna de estado", async () => {
     const { view } = setup({ "clients.list": ok() });
     await view.refresh();
     const stopped = view.root.querySelector('tr[data-pid="7"] .client-query-cell');
-    expect(stopped?.querySelector(".client-query-tag")?.textContent).toBe("já terminou");
-    expect(stopped?.querySelector(".client-query")?.getAttribute("title")).toMatch(/^Última consulta \(já terminou\):\nUPDATE products/);
+    expect(stopped?.querySelector(".client-query-kind")?.textContent).toBe("Último comando");
+    expect(stopped?.textContent).not.toContain("já terminou");
+    // O texto que ia no title agora vai na dica da célula
+    const hintOf = (tr: Element | null | undefined): string => {
+      tr?.closest("tr")?.querySelector<HTMLElement>("td[data-hint]")?.dispatchEvent(new FocusEvent("focus"));
+      return document.querySelector(".hint")?.textContent ?? "";
+    };
+    expect(hintOf(stopped)).toMatch(/^Último comando:\nUPDATE products/);
     const running = view.root.querySelector('tr[data-pid="4242"] .client-query-cell');
-    expect(running?.querySelector(".client-query-tag")).toBeNull();
-    expect(running?.querySelector(".client-query")?.getAttribute("title")).toMatch(/^Consulta em execução:/);
+    expect(running?.querySelector(".client-query-kind")?.textContent).toBe("Consulta em execução");
+    expect(hintOf(running)).toMatch(/^Consulta em execução:/);
+    expect(view.root.querySelector('tr[data-pid="7"] .client-state-label')?.textContent).toBe("parada com transação aberta");
   });
+
 });
 
 describe("clicar na linha abre a Inspeção", () => {
@@ -524,12 +660,471 @@ describe("clicar na linha abre a Inspeção", () => {
     const item = build?.();
     expect(item?.kind).toBe("session");
     expect(item?.title).toContain("7");
-    expect(item?.query?.label).toBe("Última consulta (já terminou)");
+    expect(item?.query?.label).toBe("Último comando");
     expect(item?.query?.sql).toContain("UPDATE products");
     expect(item?.findings).toHaveLength(1);
     expect(item?.actions).toBeInstanceOf(HTMLElement);
     view.root.querySelector<HTMLElement>("table")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(inspect.mock.calls.at(-1)?.[0]).toBeNull();
     document.body.replaceChildren();
+  });
+});
+
+describe("Atualização automática só troca as linhas da grade", () => {
+  function sessions(...list: ReturnType<typeof clientSession>[]) {
+    const base = clientsResult();
+    return { ...base, clients: { ...base.clients, sessions: list } };
+  }
+
+  async function twoReads(second: ReturnType<typeof clientsResult>, inspect?: (build: (() => InspectionItem) | null) => void) {
+    let call = 0;
+    const first = clientsResult();
+    const { client } = fakeClient({ "clients.list": () => ({ ok: true, result: call++ === 0 ? first : second }) });
+    const view = createClientsView(client, {
+      connectionId: () => 1,
+      connection: () => undefined,
+      askPassword: vi.fn(),
+      ...(inspect ? { inspect } : {}),
+    });
+    document.body.append(view.root);
+    await view.refresh();
+    return view;
+  }
+
+  it("Filtros, ordenação, cabeçalho e linhas sem mudança continuam os mesmos nós", async () => {
+    const second = clientsResult();
+    // a sessão 4242 mudou; 7 e 9 ficam iguais
+    second.clients.sessions[0] = clientSession({ query: "SELECT 2", query_seconds: 9 });
+    const view = await twoReads(second);
+    choose(view.root, "clients-state", "idle");
+    choose(view.root, "clients-state", "all");
+    view.root.querySelector<HTMLElement>('[data-sort="pid"]')?.click();
+    const keep = {
+      table: view.root.querySelector("table"),
+      thead: view.root.querySelector("thead"),
+      tbody: view.root.querySelector("tbody"),
+      stateSelect: view.root.querySelector('[data-filter="clients-state"] [data-state="idle"]'),
+      userSelect: view.root.querySelector('select[name="clients-user"]'),
+      search: view.root.querySelector('input[name="clients-search"]'),
+      refresh: view.root.querySelector('[data-action="refresh-clients"]'),
+      row7: view.root.querySelector('tr[data-pid="7"]'),
+      row9: view.root.querySelector('tr[data-pid="9"]'),
+      sampling: view.root.querySelector(".client-sampling-line, .client-sampling"),
+      findings: view.root.querySelector(".ti-findings"),
+    };
+    expect(keep.table).not.toBeNull();
+    const before = pids(view.root);
+    await view.refresh({ auto: true });
+    expect(view.root.querySelector("table")).toBe(keep.table);
+    expect(view.root.querySelector("thead")).toBe(keep.thead);
+    expect(view.root.querySelector("tbody")).toBe(keep.tbody);
+    expect(view.root.querySelector('[data-filter="clients-state"] [data-state="idle"]')).toBe(keep.stateSelect);
+    expect(view.root.querySelector('select[name="clients-user"]')).toBe(keep.userSelect);
+    expect(view.root.querySelector('input[name="clients-search"]')).toBe(keep.search);
+    expect(view.root.querySelector('[data-action="refresh-clients"]')).toBe(keep.refresh);
+    expect(view.root.querySelector('tr[data-pid="7"]')).toBe(keep.row7);
+    expect(view.root.querySelector('tr[data-pid="9"]')).toBe(keep.row9);
+    expect(view.root.querySelector(".client-sampling-line, .client-sampling")).toBe(keep.sampling);
+    expect(view.root.querySelector(".ti-findings")).toBe(keep.findings);
+    // ordenação escolhida continua e a linha mudada mostra o dado novo
+    expect(pids(view.root)).toEqual(before);
+    expect(view.root.querySelector('tr[data-pid="4242"]')?.textContent).toContain("SELECT 2");
+  });
+
+  it("o filtro escolhido continua depois da atualização", async () => {
+    const view = await twoReads(clientsResult());
+    choose(view.root, "clients-state", "idle");
+    expect(pids(view.root)).toEqual(["9"]);
+    await view.refresh({ auto: true });
+    expect(pids(view.root)).toEqual(["9"]);
+    expect(view.root.querySelector('[data-filter="clients-state"] [data-state="idle"]')?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("Sessão nova entra e sessão que terminou sai, sem refazer a tabela", async () => {
+    const second = sessions(clientSession({ pid: 9, state: "idle", query: "" }), clientSession({ pid: 55, query: "SELECT 55" }));
+    const view = await twoReads(second);
+    const table = view.root.querySelector("table");
+    await view.refresh({ auto: true });
+    expect(view.root.querySelector("table")).toBe(table);
+    expect(pids(view.root).sort()).toEqual(["55", "9"]);
+  });
+
+  it("A Inspeção segue a sessão selecionada e, se ela terminou, diz isso em vez de fechar", async () => {
+    const inspect = vi.fn<(build: (() => InspectionItem) | null) => void>();
+    const second = sessions(clientSession({ pid: 9, state: "idle", query: "" }));
+    const view = await twoReads(second, inspect);
+    view.root.querySelector<HTMLElement>('tr[data-pid="7"] td:nth-child(2)')?.click();
+    expect(inspect.mock.calls.at(-1)?.[0]).toBeTypeOf("function");
+    const calls = inspect.mock.calls.length;
+    await view.refresh({ auto: true });
+    expect(inspect.mock.calls.length).toBeGreaterThan(calls);
+    const last = inspect.mock.calls.at(-1)?.[0];
+    expect(last).toBeTypeOf("function");
+    const item = last?.();
+    expect(item?.title).toContain("7");
+    expect(JSON.stringify(item?.fields)).toContain("terminou");
+  });
+
+  it("a Inspeção não é refeita quando a sessão selecionada não mudou", async () => {
+    const inspect = vi.fn<(build: (() => InspectionItem) | null) => void>();
+    const view = await twoReads(clientsResult(), inspect);
+    view.root.querySelector<HTMLElement>('tr[data-pid="7"] td:nth-child(2)')?.click();
+    const calls = inspect.mock.calls.length;
+    await view.refresh({ auto: true });
+    expect(inspect.mock.calls.length).toBe(calls);
+    expect(view.root.querySelector('tr[data-pid="7"]')?.classList.contains("row-selected")).toBe(true);
+  });
+
+  it("a atualização automática não troca o texto do botão Atualizar", async () => {
+    const view = await twoReads(clientsResult());
+    const label = view.root.querySelector('[data-action="refresh-clients"] span');
+    const pending = view.refresh({ auto: true });
+    expect(label?.textContent).toBe("Atualizar");
+    await pending;
+  });
+});
+
+describe("Filtro Todos exceto Sleep", () => {
+  it("Esconde as sessões paradas (idle no PostgreSQL) e mantém as paradas com transação aberta", async () => {
+    const { view } = setup({ "clients.list": ok() });
+    await view.refresh();
+    expect(view.root.querySelector('[data-state-preset="not_idle"]')?.textContent).toBe("Todos exceto parados");
+    choose(view.root, "clients-state", "not_idle");
+    expect(pids(view.root).sort()).toEqual(["4242", "7"]);
+  });
+
+  it("no MySQL a opção se chama Sleep e o filtro vale igual", async () => {
+    const result = clientsResult();
+    result.clients.engine = "mysql";
+    const { view } = setup({ "clients.list": () => ({ ok: true, result }) });
+    await view.refresh();
+    const labels = [...view.root.querySelectorAll<HTMLElement>("[data-state-preset]")].map((o) => o.textContent);
+    expect(labels).toContain("Todos exceto Sleep");
+    choose(view.root, "clients-state", "not_idle");
+    expect(pids(view.root)).not.toContain("9");
+  });
+
+  it("a escolha é lembrada por conexão", async () => {
+    const first = setup({ "clients.list": ok() });
+    await first.view.refresh();
+    choose(first.view.root, "clients-state", "not_idle");
+    document.body.replaceChildren();
+    const again = setup({ "clients.list": ok() });
+    await again.view.refresh();
+    expect(pids(again.view.root).sort()).toEqual(["4242", "7"]);
+    expect(again.view.root.querySelector('[data-state-preset="not_idle"]')?.getAttribute("aria-pressed")).toBe("true");
+    // outra conexão não herda
+    document.body.replaceChildren();
+    const { client } = fakeClient({ "clients.list": ok() });
+    const other = createClientsView(client, { connectionId: () => 2, connection: () => record, askPassword: vi.fn() });
+    document.body.append(other.root);
+    await other.refresh();
+    expect(pids(other.root)).toHaveLength(3);
+  });
+
+  it("inglês: All except idle", async () => {
+    setLanguage("en");
+    const { view } = setup({ "clients.list": ok() });
+    await view.refresh();
+    const labels = [...view.root.querySelectorAll<HTMLElement>("[data-state-preset]")].map((o) => o.textContent);
+    expect(labels).toContain("All except idle");
+    expect(view.root.querySelector('tr[data-pid="7"] .client-query-kind')?.textContent).toBe("Last command");
+  });
+});
+
+describe("Grade única", () => {
+  it("Clientes usa a grade única", async () => {
+    const { view } = setup({ "clients.list": ok() });
+    await view.refresh();
+    expect(view.root.querySelector('[data-grid="clients"] .dg-toolbar')).not.toBeNull();
+    // ordenar, mover, redimensionar, escolher colunas e paginar: tudo do componente único
+    expect(view.root.querySelector('[data-grid="clients"] [data-action="choose-columns"]')).not.toBeNull();
+    expect(view.root.querySelector('[data-grid="clients"] [data-action="page-size"]')).not.toBeNull();
+  });
+
+  it("A ordem e as larguras salvas (cols.clients) continuam valendo", async () => {
+    window.localStorage.setItem("dbcheckup.ui.cols.clients", JSON.stringify({ order: [2, 0], widths: { "0": 120 } }));
+    const { view } = setup({ "clients.list": ok() });
+    await view.refresh();
+    const heads = [...view.root.querySelectorAll<HTMLElement>("thead th")].map((th) => th.dataset.col);
+    // A caixa de marcar é fixa e vem antes de todas
+    expect(heads.slice(0, 3)).toEqual(["select", "application", "pid"]);
+    expect(view.root.querySelector<HTMLElement>('col[data-col="pid"]')?.style.width).toBe("120px");
+  });
+});
+
+describe("Copiar SQL", () => {
+  it("A coluna de consulta tem Copiar e copia a consulta inteira", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { view } = setup({ "clients.list": ok() });
+    await view.refresh();
+    const row = view.root.querySelector('tr[data-pid="4242"]');
+    row?.querySelector<HTMLButtonElement>('[data-action="copy-sql"]')?.click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalled());
+    expect(String(writeText.mock.calls[0]?.[0]).length).toBeGreaterThan(0);
+  });
+});
+
+describe("Carregamento padrão", () => {
+  it("Lê com o indicador da área (etapa, botão sem 'Lendo...') e termina limpo", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { view } = setup({ "clients.list": async () => {
+      await gate;
+      return { ok: true, result: clientsResult() };
+    } });
+    const pending = view.refresh();
+    const area = view.root.querySelector(".loading-area");
+    expect(area?.getAttribute("data-state")).toBe("loading");
+    expect(area?.querySelector(".loading-step")?.textContent).toBe("Lendo as sessões do banco");
+    expect(view.root.querySelector('[data-action="refresh-clients"]')?.textContent).toBe("Atualizar");
+    release();
+    await pending;
+    expect(area?.getAttribute("data-state")).toBe("idle");
+  });
+});
+
+
+describe("Sessões: estados múltiplos e ações em lote", () => {
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const bulkPreview = (intervention: string, sql: string) => {
+    const texts = { pt: "Encerrar as sessões marcadas", en: "Terminate the selected sessions" };
+    return {
+      connection: { ...record, safe_mode: false },
+      intervention: {
+        id: intervention,
+        engine: "postgresql",
+        title: texts,
+        description: texts,
+        effect: texts,
+        sql_template: "SELECT pg_terminate_backend({pid:int})",
+        params: [{ name: "pid", kind: "ints" }],
+        docs: [],
+        session_param: "pid",
+        applies: null,
+      },
+      sql,
+      safe_mode: false,
+      blocked: false,
+    };
+  };
+  const mark = (root: HTMLElement, pid: number) => {
+    const box = root.querySelector<HTMLInputElement>(`input[data-mark-pid="${pid}"]`);
+    if (!box) throw new Error(String(pid));
+    box.checked = !box.checked;
+    box.dispatchEvent(new Event("change"));
+  };
+
+  it("A aba se chama Sessões e a introdução aponta Acessos para usuários e permissões", async () => {
+    const { view } = setup({ "clients.list": ok() });
+    await view.refresh();
+    expect(view.root.querySelector(".lock-intro")?.textContent).toContain("Acessos");
+    expect(view.root.querySelector(".lock-intro")?.textContent).toContain("várias de uma vez");
+    setLanguage("en");
+    expect(view.root.querySelector(".lock-intro")?.textContent).toContain("Access tab");
+  });
+
+  it("Marca dois estados de uma vez, mostra a contagem de cada um e Todos volta a tudo", async () => {
+    const { view } = setup({ "clients.list": ok() });
+    await view.refresh();
+    const chip = (state: string) => view.root.querySelector<HTMLButtonElement>(`[data-filter="clients-state"] [data-state="${state}"]`);
+    expect(chip("active")?.textContent).toBe("ativa (1)");
+    chip("active")?.click();
+    chip("idle")?.click();
+    expect(pids(view.root).sort()).toEqual(["4242", "9"]);
+    expect(chip("active")?.getAttribute("aria-pressed")).toBe("true");
+    expect(chip("idle")?.getAttribute("aria-pressed")).toBe("true");
+    chip("active")?.click();
+    expect(pids(view.root)).toEqual(["9"]);
+    view.root.querySelector<HTMLButtonElement>('[data-state-preset="all"]')?.click();
+    expect(pids(view.root)).toHaveLength(3);
+    expect(view.root.querySelector('[data-state-preset="all"]')?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("A escolha de vários estados é lembrada por conexão; a preferência antiga ainda vale", async () => {
+    window.localStorage.setItem("dbcheckup.ui.clients.state.1", "idle");
+    const first = setup({ "clients.list": ok() });
+    await first.view.refresh();
+    expect(pids(first.view.root)).toEqual(["9"]);
+    first.view.root.querySelector<HTMLButtonElement>('[data-filter="clients-state"] [data-state="active"]')?.click();
+    document.body.replaceChildren();
+    const again = setup({ "clients.list": ok() });
+    await again.view.refresh();
+    expect(pids(again.view.root).sort()).toEqual(["4242", "9"]);
+  });
+
+  it("Marca sessões, Marcar todas pega as mostradas (menos a do app) e a barra diz quantas", async () => {
+    const result = clientsResult();
+    const first = result.clients.sessions[0];
+    if (first) result.clients.sessions[0] = { ...first, own: true };
+    const { view } = setup({ "clients.list": () => ({ ok: true, result }) });
+    await view.refresh();
+    const bar = view.root.querySelector<HTMLElement>(".client-bulk");
+    expect(bar?.dataset.count).toBe("0");
+    expect(view.root.querySelector<HTMLButtonElement>('[data-action="bulk-terminate"]')?.disabled).toBe(true);
+    expect(view.root.querySelector<HTMLButtonElement>('[data-action="bulk-clear"]')?.hidden).toBe(true);
+    expect(view.root.querySelector('input[data-mark-pid="4242"]')).toBeNull();
+    mark(view.root, 7);
+    expect(bar?.textContent).toContain("1 sessão marcada");
+    const all = view.root.querySelector<HTMLInputElement>('input[name="clients-select-all"]');
+    expect(all?.indeterminate).toBe(true);
+    if (!all) throw new Error("select-all");
+    all.checked = true;
+    all.dispatchEvent(new Event("change"));
+    expect(bar?.textContent).toContain("2 sessões marcadas");
+    expect(view.root.querySelector<HTMLButtonElement>('[data-action="bulk-terminate"]')?.disabled).toBe(false);
+    // o filtro esconde a 7: ela sai da marcação (só age no que está à vista)
+    choose(view.root, "clients-state", "idle");
+    expect(bar?.dataset.count).toBe("1");
+    view.root.querySelector<HTMLButtonElement>('[data-action="bulk-clear"]')?.click();
+    expect(bar?.dataset.count).toBe("0");
+  });
+
+  it("Encerrar sessões roda uma intervenção só, com prévia, a lista no diálogo e confirmação", async () => {
+    const sql = "SELECT pg_terminate_backend(4242);\nSELECT pg_terminate_backend(7)";
+    const { view, calls } = setup({
+      "clients.list": ok(),
+      "interventions.preview": () => ({ ok: true, result: bulkPreview("postgresql.sessions.terminate_many", sql) }),
+      "interventions.run": () => ({
+        ok: true,
+        result: { status: "ok", result: "2/2 ok", entry: {}, steps: [], duration_ms: 1, maintenance: null, change: null },
+      }),
+    });
+    await view.refresh();
+    mark(view.root, 4242);
+    mark(view.root, 7);
+    view.root.querySelector<HTMLButtonElement>('[data-action="bulk-terminate"]')?.click();
+    await flush();
+    const previewCall = calls.find((c) => c[0] === "interventions.preview");
+    expect(previewCall?.[1]).toMatchObject({ intervention: "postgresql.sessions.terminate_many" });
+    expect(((previewCall?.[1] as { params: { pid: number[] } }).params.pid).sort()).toEqual([4242, 7].sort());
+    const list = document.querySelector(".dialog .client-bulk-list");
+    expect(list?.textContent).toContain("(2)");
+    expect(list?.querySelectorAll("li")).toHaveLength(2);
+    expect(document.querySelector(".dialog .intervention-sql")?.textContent).toBe(sql);
+    expect(calls.some((c) => c[0] === "interventions.run")).toBe(false);
+    document.querySelector<HTMLButtonElement>('.dialog [data-action="confirm"]')?.click();
+    await flush();
+    await flush();
+    await flush();
+    expect(calls.filter((c) => c[0] === "interventions.run")).toHaveLength(1);
+    // depois de rodar: lê de novo e desmarca
+    expect(calls.filter((c) => c[0] === "clients.list").length).toBeGreaterThanOrEqual(2);
+    expect(view.root.querySelector<HTMLElement>(".client-bulk")?.dataset.count).toBe("0");
+  });
+
+  it("Cancelar o diálogo não roda nada e mantém as marcadas", async () => {
+    const { view, calls } = setup({
+      "clients.list": ok(),
+      "interventions.preview": () => ({ ok: true, result: bulkPreview("postgresql.sessions.cancel_many", "SELECT pg_cancel_backend(7)") }),
+    });
+    await view.refresh();
+    mark(view.root, 7);
+    view.root.querySelector<HTMLButtonElement>('[data-action="bulk-cancel"]')?.click();
+    await flush();
+    expect(calls.find((c) => c[0] === "interventions.preview")?.[1]).toMatchObject({ intervention: "postgresql.sessions.cancel_many", params: { pid: [7] } });
+    document.querySelector<HTMLButtonElement>('.dialog [data-action="cancel"]')?.click();
+    await flush();
+    expect(calls.some((c) => c[0] === "interventions.run")).toBe(false);
+    expect(view.root.querySelector<HTMLElement>(".client-bulk")?.dataset.count).toBe("1");
+  });
+
+  it("Textos da barra e dos estados em inglês", async () => {
+    setLanguage("en");
+    const { view } = setup({ "clients.list": ok() });
+    await view.refresh();
+    mark(view.root, 7);
+    expect(view.root.querySelector(".client-bulk")?.textContent).toContain("1 session selected");
+    expect(view.root.querySelector('[data-action="bulk-terminate"]')?.textContent).toBe("Terminate sessions");
+    expect(view.root.querySelector('[data-state-preset="all"]')?.textContent).toBe("All");
+    expectOnlyLanguageTexts(view.root.querySelector(".client-bulk") as HTMLElement);
+  });
+});
+
+describe("Duração pelo limite do servidor", () => {
+  // fixture: idle_session_timeout 60 s, idle_in_transaction 100 s, statement sem limite; margem 20%
+  it("Abaixo, perto e acima do limite usam a margem; sem limite a sessão fica de fora", () => {
+    const sessions = clientsResult().clients.sessions; // 4242 ativa 12 s, 7 parada c/ transação 95 s, 9 parada 40 s
+    const base = { states: [], user: "", minSeconds: 0, search: "", limits: clientsResult().session_limits, marginPct: 20 };
+    const ids = (relative: "below" | "near" | "above") => filterSessions(sessions, { ...base, relative }).map((s) => s.pid).sort();
+    // 7: 95 s contra 100 s (80..120); 9: 40 s contra 60 s (48..72); 4242: sem limite
+    expect(ids("below")).toEqual([7]);
+    expect(ids("near")).toEqual([7]);
+    expect(ids("above")).toEqual([]);
+    expect(filterSessions(sessions, { ...base, relative: "below", marginPct: 40 }).map((s) => s.pid).sort()).toEqual([7, 9]);
+  });
+
+  it("A Duração oferece Qualquer, as faixas pelo limite com a margem e as fixas; a referência aparece ao escolher", async () => {
+    const { view } = setup({ "clients.list": ok() });
+    await view.refresh();
+    const select = view.root.querySelector<HTMLSelectElement>('select[name="clients-duration"]');
+    const labels = [...(select?.options ?? [])].map((o) => o.textContent);
+    expect(labels[0]).toBe("Qualquer duração");
+    expect(labels).toContain("Perto do limite (±20%)");
+    expect(labels).toContain("20% ou mais acima do limite");
+    expect(labels).toContain("60 s ou mais");
+    const ref = view.root.querySelector<HTMLElement>(".client-duration-ref");
+    expect(ref?.hidden).toBe(true);
+    choose(view.root, "clients-duration", "near");
+    expect(pids(view.root)).toEqual(["7"]);
+    expect(ref?.hidden).toBe(false);
+    expect(ref?.textContent).toContain("idle_in_transaction_session_timeout 100 s");
+    expect(ref?.textContent).toContain("statement_timeout sem limite");
+    choose(view.root, "clients-duration", "0");
+    expect(pids(view.root)).toHaveLength(3);
+  });
+
+  it("Servidor sem nenhum limite desliga as faixas e as fixas seguem valendo", async () => {
+    const result = clientsResult({
+      session_limits: { active: { name: "max_execution_time", seconds: null }, idle: { name: "wait_timeout", seconds: null }, idle_in_transaction: { name: "wait_timeout", seconds: null } },
+    });
+    const { view } = setup({ "clients.list": () => ({ ok: true, result }) });
+    await view.refresh();
+    const near = view.root.querySelector<HTMLOptionElement>('select[name="clients-duration"] option[value="near"]');
+    expect(near?.disabled).toBe(true);
+    choose(view.root, "clients-duration", "60");
+    expect(pids(view.root)).toEqual(["7"]);
+  });
+});
+
+describe("Célula Programa · origem · banco sem traço solto", () => {
+  const withSessions = (sessions: ReturnType<typeof clientSession>[]) => () => {
+    const result = clientsResult();
+    return { ok: true, result: { ...result, clients: { ...result.clients, sessions } } };
+  };
+  const cell = (root: HTMLElement, pid: number) =>
+    root.querySelector<HTMLElement>(`tr[data-pid="${pid}"] .client-from`)?.textContent ?? "";
+
+  it("Programa vazio não deixa '—' na frente de origem e banco", async () => {
+    const { view } = setup({ "clients.list": ok() });
+    await view.refresh();
+    expect(cell(view.root, 9)).toBe("10.0.0.5 · shop");
+  });
+
+  it("Origem ou banco vazios somem sem deixar '·' sobrando", async () => {
+    const { view } = setup({
+      "clients.list": withSessions([
+        clientSession({ pid: 21, application: "psql", client: "", database: "shop" }),
+        clientSession({ pid: 22, application: "psql", client: "10.0.0.5", database: "—" }),
+        clientSession({ pid: 23, application: "", client: "", database: "shop" }),
+      ]),
+    });
+    await view.refresh();
+    expect(cell(view.root, 21)).toBe("psqlshop");
+    expect(view.root.querySelector('tr[data-pid="21"] .client-from-detail')?.textContent).toBe("shop");
+    expect(view.root.querySelector('tr[data-pid="22"] .client-from-detail')?.textContent).toBe("10.0.0.5");
+    expect(cell(view.root, 23)).toBe("shop");
+    expect(view.root.querySelector(".client-from")?.textContent).not.toMatch(/·\s*$|^\s*·/);
+  });
+
+  it("Só mostra um '—' quando as três partes faltam", async () => {
+    const { view } = setup({
+      "clients.list": withSessions([clientSession({ pid: 31, application: "", client: " ", database: null as unknown as string })]),
+    });
+    await view.refresh();
+    expect(cell(view.root, 31)).toBe("—");
   });
 });

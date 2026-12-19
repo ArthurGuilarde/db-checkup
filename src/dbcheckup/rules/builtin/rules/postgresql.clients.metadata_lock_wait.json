@@ -1,0 +1,110 @@
+{
+  "id": "postgresql.clients.metadata_lock_wait",
+  "engine": "postgresql",
+  "versions": {
+    "min": "15",
+    "max": "19"
+  },
+  "area": "clients",
+  "title": {
+    "pt": "Sessão esperando bloqueio de metadados (tabela)",
+    "en": "Session waiting on a metadata (table) lock"
+  },
+  "technical_term": "pg_locks (relation)",
+  "query": {
+    "sql": "SELECT a.pid AS pid, coalesce(a.usename, '—') AS user_name, coalesce(nullif(a.application_name, ''), '—') AS app, coalesce(host(a.client_addr), 'local') AS client_addr, coalesce(a.datname, '—') AS database_name, coalesce(a.state, '—') AS state, left(coalesce(a.query, ''), 2000) AS query, greatest(0, extract(epoch FROM now() - coalesce(l.waitstart, a.query_start, a.state_change)))::bigint AS wait_seconds, l.mode AS lock_mode, coalesce(n.nspname || '.' || c.relname, '—') AS locked_object, coalesce(nullif(array_to_string(pg_catalog.pg_blocking_pids(a.pid), ', '), ''), '—') AS blocking_pids, greatest(0, extract(epoch FROM now() - coalesce(a.xact_start, a.state_change)))::bigint AS xact_seconds FROM pg_catalog.pg_stat_activity a JOIN pg_catalog.pg_locks l ON l.pid = a.pid AND l.locktype = 'relation' AND NOT l.granted LEFT JOIN pg_catalog.pg_class c ON c.oid = l.relation LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE a.backend_type = 'client backend' AND a.pid <> pg_catalog.pg_backend_pid() ORDER BY wait_seconds DESC, a.pid",
+    "columns": [
+      "pid",
+      "user_name",
+      "app",
+      "client_addr",
+      "database_name",
+      "state",
+      "query",
+      "wait_seconds",
+      "lock_mode",
+      "locked_object",
+      "blocking_pids",
+      "xact_seconds"
+    ]
+  },
+  "finding": {
+    "object": "{pid} · {user_name}@{client_addr} · {app}",
+    "conditions": [
+      {
+        "column": "wait_seconds",
+        "op": "gte",
+        "param": "lock_session_min_seconds"
+      }
+    ]
+  },
+  "severity": "warning",
+  "severity_rules": [
+    {
+      "conditions": [
+        {
+          "column": "wait_seconds",
+          "op": "gte",
+          "param": "lock_wait_critical_seconds"
+        }
+      ],
+      "severity": "critical"
+    }
+  ],
+  "params": [
+    {
+      "id": "lock_session_min_seconds",
+      "label": {
+        "pt": "Sessão em espera por bloqueio: avisar a partir de (s)",
+        "en": "Session waiting on a lock: warn from (s)"
+      },
+      "explanation": {
+        "pt": "Espera por um bloqueio (ou bloqueio causando espera) por mais tempo que isso vira achado.",
+        "en": "Waiting on a lock (or holding one that makes others wait) for longer than this becomes a finding."
+      },
+      "group": "locks",
+      "unit": "s",
+      "default": 5,
+      "min": 0,
+      "max": 86400
+    },
+    {
+      "id": "lock_wait_critical_seconds",
+      "label": {
+        "pt": "Espera por bloqueio: crítico a partir de (s)",
+        "en": "Lock wait: critical from (s)"
+      },
+      "explanation": {
+        "pt": "Esperar por um bloqueio por mais tempo que isso vira crítico.",
+        "en": "Waiting on a lock for longer than this becomes critical."
+      },
+      "group": "locks",
+      "unit": "s",
+      "default": 60,
+      "min": 1,
+      "max": 86400
+    }
+  ],
+  "explanation": {
+    "pt": "A sessão {pid} ({user_name}, {app}, de {client_addr}, banco {database_name}) espera há {wait_seconds} s para usar {locked_object} ({lock_mode}). O bloqueio está nas mãos da sessão {blocking_pids}, geralmente uma transação aberta que já usou a tabela, e quem espera pode travar também as sessões que vêm atrás dela. Consulta: {query}",
+    "en": "Session {pid} ({user_name}, {app}, from {client_addr}, database {database_name}) has been waiting for {wait_seconds} s to use {locked_object} ({lock_mode}). The lock is held by session {blocking_pids}, usually an open transaction that already used the table, and the waiter can also stall the sessions queued behind it. Query: {query}"
+  },
+  "suggestion": {
+    "pt": "Descubra a sessão que segura o bloqueio ({blocking_pids}): normalmente uma transação esquecida aberta. Termine a transação dela (COMMIT ou ROLLBACK). Mudanças de estrutura (ALTER TABLE) devem ser feitas fora do horário de pico e com um tempo limite curto de espera.",
+    "en": "Find the session that holds the lock ({blocking_pids}): usually a forgotten open transaction. End its transaction (COMMIT or ROLLBACK). Structure changes (ALTER TABLE) should run outside peak hours and with a short lock wait timeout."
+  },
+  "suggested_sql": {
+    "sql": "SELECT locktype, relation::regclass, mode, granted, pid FROM pg_locks WHERE pid = {pid} OR pid IN (SELECT unnest(pg_blocking_pids({pid})));",
+    "kind": "read"
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-TABLES",
+      "title": "PostgreSQL 17: Table-Level Locks"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW",
+      "title": "PostgreSQL 17: pg_stat_activity"
+    }
+  ]
+}

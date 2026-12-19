@@ -1,0 +1,55 @@
+{
+  "id": "postgresql.audit.clock_timezone",
+  "engine": "postgresql",
+  "versions": {
+    "min": "15",
+    "max": "19"
+  },
+  "area": "audit",
+  "audit_questions": [
+    "when"
+  ],
+  "title": {
+    "pt": "Fuso do servidor diferente do fuso do log",
+    "en": "Server time zone differs from the log time zone"
+  },
+  "technical_term": "TimeZone / log_timezone",
+  "query": {
+    "sql": "SELECT current_setting('TimeZone') AS time_zone, current_setting('log_timezone') AS log_timezone, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS server_time_utc, CASE WHEN current_setting('TimeZone') = current_setting('log_timezone') THEN 'equal' ELSE 'different' END AS comparison",
+    "columns": [
+      "time_zone",
+      "log_timezone",
+      "server_time_utc",
+      "comparison"
+    ]
+  },
+  "finding": {
+    "object": "TimeZone = {time_zone}, log_timezone = {log_timezone}",
+    "conditions": [
+      {
+        "column": "comparison",
+        "op": "eq",
+        "value": "different"
+      }
+    ]
+  },
+  "severity": "warning",
+  "explanation": {
+    "pt": "As sessões usam o fuso {time_zone}, mas o log do servidor grava horários em {log_timezone}. Ao cruzar uma ação auditada com o log, os horários não batem e a pergunta \"quando\" fica ambígua. Hora do servidor agora (UTC): {server_time_utc}.",
+    "en": "Sessions use the {time_zone} time zone, but the server log writes times in {log_timezone}. When matching an audited action to the log, the times do not line up and the question \"when\" becomes ambiguous. Server time now (UTC): {server_time_utc}."
+  },
+  "suggestion": {
+    "pt": "Use o mesmo fuso nos dois (o recomendado para auditoria é UTC) e mantenha o relógio do servidor sincronizado por NTP. Confira também se a hora acima bate com a hora real.",
+    "en": "Use the same time zone for both (UTC is recommended for auditing) and keep the server clock synchronized by NTP. Also check that the time above matches the real time."
+  },
+  "docs": [
+    {
+      "url": "https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-TIMEZONE",
+      "title": "PostgreSQL 17: TimeZone"
+    },
+    {
+      "url": "https://www.postgresql.org/docs/17/runtime-config-logging.html#GUC-LOG-TIMEZONE",
+      "title": "PostgreSQL 17: log_timezone"
+    }
+  ]
+}

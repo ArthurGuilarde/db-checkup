@@ -6,9 +6,9 @@ import datetime as dt
 import logging
 import threading
 from collections.abc import Callable
-from typing import TypedDict
+from typing import Protocol, TypedDict
 
-from dbcheckup.clients import read_clients
+from dbcheckup.clients import ClientSession, read_clients
 from dbcheckup.dbaccess import DbAccessError, Session
 from dbcheckup.sampling.store import SampleStore, SamplingSettings
 
@@ -16,6 +16,18 @@ log = logging.getLogger(__name__)
 
 # a cada tantas rodadas (30 s => 1 h) roda a compactação e o limite de tamanho
 MAINTENANCE_EVERY = 120
+
+
+class Tracker(Protocol):
+    """Quem pega carona na rodada da amostragem, com a mesma sessão (acompanhar consulta)."""
+
+    def collect(
+        self, session: Session, now: dt.datetime, sessions: list[ClientSession]
+    ) -> None: ...
+
+    def maintain(
+        self, now: dt.datetime, retention_days: int, max_rows: int, *, full: bool = False
+    ) -> None: ...
 
 
 class SamplerStatus(TypedDict):
@@ -43,7 +55,7 @@ class Sampler:
     a guarda são lidos a cada rodada, então mudar a preferência vale sem reiniciar.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         connection_id: int,
         opener: Callable[[], Session],
@@ -51,8 +63,10 @@ class Sampler:
         settings: Callable[[], SamplingSettings],
         *,
         now: Callable[[], dt.datetime] = _now,
+        tracker: Tracker | None = None,
     ) -> None:
         self.connection_id = connection_id
+        self.tracker = tracker
         self._opener = opener
         self._store = store
         self._settings = settings
@@ -99,9 +113,27 @@ class Sampler:
         self._store.purge(now, settings["retention_days"])
         if self.samples % MAINTENANCE_EVERY == 0:
             self._store.maintain(now, settings["retention_days"], settings["max_rows"])
+        self._track(now, clients["sessions"], settings)
         self.last_sample_at = now
         self.samples += 1
         self.last_error = None
+
+    def _track(
+        self, now: dt.datetime, sessions: list[ClientSession], settings: SamplingSettings
+    ) -> None:
+        """A coleta do acompanhamento nunca derruba nem atrasa o histórico de clientes."""
+        if self.tracker is None or self._session is None:
+            return
+        try:
+            self.tracker.collect(self._session, now, sessions)
+            self.tracker.maintain(
+                now,
+                settings["retention_days"],
+                settings["max_rows"],
+                full=self.samples % MAINTENANCE_EVERY == 0,
+            )
+        except Exception:
+            log.exception("coleta do acompanhamento da conexão %s falhou", self.connection_id)
 
     def status(self) -> SamplerStatus:
         settings = self._settings()

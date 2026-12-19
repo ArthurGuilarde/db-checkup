@@ -5,7 +5,9 @@ import { t, type MessageKey } from "../i18n";
 import { openDialog } from "./dialog";
 import { withExecution } from "./execution-panel";
 import { el } from "./dom";
+import { createSqlBlock } from "./sql-block";
 import { createResultGrid } from "./result-grid";
+import { diagnosticsModule } from "./table-export";
 import { splitStatements, type Dialect } from "./sql-split";
 import { techName } from "./tech";
 import { showToast } from "./toast";
@@ -36,7 +38,7 @@ export function hasPlaceholder(sql: string): boolean {
   return /<[a-z_ ]+>/i.test(sql);
 }
 
-function errorText(error: BridgeError): string {
+export function errorText(error: BridgeError): string {
   for (const key of [`interventions.errors.${error.code}`, `connections.error.${error.code}`] as MessageKey[]) {
     const known = t(key);
     if (known !== key) return known;
@@ -44,12 +46,10 @@ function errorText(error: BridgeError): string {
   return error.message;
 }
 
-function commandList(statements: string[]): HTMLElement {
+export function commandList(statements: string[]): HTMLElement {
   const box = el("div", "intervention-details");
   for (const sql of statements) {
-    const pre = el("pre", "intervention-sql", techName(sql));
-    pre.dataset.sql = sql;
-    box.append(pre);
+    box.append(createSqlBlock({ sql, expanded: true, className: "intervention-sql" }).root);
   }
   return box;
 }
@@ -57,7 +57,7 @@ function commandList(statements: string[]): HTMLElement {
 function resultItem(result: StatementResult): HTMLElement {
   const item = el("li", "intervention-step");
   item.dataset.status = result.error ? "error" : "ok";
-  item.append(el("pre", "intervention-sql", techName(result.sql)));
+  item.append(createSqlBlock({ sql: result.sql, className: "intervention-sql" }).root);
   if (result.error) {
     item.append(el("pre", "intervention-error", techName(result.error.detail || result.error.message)));
     return item;
@@ -69,7 +69,14 @@ function resultItem(result: StatementResult): HTMLElement {
       : t("findingRun.ok");
   item.append(el("p", "intervention-answer", t("interventions.result.answer", { ms: String(result.duration_ms) }), " ", answer));
   if (result.columns.length) {
-    const grid = createResultGrid(result);
+    // O resultado do Executar também exporta, com o SQL no topo do arquivo
+    const grid = createResultGrid(result, {
+      exportOrigin: () => ({
+        module: diagnosticsModule("overview"),
+        table: t("tableExport.tables.findingResult"),
+        details: [{ label: t("tableExport.origin.sql"), value: result.sql.slice(0, 2000) }],
+      }),
+    });
     item.append(el("div", "finding-run-grid", grid.root));
     if (result.truncated) item.append(el("p", "muted", t("findingRun.truncated", { max: String(result.row_count) })));
   }

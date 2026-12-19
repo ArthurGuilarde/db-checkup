@@ -65,7 +65,9 @@ describe("tela comparativa", () => {
     expect(sides[0]?.textContent).toContain("PostgreSQL 17");
     expect(sides[1]?.textContent).toContain("MySQL 8.4");
     expect(sides[1]?.textContent).toContain("information_schema.INNODB_TRX");
-    expect(sides[1]?.textContent).toContain("SELECT 1 FROM mysql_demo");
+    // O texto aparece formatado (uma cláusula por linha); o SQL original fica intacto no bloco
+    const queries = Array.from(sides[1]?.querySelectorAll<HTMLElement>(".cmp-sql") ?? []).map((node) => node.dataset.sql);
+    expect(queries).toContain("SELECT 1 FROM mysql_demo");
     // {pid} vira ‹pid› na explicação; o comando fica como está
     expect(sides[0]?.textContent).toContain("sessão ‹pid› não termina");
     expect(sides[0]?.textContent).toContain("WHERE pid = {pid}");
@@ -131,5 +133,22 @@ describe("conexão ativa global na comparativa", () => {
     layout.setActiveNav("compare");
     layout.active.set(1);
     await vi.waitFor(() => expect(sideA().value).toBe("postgresql-17"));
+  });
+  it("O seletor de ação mostra a área traduzida, nunca a chave crua", async () => {
+    const { layout, screen } = setup({
+      ...compare,
+      actions: compare.actions.map((action) => ({ ...action, area: "audit" })),
+    });
+    await screen.show();
+    const text = layout.main.querySelector<HTMLSelectElement>('select[name="action"]')?.textContent ?? "";
+    expect(text).not.toContain("compare.areas");
+    expect(text).toContain("Auditoria");
+  });
+
+  it("Cada lado tem as mesmas cinco seções, para alinhar as linhas entre os bancos", async () => {
+    const { layout, screen } = setup();
+    await screen.show();
+    const counts = Array.from(layout.main.querySelectorAll(".cmp-side")).map((side) => side.querySelectorAll(".cmp-section").length);
+    expect(counts).toEqual([5, 5]);
   });
 });

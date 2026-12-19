@@ -70,3 +70,13 @@ def test_web_dir_in_source_tree() -> None:
 def test_web_dir_inside_pyinstaller_bundle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
     assert web_dir() == tmp_path / "dbcheckup" / "web"
+
+
+def test_debug_window_turns_on_interaction_meter(built_ui: Path) -> None:
+    """Com --debug a página abre com ?debug=1, que liga o medidor de interações."""
+    fake = FakeWebview()
+    open_window(index=built_ui, webview_module=fake, debug=True)
+    _, kwargs = fake.windows[0]
+    assert kwargs["url"] == built_ui.as_uri() + "?debug=1"
+    assert fake.started is not None
+    assert fake.started["debug"] is True

@@ -211,6 +211,12 @@ export function clientsResult(change: Partial<ClientsResult> = {}): ClientsResul
         clientSession({ pid: 9, user: "app", application: "", state: "idle", state_raw: "idle", query: "", query_seconds: null, state_seconds: 40, xact_seconds: null }),
       ],
     },
+    session_limits: {
+      active: { name: "statement_timeout", seconds: null },
+      idle: { name: "idle_session_timeout", seconds: 60 },
+      idle_in_transaction: { name: "idle_in_transaction_session_timeout", seconds: 100 },
+    },
+    duration_margin_pct: 20,
     sampling: {
       running: true,
       interval_seconds: 30,
@@ -273,6 +279,8 @@ export function schemaResult(change: Partial<SchemaResult> = {}): SchemaResult {
     schema: {
       engine: "postgresql",
       truncated: false,
+      total_tables: 4,
+      omitted: 0,
       tables: [
         schemaTable("customers", [["id", "bigint", { pk: true }], ["name", "text"]]),
         schemaTable("orders", [["id", "bigint", { pk: true }], ["customer_id", "bigint", { fk: true, nullable: false }], ["status", "text"]]),

@@ -11,7 +11,7 @@ from dbcheckup.dbaccess import ConnectionParams, Session, open_session
 from dbcheckup.server import read_server, read_user_limits
 from testenv.settings import SampleDatabase
 
-ROLE = "dbcheckup_f076"
+ROLE = "dbcheckup_userlimit"
 MYSQL_ROOT = "root"
 
 
@@ -126,7 +126,10 @@ def test_postgres_error_is_explained(pg_role: SampleDatabase) -> None:
     api = BridgeApi()
     cid = _connection(api, pg_role)
     res = _run(
-        api, cid, "postgresql.user.set_statement_timeout", {"role": "nao_existe_f076", "value": 1}
+        api,
+        cid,
+        "postgresql.user.set_statement_timeout",
+        {"role": "nao_existe_userlimit", "value": 1},
     )
     assert res["ok"] is False
     assert res["error"]["details"]["failed_sql"].startswith("ALTER ROLE")

@@ -1,6 +1,6 @@
 # Ambiente de teste (`testenv/`)
 
-PostgreSQL 17 e MySQL 8 (8.4 LTS) em Docker, com um banco de exemplo (`shop`) e cenários que
+PostgreSQL 17 e MySQL 8.4 (LTS) em Docker (e, no perfil `extra`, PostgreSQL 15, 16, 18 e 19 e MySQL 8.0, 9.7 e 26.10), com um banco de exemplo (`shop`) e cenários que
 provocam bloqueios e sessões longas. Serve para desenvolver e testar os diagnósticos.
 **Nunca use em produção**: as senhas são fixas e públicas.
 
@@ -92,6 +92,8 @@ testenv\cenario.cmd volume --engine mysql80                   # atalho no Window
 | `logs-formato --formato csvlog` (ou `jsonlog`, `stderr`, `csvlog,stderr`) | Troca o formato do log do PostgreSQL e liga o registro de conexões | Logs de acesso lê o formato e diz qual escolheu |
 | `recusas` | Liga o registro de acessos e faz 5 tentativas recusadas (senha errada, conta inexistente, conta bloqueada) | Logs de acesso com as recusas ao lado dos acessos normais |
 | `derrubadas` | 3 sessões encerradas pelo servidor por tempo ocioso e 3 que somem sem se despedir | MySQL: "Aborted connection" no log de erros (aba Usuários); PostgreSQL: encerramentos por tempo no log |
+| `acessos` | Grupos aninhados `acc_leitura` <- `acc_equipe`, usuários `acc_ana`, `acc_bia`, `acc_dono` (senha `acc_senha`), schemas/bancos `acc_vendas` e `acc_estoque` com tabelas de donos diferentes e uma tabela sem permissão do grupo; `--limpar` remove | Aba Acessos: grupo dentro de grupo, matriz com origem herdada, reconciliação (PostgreSQL). Roteiro: [docs/testing/ROTEIRO-ACESSOS.md](../docs/testing/ROTEIRO-ACESSOS.md) |
+| `indices` | `carga_indices` (20 mil linhas, 12 índices, `carga_ix_status` com 3 valores); no MySQL também `carga_ix_invisivel`; no PostgreSQL `carga_filho` com FK sem índice | Diagnóstico > Índices e tabelas: baixa cardinalidade, excesso de índices por tabela, índice invisível (MySQL) e FK sem índice (PostgreSQL); aparecem na coluna Problemas e na Inspeção. No MySQL o InnoDB cria o índice da FK sozinho, então não há achado de FK |
 
 **Seguram até o tempo acabar** (`--seconds`, padrão 180; Ctrl+C sai; ao sair tudo é desfeito):
 
@@ -101,13 +103,48 @@ testenv\cenario.cmd volume --engine mysql80                   # atalho no Window
 | `transacao-longa` | Transação aberta que travou 15 mil pedidos, sem ninguém esperando | Seção Transações segurando locks, antes de alguém ficar esperando |
 | `sessoes-paradas` | 20 sessões: 10 em transação parada (*idle in transaction*) e 10 só conectadas (*idle*/*Sleep*) | Clientes com as sessões paradas e compactas, histórico crescendo |
 | `muitas-conexoes` | 60 conexões ao mesmo tempo | Pico de conexões na aba Servidor |
+| `transacao-grande` | Transação ativa que alterou 100 mil linhas de `carga_grande` e segue trabalhando | Clientes: transação longa ativa e transação grande (MySQL); em Configurações baixe o limite de transação longa (ex.: 5 s) para ver logo |
+| `perto-do-timeout` | 3 sessões paradas com limite de ociosidade de 90 s (`idle_session_timeout` / `wait_timeout`) | Clientes: depois de ~72 s as sessões aparecem como perto do limite |
+| `metadata-lock` | A lê `carga_mdl` numa transação aberta e B espera o lock para `ALTER TABLE` | Clientes: espera de metadata lock e sessão bloqueando/bloqueada (A bloqueia B) |
 
 Para validar no MySQL 8.0, use o mesmo cenário com `--engine mysql80`. Rodar `limpar` entre
 rodadas evita que um cenário misture com o anterior.
 
 ## Outras versões do banco
 
-Serviços extras ficam no perfil `extra` do `compose.yaml` (ex.: `mysql80`, porta 53307). Para rodar a suíte contra eles, use `DBCHECKUP_TESTENV_MYSQL_PORT` / `DBCHECKUP_TESTENV_POSTGRES_PORT`.
+Serviços extras ficam no perfil `extra` do `compose.yaml`. Sobem todos com `docker compose -f testenv/compose.yaml --profile extra up -d --wait`.
+
+| Serviço | Imagem | Porta |
+| --- | --- | --- |
+| `postgres` (padrão) | `postgres:17.12` | `55432` |
+| `postgres15` | `postgres:15` | `55433` |
+| `postgres16` | `postgres:16` | `55434` |
+| `postgres18` | `postgres:18` | `55435` |
+| `postgres19` | `postgres:19` | `55436` |
+| `mysql` (padrão) | `mysql:8.4.13` | `53306` |
+| `mysql80` | `mysql:8.0` | `53307` |
+| `mysql97` | `mysql:9.7` | `53308` |
+| `mysql2610` | `mysql:26.10` | `53309` |
+
+Com o pacote de regras 1.6.0 a suíte de integração roda contra cada par abaixo; cada linha é uma execução:
+
+```bash
+DBCHECKUP_TESTENV_POSTGRES_PORT=55432 DBCHECKUP_TESTENV_MYSQL_PORT=53306 uv run pytest -q tests/integration  # PG 17 + MySQL 8.4
+DBCHECKUP_TESTENV_POSTGRES_PORT=55433 DBCHECKUP_TESTENV_MYSQL_PORT=53307 uv run pytest -q tests/integration  # PG 15 + MySQL 8.0
+DBCHECKUP_TESTENV_POSTGRES_PORT=55434 DBCHECKUP_TESTENV_MYSQL_PORT=53308 uv run pytest -q tests/integration  # PG 16 + MySQL 9.7
+DBCHECKUP_TESTENV_POSTGRES_PORT=55435 DBCHECKUP_TESTENV_MYSQL_PORT=53309 uv run pytest -q tests/integration  # PG 18 + MySQL 26.10
+DBCHECKUP_TESTENV_POSTGRES_PORT=55436 DBCHECKUP_TESTENV_MYSQL_PORT=53306 uv run pytest -q tests/integration  # PG 19 + MySQL 8.4
+```
+
+Execuções em paralelo precisam de portas diferentes (os testes mexem no banco); o par PG 19 reaproveita o MySQL 8.4, então não rode junto com o primeiro.
+
+Diferenças entre versões que o `testenv` e os testes já tratam:
+
+- **PostgreSQL 18+:** `log_connections` deixou de ser booleano e virou uma lista (`receipt`, `authentication`, `authorization`, `setup_durations`, `all`; vazio = desligado; `on` é apelido de `receipt,authentication,authorization`). A regra e a tela de logs de acesso tratam os dois formatos.
+- **PostgreSQL 15:** não tem `last_seq_scan`/`last_idx_scan` (só a partir da 16): o inventário declara o último uso como não suportado.
+- **MySQL 9.7 e 26.10:** a função `MD5()` não existe mais (erro 1305); use `LEFT(SHA2(RAND(), 256), 32)` em dados de teste. Depois do 9.7 a Oracle numera por calendário (`AA.M`): não existe 9.8, o próximo é o 26.10.
+
+Para rodar a suíte contra eles, use `DBCHECKUP_TESTENV_MYSQL_PORT` / `DBCHECKUP_TESTENV_POSTGRES_PORT`.
 
 ## Testes de integração
 

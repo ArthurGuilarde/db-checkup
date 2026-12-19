@@ -54,6 +54,17 @@ def package_with_targets(*targets: tuple[str, str], version: str = "1.0.0") -> L
         ("8.3", ["8.0", "8.4"], "8.4"),
         ("9.1", ["8.0", "8.4", "9.0"], "9.0"),
         ("17", [], None),
+        # PostgreSQL 14 -> 15; 20 -> 19
+        ("14", ["15", "16", "17", "18", "19"], "15"),
+        ("20", ["15", "16", "17", "18", "19"], "19"),
+        # Versões entre as suportadas caem na mais próxima (9.3 -> 9.7,
+        # 26.7 -> 26.10); a distância usa principal*1000+menor, então 26.x nunca cai em 9.7
+        ("9.3", ["8.0", "8.4", "9.7", "26.10"], "9.7"),
+        ("9.0", ["8.0", "8.4", "9.7", "26.10"], "9.7"),
+        ("26.7", ["8.0", "8.4", "9.7", "26.10"], "26.10"),
+        ("26.1", ["8.0", "8.4", "9.7", "26.10"], "26.10"),
+        ("8.7", ["8.0", "8.4", "9.7", "26.10"], "8.4"),
+        ("26.10", ["8.0", "8.4", "9.7", "26.10"], "26.10"),
     ],
 )
 def test_nearest_target(detected: str, available: list[str], expected: str | None) -> None:
@@ -105,7 +116,8 @@ def test_rules_follow_their_version_range() -> None:
     ids = [r["id"] for r in catalog.rules_for("mysql", "8.4")]
     assert "mysql.tables.no_primary_key" in ids
     assert all(i.startswith("mysql.") for i in ids)
-    assert catalog.rules_for("mysql", "9.0") == []
+    assert catalog.rules_for("mysql", "7.9") == []  # abaixo da faixa mínima (8.0)
+    assert catalog.rules_for("mysql", "27.1") == []  # acima da faixa máxima (26.10)
 
 
 def test_newer_imported_package_wins() -> None:
@@ -174,9 +186,8 @@ def test_bridge_rules_compare_lists_actions_per_engine_and_version() -> None:
     data = res["result"]
     assert data["package_version"] == BUILTIN_VERSION
     assert {(s["engine"], s["target"]) for s in data["sides"]} == {
-        ("postgresql", "17"),
-        ("mysql", "8.0"),
-        ("mysql", "8.4"),
+        *(("postgresql", v) for v in ("15", "16", "17", "18", "19")),
+        *(("mysql", v) for v in ("8.0", "8.4", "9.7", "26.10")),
     }
     actions = {a["id"]: a for a in data["actions"]}
     # a mesma ação nos dois bancos
@@ -191,7 +202,7 @@ def test_bridge_rules_compare_lists_actions_per_engine_and_version() -> None:
     assert only_pg["sides"]["mysql-8.4"] is None
     # cada regra do pacote aparece em alguma ação
     ids = {e["rule_id"] for a in data["actions"] for e in a["sides"].values() if e}
-    assert len(ids) == 28
+    assert len(ids) == 52  # 42 + 10 regras de auditoria
 
 
 def test_bridge_rules_compare_without_package(
@@ -201,3 +212,44 @@ def test_bridge_rules_compare_without_package(
     res = BridgeApi().call("rules.compare", {})
     assert res["ok"] is True
     assert res["result"] == {"package_version": None, "sides": [], "actions": []}
+
+
+@pytest.mark.parametrize("major", [15, 16, 17, 18, 19])
+def test_builtin_selects_postgres_exact(major: int) -> None:
+    """Cada versão suportada do PostgreSQL é exata e recebe todas as regras."""
+    catalog = load_catalog()
+    selection = catalog.select(parse_postgres_version(major * 10000 + 2))
+    assert (selection["status"], selection["target"]) == ("exact", str(major))
+    pg_rules = [r for r in catalog.active.rules if r["engine"] == "postgresql"]  # type: ignore[union-attr]
+    assert selection["rule_count"] == len(pg_rules)
+
+
+@pytest.mark.parametrize(
+    ("raw", "target"),
+    [("8.0.40", "8.0"), ("8.4.13", "8.4"), ("9.7.0", "9.7"), ("26.10.0", "26.10")],
+)
+def test_builtin_selects_mysql_exact(raw: str, target: str) -> None:
+    """8.0, 8.4, 9.7 e 26.10 são exatas, com todas as regras do MySQL."""
+    catalog = load_catalog()
+    selection = catalog.select(parse_mysql_version(raw))
+    assert (selection["status"], selection["target"]) == ("exact", target)
+    my_rules = [r for r in catalog.active.rules if r["engine"] == "mysql"]  # type: ignore[union-attr]
+    assert selection["rule_count"] == len(my_rules)
+
+
+@pytest.mark.parametrize(
+    ("raw", "target"), [("9.3.0", "9.7"), ("9.0.1", "9.7"), ("26.7.0", "26.10")]
+)
+def test_builtin_between_mysql_versions_falls_to_nearest(raw: str, target: str) -> None:
+    """9.0 a 9.6 e 26.7 caem na mais próxima, com aviso (status nearest)."""
+    selection = load_catalog().select(parse_mysql_version(raw))
+    assert (selection["status"], selection["target"]) == ("nearest", target)
+    assert selection["rule_count"] > 0
+
+
+def test_builtin_postgres_14_and_20_fall_to_nearest() -> None:
+    """Fora da faixa 15-19 o app usa a mais próxima e avisa."""
+    catalog = load_catalog()
+    assert catalog.select(parse_postgres_version(140010))["target"] == "15"
+    assert catalog.select(parse_postgres_version(200001))["target"] == "19"
+    assert catalog.select(parse_postgres_version(140010))["status"] == "nearest"
