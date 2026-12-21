@@ -23,13 +23,13 @@ Grab the latest release from the [releases page](https://github.com/ArthurGuilar
 - **Findings a beginner can act on.** Technical term and plain-language explanation side by side, a suggested command (copy it, or run it from the finding), and the official documentation for that version. Progress per rule, a time limit per query, and grouped findings keep big databases readable.
 - **Safe by default.** Every connection starts in read-only safe mode. Acting on the database needs safe mode turned off for that connection, a look at the exact command, and a confirmation.
 - **Inventory and table maintenance.** Every table and index with size, recent use (active, idle, inactive), fragmentation and statistics age, with `OPTIMIZE TABLE` / `ANALYZE TABLE` on MySQL and `VACUUM` / `ANALYZE` on PostgreSQL, showing the before and after. Filter by use and export the list to CSV or xlsx.
-- **Sessions with history.** Who is connected, doing what, for how long, with a master-detail inspection panel. Filter by several states at once, mark sessions and cancel their queries or end them in a batch, and see Duration against the server's own time limit. A 7-day history, grouped per client and easy to read, keeps rollbacks and the rows and tables each session locked, and you can open the history of any database user, even one with no session open right now.
+- **Sessions with history.** Who is connected, doing what, for how long, with a master-detail inspection panel. Filter by several states at once, mark sessions and cancel their queries or end them in a batch, and see Duration against the server's own time limit. A 7-day history, grouped per client and easy to read, keeps rollbacks and the rows and tables each session locked, and you can open the history of any database user, even one with no session open right now, with the IP and program each session came from. Long queries come whole, ready to copy; when the server itself only keeps the beginning, the app says so and names the setting to raise.
 - **Locks.** Who blocks whom, on which object, and since when, plus the open transactions already holding locks before anyone is waiting.
 - **Server and users.** Session and connection limits with their peak, user activity over the last two months, and limit changes as confirmed actions.
-- **Heaviest queries.** Top N overall or for one table, with local snapshots to compare two moments.
+- **Heaviest queries.** Top N overall, for a whole database or schema, or for one table, with local snapshots to compare two moments.
 - **Track a query.** Mark a query, from Heaviest queries or from a session, and the app keeps every run of it (duration, rows read and rows locked) while it is open. When you change the query, it compares the previous version with the current one: how many times faster or slower, and the change in rows read and locked, in a chart of every run with one colour per version, plus the text that changed. Runs the app could not see one by one are counted as a batch, with the average. Works on PostgreSQL and MySQL, with nothing installed on the server.
 - **Access logs.** Who connected, from where, with which program, and the refused attempts (PostgreSQL stderr, csvlog and jsonlog).
-- **SQL editor.** Run queries per connection, edit results directly in the grid with a SQL preview before saving (`Ctrl+S`).
+- **SQL editor.** Run queries per connection, see how long the current one has been running and stop it, set your own time limit (or none), and edit results directly in the grid with a SQL preview before saving (`Ctrl+S`).
 - **ER diagram.** Crow's-foot notation read from the live schema. It opens blank with the database > schema > table tree in view and reads the database only on Refresh, with the tables you ticked. Then search, filter, inspect, and follow the lineage: change Hops or Direction and the diagram redraws on its own with the tables within N foreign-key hops of any table, upstream, downstream, or both.
 - **Access module.** Users and Groups on side-by-side sub-tabs, with each user's permissions and where they come from (direct, inherited from a group, inheritance off). In the inspection panel, what a user or group already has is kept apart from the area to grant and revoke. Create, deactivate or reactivate users, reset passwords and their expiry, create groups, grant or revoke by database, schema or table (with default privileges), reconcile a group's permissions on PostgreSQL, and clone the permissions of one user or group onto another in a single preview with every GRANT and REVOKE. Every change is a confirmed action with the exact command; passwords are never stored.
 - **Table listening.** Choose a set of tables and the app records, while it is open, who uses them, who holds locks and who waits, with I/O per table, the heaviest queries that touch them, a timeline, and a report of the period. Everything stays on your computer.
@@ -39,12 +39,13 @@ Grab the latest release from the [releases page](https://github.com/ArthurGuilar
 - **Know what your database user can do.** When you create a connection the app shows the recommended permissions by category (Read, Monitoring, Operation, Administration) with an example script for each, and checks the privileges when it connects. Parts of the app the user cannot use are greyed out, with the reason.
 - **Settings and reports.** Adjustable thresholds, global or per connection; export any diagnostic tab to Markdown or PDF, and any grid to CSV or xlsx, with the module and table written in the file.
 - **One consistent interface.** The same grid on every screen (sort, move, resize and choose columns, paginate), the same loading indicator, a copy button on every SQL block, an inspection panel you can resize, and each screen keeps its state while the app is open. Grids, the inspection panel and Compare fit the space left, not the window width. Dialogs are native (Tab stays inside, Esc closes), menus and tabs work with the keyboard (arrows, Home and End), tips reach the keyboard too, and row selection is announced to screen readers.
+- **Keeps working while you do.** The active connection is kept alive while idle and reconnects on its own if the server or the network drops it. Long actions can be minimized to a tray in the corner, and the result opens when you ask for it.
 - **Portuguese and English** interface, collapsible side menu, window or full-screen layout.
 - **Passwords in your OS keychain**, never in a file.
 
 ## Screenshots
 
-All screenshots are from DB-Checkup v1.0.0, running against the bundled test databases (PostgreSQL and MySQL 8.0 with the load scenarios), never real data. The interface is shown in English here; the Portuguese set is in [`docs/img/pt/`](docs/img/pt/) and the [Portuguese README](README.pt-BR.md).
+All screenshots are from DB-Checkup v1.2.0, running against the bundled test databases (PostgreSQL and MySQL 8.0 with the load scenarios), never real data. The interface is shown in English here; the Portuguese set is in [`docs/img/pt/`](docs/img/pt/) and the [Portuguese README](README.pt-BR.md).
 
 ![Findings on MySQL 8.0: a duplicate index with the technical term, plain explanation, suggested command and 8.0 documentation](docs/img/en/achados-mysql.png)
 
@@ -54,6 +55,8 @@ All screenshots are from DB-Checkup v1.0.0, running against the bundled test dat
 
 ![Heaviest queries on PostgreSQL, by total time, with snapshots and a Track button on each query](docs/img/en/consultas-pg.png)
 
+![Heaviest queries on MySQL 8.0 filtered by a whole database, with the note that explains what the filter includes](docs/img/en/consultas-schema-mysql.png)
+
 ![Track a query on MySQL 8.0: the current version, a previous one as baseline, and how to recognise the next runs](docs/img/en/acompanhar-dialogo-mysql.png)
 
 ![Track tab on MySQL 8.0: previous and current version side by side, how many times faster, and a chart of every run with one colour per version](docs/img/en/acompanhar-mysql.png)
@@ -62,7 +65,7 @@ All screenshots are from DB-Checkup v1.0.0, running against the bundled test dat
 
 ![Sessions on PostgreSQL: several states at once, batch cancel or end, the problems column and idle-in-transaction sessions](docs/img/en/sessoes-pg.png)
 
-![Session history of a database user: a timeline coloured by the worst state and the latest points with the query that was running](docs/img/en/historico-sessoes-usuario-pg.png)
+![Session history of a database user, with the IP each session came from: a timeline coloured by the worst state and the latest points with the query that was running](docs/img/en/historico-sessoes-usuario-pg.png)
 
 ![Access logs on PostgreSQL: connections and refused attempts](docs/img/en/logs-de-acesso-pg.png)
 
@@ -95,6 +98,10 @@ All screenshots are from DB-Checkup v1.0.0, running against the bundled test dat
 ![ER diagram lineage: tables within two foreign-key hops of order_items, with the distance on each table](docs/img/en/diagrama-er-linhagem.png)
 
 ![SQL editor on PostgreSQL with the result in the grid](docs/img/en/editor-sql-pg.png)
+
+![SQL editor on PostgreSQL with a long query running: elapsed time and the Stop button](docs/img/en/editor-consulta-longa-pg.png)
+
+![The same query minimized to the tray in the corner while another tab is in use](docs/img/en/bandeja-pg.png)
 
 ![Compare: the same action on PostgreSQL and MySQL 8.0, side by side](docs/img/en/comparativa.png)
 
