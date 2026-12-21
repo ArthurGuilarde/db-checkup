@@ -349,4 +349,24 @@ MIGRATIONS: tuple[Migration, ...] = (
             "(connection_id, ended_at)",
         ),
     ),
+    Migration(
+        13,
+        "texto inteiro das consultas que o MySQL só guarda cortado",
+        (
+            # o texto tem os valores reais da consulta: fica só neste arquivo local, como o
+            # histórico de sessões; some com a conexão
+            """
+            CREATE TABLE query_full_texts (
+                connection_id  INTEGER NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
+                digest         TEXT NOT NULL,
+                schema_name    TEXT NOT NULL DEFAULT '',
+                sql_text       TEXT NOT NULL,
+                source         TEXT NOT NULL CHECK (source IN ('running', 'sample')),
+                seen_at        TEXT NOT NULL,              -- UTC, ISO 8601 com segundos
+                PRIMARY KEY (connection_id, digest)
+            )
+            """,
+            "CREATE INDEX query_full_texts_seen ON query_full_texts (connection_id, seen_at)",
+        ),
+    ),
 )

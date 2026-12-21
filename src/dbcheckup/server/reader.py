@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 from decimal import Decimal
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from dbcheckup.dbaccess import DbAccessError, ErrorKind, Session
 
@@ -596,11 +596,23 @@ def _read_mysql(session: Session, warn_percent: int) -> ServerInfo:
 # --- Limites de tempo das sessões --------------------------------------------------------
 
 
+class AppReference(TypedDict):
+    """Limite do app usado quando o servidor não limita a sessão nesse estado."""
+
+    #: id do limite em Configurações (ex.: long_query_seconds)
+    param: str
+    #: nome do limite como aparece em Configurações, no idioma do app
+    label: str
+    seconds: float
+
+
 class SessionLimit(TypedDict):
     #: parâmetro do servidor que vale para sessões nesse estado
     name: str
     #: o limite em segundos; None quando o servidor não limita (0)
     seconds: float | None
+    #: sem limite no servidor, a referência passa a ser este limite do app
+    app_reference: NotRequired[AppReference]
 
 
 class SessionLimits(TypedDict):

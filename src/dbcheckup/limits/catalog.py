@@ -15,6 +15,7 @@ STALE_STATS_DAYS = "stale_stats_days"
 FRAGMENTATION_MIN_MB = "fragmentation_min_mb"
 FRAGMENTATION_MIN_PCT = "fragmentation_min_pct"
 RULE_TIMEOUT_S = "rule_timeout_s"
+EDITOR_TIMEOUT_S = "editor_timeout_s"
 CONNECTIONS_WARN_PCT = "connections_warn_pct"
 USER_INACTIVITY_DAYS = "user_inactivity_days"
 COUNTERS_MIN_AGE_DAYS = "counters_min_age_days"
@@ -80,6 +81,34 @@ APP_PARAMS: tuple[ParamDef, ...] = (
         "source": "app",
     },
     {
+        "id": EDITOR_TIMEOUT_S,
+        "group": GROUP_PERFORMANCE,
+        "label": {
+            "pt": "Tempo limite do Editor SQL (s; 0 = sem limite)",
+            "en": "SQL editor time limit (s; 0 = no limit)",
+        },
+        "explanation": {
+            "pt": (
+                "Um comando do Editor SQL que passar deste tempo é interrompido. Com 0 o app "
+                "não impõe limite: o comando roda até terminar ou até você apertar Parar, e só "
+                "vale o limite do próprio servidor, se houver (max_execution_time no MySQL, só "
+                "para SELECT; statement_timeout no PostgreSQL)."
+            ),
+            "en": (
+                "A SQL editor command that runs longer than this is stopped. With 0 the app sets "
+                "no limit: the command runs until it ends or until you press Stop, and only the "
+                "server's own limit applies, if any (max_execution_time on MySQL, SELECT only; "
+                "statement_timeout on PostgreSQL)."
+            ),
+        },
+        "unit": "s",
+        "default": 60,
+        "min": 0,
+        "max": 86400,
+        "factor": 1,
+        "source": "app",
+    },
+    {
         "id": CONNECTIONS_WARN_PCT,
         "group": GROUP_SESSIONS,
         "label": {
@@ -113,15 +142,19 @@ APP_PARAMS: tuple[ParamDef, ...] = (
         "explanation": {
             "pt": (
                 "Na aba Sessões, o filtro de Duração compara cada sessão com o limite de tempo do "
-                "servidor (wait_timeout no MySQL; idle_session_timeout, "
+                "servidor (max_execution_time e wait_timeout no MySQL; idle_session_timeout, "
                 "idle_in_transaction_session_timeout ou statement_timeout no PostgreSQL), com "
-                "esta margem para mais e para menos."
+                "esta margem para mais e para menos. Se o servidor não limita a sessão ativa ou "
+                "a transação parada, vale o limite de Consulta longa ou de Sessão parada com "
+                "transação daqui."
             ),
             "en": (
                 "On the Sessions tab, the Duration filter compares each session with the server "
-                "time limit (wait_timeout on MySQL; idle_session_timeout, "
+                "time limit (max_execution_time and wait_timeout on MySQL; idle_session_timeout, "
                 "idle_in_transaction_session_timeout or statement_timeout on PostgreSQL), with "
-                "this margin above and below."
+                "this margin above and below. If the server does not limit active sessions or "
+                "idle transactions, the Long query or Idle session with transaction limit from "
+                "here applies."
             ),
         },
         "unit": "%",

@@ -20,8 +20,11 @@ from dbcheckup.queries.reader import (
     HeavyQuery,
     _matches,
     _tables,
+    in_schema,
+    parse_schema_filter,
     parse_table_filter,
     read_heavy_queries,
+    schemas_of,
 )
 from dbcheckup.storage import Database
 
@@ -53,6 +56,10 @@ class CompareResult(TypedDict):
     sort: str
     limit: int
     table: str | None
+    #: filtro de banco/schema inteiro
+    schema: str | None
+    #: bancos/schemas que aparecem nas consultas da janela, para o seletor
+    schemas: list[str]
     matched: int
     queries: list[HeavyQuery]
 
@@ -238,6 +245,7 @@ def compare(  # noqa: PLR0913
     sort: str = "total_time",
     limit: int = DEFAULT_LIMIT,
     table: str | None = None,
+    schema: str | None = None,
 ) -> CompareResult:
     """O que mais pesou entre dois pontos: a diferença dos contadores, consulta por consulta.
 
@@ -268,6 +276,10 @@ def compare(  # noqa: PLR0913
             continue
         item["mean_ms"] = round(item["total_ms"] / item["calls"], 3)
         deltas.append(item)
+    schemas = schemas_of(deltas)
+    only = parse_schema_filter(schema)
+    if only:
+        deltas = [q for q in deltas if in_schema(q, only)]
     wanted = parse_table_filter(table)
     if wanted:
         deltas = [q for q in deltas if _matches(q["tables"], wanted)]
@@ -288,6 +300,8 @@ def compare(  # noqa: PLR0913
         "sort": sort,
         "limit": max(1, min(int(limit), MAX_LIMIT)),
         "table": table.strip() if table and table.strip() else None,
+        "schema": only,
+        "schemas": schemas,
         "matched": len(deltas),
         "queries": top,
     }

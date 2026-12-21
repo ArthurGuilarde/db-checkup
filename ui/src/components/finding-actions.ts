@@ -3,7 +3,7 @@ import type { BridgeClient, BridgeError } from "../bridge/client";
 import type { ConnectionRecord, Finding, FindingPreview, FindingRun, StatementResult } from "../bridge/commands";
 import { t, type MessageKey } from "../i18n";
 import { openDialog } from "./dialog";
-import { withExecution } from "./execution-panel";
+import { runExecution } from "./execution-panel";
 import { el } from "./dom";
 import { createSqlBlock } from "./sql-block";
 import { createResultGrid } from "./result-grid";
@@ -137,25 +137,30 @@ export async function executeFinding(finding: Finding, deps: FindingExecutor): P
   if (answer === null) return "cancelled";
   const args = { id, statements: preview.statements, rule_id: finding.rule_id, confirmed: true };
   const execTitle = t("findingRun.executing", { name });
-  let res = await withExecution(client, execTitle, (run_id) => client.call("findings.run", { ...args, run_id }), deps.host);
-  if (!res.ok && res.error.code === "password_required") {
+  let exec = await runExecution(client, execTitle, (run_id) => client.call("findings.run", { ...args, run_id }), deps.host);
+  if (!exec.value.ok && exec.value.error.code === "password_required") {
+    exec.dismiss();
     const password = await deps.askPassword(record);
     if (password === null) return "cancelled";
-    res = await withExecution(client, execTitle, (run_id) => client.call("findings.run", { ...args, password, run_id }), deps.host);
+    exec = await runExecution(client, execTitle, (run_id) => client.call("findings.run", { ...args, password, run_id }), deps.host);
   }
+  const res = exec.value;
   if (!res.ok) {
+    exec.dismiss();
     showToast(errorText(res.error), { kind: "error" });
     return "failed";
   }
   const run = res.result;
   const failed = run.results.some((r) => r.error);
-  void openDialog({
-    title: t(failed ? "findingRun.failedTitle" : "findingRun.doneTitle", { name }),
-    body: "",
-    content: runReport(run),
-    confirm: "findingRun.close",
-    host: deps.host,
-  });
+  exec.show(!failed, () =>
+    void openDialog({
+      title: t(failed ? "findingRun.failedTitle" : "findingRun.doneTitle", { name }),
+      body: "",
+      content: runReport(run),
+      confirm: "findingRun.close",
+      host: deps.host,
+    }),
+  );
   // escrita pode ter mudado algo mesmo com erro no meio (cada comando roda sozinho)
   if (write && run.results.some((r) => !r.error)) deps.onDone();
   return failed ? "failed" : "done";

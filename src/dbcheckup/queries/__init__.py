@@ -1,4 +1,4 @@
-"""Consultas mais pesadas: o ranking das top N, geral ou de uma tabela.
+"""Consultas mais pesadas: top N, geral, de um banco/schema ou de uma tabela.
 
     from dbcheckup.queries import read_heavy_queries
     result = read_heavy_queries(session, sort="total_time", limit=20, table="shop.orders")
@@ -9,6 +9,7 @@ estatísticas do servidor, não um histórico por horário.
 
 from __future__ import annotations
 
+from dbcheckup.queries.fulltext import FullTextStore
 from dbcheckup.queries.reader import (
     DEFAULT_LIMIT,
     MAX_CANDIDATES,
@@ -16,6 +17,8 @@ from dbcheckup.queries.reader import (
     SORTS,
     HeavyQueriesResult,
     HeavyQuery,
+    in_schema,
+    parse_schema_filter,
     parse_table_filter,
     read_heavy_queries,
 )
@@ -34,13 +37,16 @@ __all__ = [
     "MAX_LIMIT",
     "SORTS",
     "CompareResult",
+    "FullTextStore",
     "HeavyQueriesResult",
     "HeavyQuery",
     "SnapshotInfo",
     "SnapshotStore",
     "collect",
     "compare",
+    "in_schema",
     "live_point",
+    "parse_schema_filter",
     "parse_table_filter",
     "read_heavy_queries",
 ]

@@ -47,7 +47,9 @@ export function openModal(content: HTMLElement, options: ModalOptions): Modal {
   };
   dialog.addEventListener("close", finish);
   dialog.append(content);
-  (options.host ?? document.body).append(dialog);
+  // a tela de origem pode ter saído da página (resultado aberto pela bandeja): usa o body
+  const host = options.host?.isConnected ? options.host : document.body;
+  host.append(dialog);
   dialog.showModal();
   return {
     dialog,

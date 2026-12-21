@@ -58,3 +58,100 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Bandeja de ações minimizadas: a janela de "executando" minimizada vira um item no
+   canto de baixo, com indicador, andamento e tempo; os avisos se empilham acima dela. */
+.task-dock {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(340px, calc(100vw - 32px));
+}
+
+.task-dock-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface-card);
+  color: var(--text-primary);
+  box-shadow: 0 10px 26px rgba(2, 6, 23, 0.55);
+}
+
+.task-dock-item[data-status="done"] {
+  border-left-color: var(--success, #22c55e);
+}
+
+.task-dock-item[data-status="failed"] {
+  border-left-color: var(--danger, #ef4444);
+}
+
+.task-dock-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.task-dock-head .progress-spinner {
+  flex: none;
+  margin-top: 3px;
+}
+
+.task-dock-mark {
+  display: inline-flex;
+  flex: none;
+  margin-top: 2px;
+}
+
+.task-dock-item[data-status="done"] .task-dock-mark {
+  color: var(--success, #22c55e);
+}
+
+.task-dock-item[data-status="failed"] .task-dock-mark {
+  color: var(--danger, #ef4444);
+}
+
+.task-dock-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.task-dock-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-dock-detail {
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-dock-bar {
+  height: 6px;
+}
+
+.task-dock-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.task-dock-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.task-dock [hidden] {
+  display: none;
+}

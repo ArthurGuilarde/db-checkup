@@ -42,6 +42,8 @@ class EditorRun(TypedDict):
     duration_ms: int
     # True quando um erro parou a execução antes do último comando
     stopped: bool
+    # True quando o usuário apertou Parar
+    cancelled: bool
 
 
 _AS_TEXT = (
@@ -104,7 +106,8 @@ def run_statements(
     seguro ligado); ele entra no resultado como erro e para a execução.
 
     A queda da conexão (`CONNECTION_LOST`) não vira resultado: sobe, para a ponte desligar a
-    conexão.
+    conexão. Com o Parar, o comando em curso volta como erro `cancelled` e os seguintes
+    nem vão ao banco.
     """
     max_rows = max(1, min(int(max_rows), MAX_ROWS_LIMIT))
     started = time.monotonic()
@@ -112,6 +115,9 @@ def run_statements(
     stopped = False
     tracked = progress.current()
     for index, sql in enumerate(statements):
+        if tracked is not None and tracked.cancelled:
+            stopped = True
+            break
         t0 = time.monotonic()
         if tracked is not None:
             tracked.begin_command(sql, index + 1, len(statements))
@@ -147,8 +153,12 @@ def run_statements(
                 "error": None,
             }
         )
+    cancelled = (tracked is not None and tracked.cancelled) or any(
+        r["error"] is not None and r["error"]["code"] == ErrorKind.CANCELLED for r in results
+    )
     return {
         "results": results,
         "duration_ms": int((time.monotonic() - started) * 1000),
         "stopped": stopped,
+        "cancelled": cancelled,
     }

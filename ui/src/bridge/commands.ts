@@ -633,18 +633,30 @@ export interface ClientSession {
   trx_tables_locked: number | null;
   /** Sessão aberta por este app (diagnóstico, amostragem, editor): sem ações. */
   own: boolean;
+  /** a consulta veio cortada pelo servidor (só o começo fica guardado) ou pelo app; null = inteira. */
+  query_cut?: "server" | "app" | null;
+}
+
+/** parâmetro do servidor que limita o texto guardado da consulta de cada sessão. */
+export interface QueryTextLimit {
+  name: string;
+  bytes: number;
 }
 
 export interface Clients {
   engine: Engine;
   sessions: ClientSession[];
   truncated: boolean;
+  /** o parâmetro que corta o texto das consultas no servidor; null quando não se sabe. */
+  query_limit?: QueryTextLimit | null;
 }
 
 /** Parâmetro do servidor que limita sessões num estado; `seconds` null = sem limite. */
 export interface SessionLimit {
   name: string;
   seconds: number | null;
+  /** sem limite no servidor, o limite do app que vale de referência (nome de Configurações). */
+  app_reference?: { param: string; label: string; seconds: number } | null;
 }
 
 export interface SessionLimits {
@@ -768,12 +780,18 @@ export interface HistoryBucket {
   query_pid: number | null;
   /** Estado da sessão da consulta; parada = a consulta já terminou. */
   query_state: string;
+  /** Origens (IP ou nome, sem porta) das sessões do ponto e a da sessão do pior estado. */
+  hosts: string[];
+  worst_host: string | null;
 }
 
 /** Uma leitura de uma sessão: a visão aberta (não agrupada) do histórico. */
 export interface SessionSample {
   sampled_at: string;
   pid: number;
+  /** Programa e origem (sem porta) da sessão: o histórico do usuário inteiro mistura vários. */
+  application: string;
+  client_host: string;
   state: string;
   seconds: number | null;
   xact_seconds: number | null;
@@ -1169,6 +1187,15 @@ export interface HeavyQuery {
   hint: { id: string; title: { pt: string; en: string }; meaning: { pt: string; en: string } } | null;
   /** Identificador no servidor (MySQL DIGEST, PostgreSQL queryid); null quando o servidor não diz. */
   digest?: string | null;
+  /** MySQL: o exemplo com valores também veio cortado (performance_schema_max_sql_text_length). */
+  sample_truncated?: boolean;
+  /** MySQL: o texto inteiro, com valores reais, quando o normalizado veio cortado. */
+  full_sql?: string | null;
+  /** De onde veio o texto inteiro: uma sessão que executa a consulta agora, o exemplo inteiro ou o
+   * texto guardado no arquivo local numa leitura anterior. */
+  full_sql_source?: "running" | "sample" | "saved" | null;
+  /** "saved": quando o app pegou o texto (ISO 8601 UTC). */
+  full_sql_seen_at?: string | null;
 }
 
 export interface HeavyQueriesResult {
@@ -1182,6 +1209,10 @@ export interface HeavyQueriesResult {
   sort: QuerySort;
   limit: number;
   table: string | null;
+  /** Filtro de banco/schema inteiro. */
+  schema: string | null;
+  /** Bancos/schemas das consultas lidas, para o seletor. */
+  schemas: string[];
   include_system: boolean;
   accumulated: boolean;
   rows_read_kind: "rows_examined" | "blocks";
@@ -1189,6 +1220,8 @@ export interface HeavyQueriesResult {
   matched: number;
   hidden: number;
   queries: HeavyQuery[];
+  /** MySQL: os limites do servidor que cortam o texto, em bytes. */
+  text_limits?: { digest: number; sql_text: number } | null;
 }
 
 export interface SnapshotInfo {
@@ -1209,6 +1242,8 @@ export interface CompareResult {
   sort: QuerySort;
   limit: number;
   table: string | null;
+  schema: string | null;
+  schemas: string[];
   matched: number;
   queries: HeavyQuery[];
 }
@@ -1393,6 +1428,7 @@ export const ConnectionErrorCode = [
   "duplicate_connection_name",
   "connection_not_found",
   "connection_lost",
+  "reconnected",
   "not_connected",
 ] as const;
 
@@ -1441,6 +1477,8 @@ export interface EditorRunResult {
   duration_ms: number;
   /** Um erro parou antes do último comando. */
   stopped: boolean;
+  /** O usuário apertou Parar. */
+  cancelled: boolean;
   read_only: boolean;
   max_rows: number;
 }
@@ -2002,7 +2040,7 @@ export interface Commands {
   };
   /** As top N consultas mais pesadas, gerais ou de uma tabela; acumulado desde o reset das estatísticas. */
   "queries.top": {
-    params: { id: number; sort?: QuerySort; limit?: number; table?: string | null; include_system?: boolean; password?: string | null };
+    params: { id: number; sort?: QuerySort; limit?: number; table?: string | null; schema?: string | null; include_system?: boolean; password?: string | null };
     result: HeavyQueriesResult;
   };
   /** Guarda no SQLite local uma leitura do ranking (só texto normalizado e contagens). */
@@ -2011,7 +2049,7 @@ export interface Commands {
   "queries.snapshot_delete": { params: { id: number; snapshot_id: number }; result: boolean };
   /** O que mais pesou entre um snapshot e outro (ou agora, sem `to_id`). Erros: snapshot_not_found, queries_unavailable. */
   "queries.compare": {
-    params: { id: number; from_id: number; to_id?: number | null; sort?: QuerySort; limit?: number; table?: string | null; password?: string | null };
+    params: { id: number; from_id: number; to_id?: number | null; sort?: QuerySort; limit?: number; table?: string | null; schema?: string | null; password?: string | null };
     result: CompareResult;
   };
   "interventions.list": { params: { engine?: Engine }; result: InterventionInfo[] };
@@ -2059,7 +2097,12 @@ export interface Commands {
   };
   "connections.live": { params: Record<string, never>; result: { live: number[] } };
   /** Erros: not_connected (conecte antes), connection_lost e os de conexão. */
-  "editor.run": { params: { id: number; statements: string[]; max_rows?: number; confirmed?: boolean }; result: EditorRunResult };
+  "editor.run": {
+    params: { id: number; statements: string[]; max_rows?: number; confirmed?: boolean; run_id?: string };
+    result: EditorRunResult;
+  };
+  /** Botão Parar do editor: cancela o comando em curso e os seguintes da execução. */
+  "editor.cancel": { params: { id: number; run_id?: string }; result: { sent: number } };
   /** Esta grade dá para editar? Erros: not_connected, connection_lost. */
   "editor.edit_info": { params: { id: number; sql: string; columns: string[] }; result: EditInfo };
   /** Os UPDATE/INSERT/DELETE exatos. Erros: safe_mode_on, invalid_key, invalid_column, readonly_column, no_changes… */

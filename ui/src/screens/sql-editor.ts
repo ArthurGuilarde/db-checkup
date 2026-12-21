@@ -1,5 +1,5 @@
-import { Play, Plug, SquareTerminal } from "lucide";
-import type { BridgeClient, BridgeError } from "../bridge/client";
+import { Play, Plug, Square, SquareTerminal } from "lucide";
+import type { BridgeClient, BridgeError, BridgeResult } from "../bridge/client";
 import type { ConnectionRecord, EditApplied, EditChanges, EditInfo, EditorConfirmation, EditorRunResult, StatementResult } from "../bridge/commands";
 import { openDialog } from "../components/dialog";
 import { el } from "../components/dom";
@@ -11,6 +11,8 @@ import type { Layout } from "../components/layout";
 import { createSqlCode, type SqlCode } from "../components/sql-code";
 import { createResultGrid, type ResultGrid } from "../components/result-grid";
 import { showToast } from "../components/toast";
+import { addToDock, type DockItem } from "../components/task-dock";
+import { newRunId } from "../components/progress";
 import { splitStatements } from "../components/sql-split";
 import { techName } from "../components/tech";
 import { bind, bindAttr, bindText, t, type MessageKey } from "../i18n";
@@ -36,6 +38,17 @@ export interface SqlEditorScreen {
   flush(): Promise<void>;
 }
 
+/** Espera antes de mostrar a barra de "rodando" (ms): comando rápido não pisca. */
+const RUNNING_BAR_DELAY_MS = 400;
+
+/** Erros de comando com texto próprio no editor. */
+const KNOWN_ERRORS: Partial<Record<string, MessageKey>> = {
+  read_only: "sqlEditor.readOnlyError",
+  safe_mode_write: "sqlEditor.safeModeWrite",
+  cancelled: "sqlEditor.cancelledError",
+  timeout: "sqlEditor.timeoutError",
+};
+
 /** Resumo de um comando: linhas, afetadas ou o erro do banco, sempre com o tempo. */
 function statementSummary(result: StatementResult): HTMLElement {
   const ms = formatNumber(result.duration_ms);
@@ -51,12 +64,8 @@ function statementSummary(result: StatementResult): HTMLElement {
     else label = t("sqlEditor.done", { ms });
     const parts: (Node | string)[] = [el("span", "sql-result-label", label), sqlText];
     if (result.error) {
-      const known =
-        result.error.code === "read_only"
-          ? t("sqlEditor.readOnlyError")
-          : result.error.code === "safe_mode_write"
-            ? t("sqlEditor.safeModeWrite")
-            : result.error.message;
+      const key = KNOWN_ERRORS[result.error.code];
+      const known = key ? t(key) : result.error.message;
       parts.push(el("p", "sql-result-message", known));
       if (result.error.detail) parts.push(el("pre", "sql-result-detail", techName(result.error.detail)));
     }
@@ -214,7 +223,8 @@ export function renderRun(run: EditorRunResult, editing?: GridEditingContext): H
     node.textContent = t("sqlEditor.total", { count: formatNumber(run.results.length), ms: formatNumber(run.duration_ms) });
   });
   parts.push(total, ...run.results.map(statementSummary));
-  if (run.stopped) parts.push(bindText(el("p", "rules-warning"), "sqlEditor.stopped"));
+  if (run.cancelled) parts.push(bindText(el("p", "rules-warning"), "sqlEditor.cancelledRun"));
+  else if (run.stopped) parts.push(bindText(el("p", "rules-warning"), "sqlEditor.stopped"));
   // uma aba por comando que devolveu colunas; abre na do último
   const tables = run.results.filter((r) => !r.error && r.columns.length);
   if (tables.length) {
@@ -274,7 +284,8 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
   let code: SqlCode | null = null;
   let pending: { id: number; text: string } | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let busy = false;
+  // conexões com o editor rodando agora (cada conexão roda uma execução por vez)
+  const running = new Set<number>();
   let output: HTMLElement | null = null;
   let status: HTMLElement | null = null;
   let runButton: HTMLButtonElement | null = null;
@@ -483,44 +494,151 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
       void load(startId, noticeHost);
     },
     async run() {
-      if (busy || !code || current === null || !output || !status || !runButton) return null;
-      const target = code.target();
+      if (!code || current === null || !output || !status || !runButton || !currentCard) return null;
       const id = current;
+      if (running.has(id)) return null;
+      const target = code.target();
       const engine = record(id)?.engine ?? "postgresql";
+      // cada execução escreve nos elementos da conexão em que começou, mesmo que o
+      // usuário troque de conexão ou de tela enquanto ela roda
+      const out = output;
+      const st = status;
+      const button = runButton;
+      const card = currentCard.card;
       if (!target) {
-        output.replaceChildren(bindText(el("p", "muted"), "sqlEditor.nothing"));
+        out.replaceChildren(bindText(el("p", "muted"), "sqlEditor.nothing"));
         return null;
       }
       const statements = splitStatements(target.text, engine).map((s) => s.text);
       if (!statements.length) {
-        output.replaceChildren(bindText(el("p", "muted"), "sqlEditor.nothing"));
+        out.replaceChildren(bindText(el("p", "muted"), "sqlEditor.nothing"));
         return null;
       }
-      busy = true;
-      runButton.disabled = true;
-      status.hidden = true;
+      running.add(id);
+      button.disabled = true;
+      st.hidden = true;
       const params = { id, statements, ...(maxRows ? { max_rows: maxRows } : {}) };
-      let res = await client.call("editor.run", params);
+      let res = await trackRun(id, card, out, (runId) => client.call("editor.run", { ...params, run_id: runId }));
       if (!res.ok && res.error.code === "confirmation_required") {
         // modo seguro desligado: mostra os comandos que alteram o banco e pede confirmação
         const ok = await confirmWrites(id, res.error.details as EditorConfirmation | undefined);
-        if (ok) res = await client.call("editor.run", { ...params, confirmed: true });
+        if (ok) res = await trackRun(id, card, out, (runId) => client.call("editor.run", { ...params, confirmed: true, run_id: runId }));
         else {
-          busy = false;
-          runButton.disabled = false;
+          running.delete(id);
+          button.disabled = false;
           return null;
         }
       }
-      busy = false;
-      runButton.disabled = false;
+      running.delete(id);
+      button.disabled = false;
       if (!res.ok) {
-        showError(res.error);
+        showError(res.error, out, st);
         return null;
       }
-      output.replaceChildren(renderRun(res.result, editingContext));
+      out.replaceChildren(renderRun(res.result, editingContext));
       return res.result;
     },
   };
+
+  /** Volta ao editor da conexão (pela bandeja). */
+  function openEditor(id: number): void {
+    layout.setActiveNav("sql-editor");
+    screen.show(id);
+  }
+
+  /**
+   * roda `task` mostrando, acima do resultado, há quanto tempo o comando roda, qual comando
+   * é (quando são vários) e o botão Parar. Se o usuário sai do editor, a execução vai para a
+   * bandeja do canto e o resultado fica no editor da conexão, aberto pelo "Ver resultado".
+   */
+  async function trackRun(
+    id: number,
+    card: HTMLElement,
+    out: HTMLElement,
+    task: (runId: string) => Promise<BridgeResult<EditorRunResult>>,
+  ): Promise<BridgeResult<EditorRunResult>> {
+    const runId = newRunId();
+    const startedAt = performance.now();
+    const spinner = el("span", "progress-spinner");
+    spinner.setAttribute("aria-hidden", "true");
+    const elapsed = el("span", "sql-running-time");
+    const commandLabel = el("span", "muted sql-running-command");
+    commandLabel.hidden = true;
+    const stopLabel = bindText(el("span"), "sqlEditor.stop");
+    const stop = el("button", "btn btn-small btn-danger", icon(Square), stopLabel);
+    stop.type = "button";
+    stop.dataset.action = "stop-sql";
+    const note = bindText(el("p", "muted sql-running-note"), "sqlEditor.runningNote");
+    const bar = el("div", "sql-running", el("div", "sql-running-head", spinner, elapsed, commandLabel, stop), note);
+    bar.setAttribute("role", "status");
+    let command: { index: number; total: number } | null = null;
+    let dockItem: DockItem | null = null;
+    let finished = false;
+
+    const name = record(id)?.name ?? "";
+    const detail = (): string =>
+      command && command.total > 1 ? t("sqlEditor.runningCommand", { index: String(command.index), total: String(command.total) }) : "";
+    const paint = (): void => {
+      const secs = (performance.now() - startedAt) / 1000;
+      elapsed.textContent = t("sqlEditor.runningFor", { time: formatNumber(Math.floor(secs)) });
+      commandLabel.textContent = detail();
+      commandLabel.hidden = commandLabel.textContent === "";
+      // saiu do editor dessa conexão: a execução vai para a bandeja; voltou: sai dela
+      if (!card.isConnected && !dockItem) {
+        dockItem = addToDock({ title: t("sqlEditor.dockTitle", { name }), detail: detail(), percent: null, startedAt }, () => {
+          dockItem = null;
+          openEditor(id);
+        });
+      } else if (card.isConnected && dockItem) {
+        dockItem.remove();
+        dockItem = null;
+      } else dockItem?.update({ detail: detail() });
+    };
+    bind(bar, paint);
+
+    stop.addEventListener("click", () => {
+      stop.disabled = true;
+      stopLabel.textContent = t("sqlEditor.stopping");
+      void client.call("editor.cancel", { id, run_id: runId }).then((res) => {
+        if (res.ok || finished) return;
+        stop.disabled = false;
+        stopLabel.textContent = t("sqlEditor.stop");
+        showToast(t("sqlEditor.stopFailed", { message: res.error.message }), { kind: "error" });
+      });
+    });
+
+    let polling = false;
+    const tick = (): void => {
+      if (finished) return;
+      if (!bar.isConnected && out.isConnected) out.before(bar);
+      paint();
+      if (polling) return;
+      polling = true;
+      void client.call("progress.get", { run_id: runId }).then((res) => {
+        polling = false;
+        const info = res.ok ? res.result : null;
+        if (info?.command_total) command = { index: info.command_index ?? 1, total: info.command_total };
+      });
+    };
+    // comando rápido não pisca a barra: ela só aparece se passar de um instante
+    const first = setTimeout(tick, RUNNING_BAR_DELAY_MS);
+    const timer = setInterval(tick, 1000);
+    let res: BridgeResult<EditorRunResult>;
+    try {
+      res = await task(runId);
+    } finally {
+      finished = true;
+      clearTimeout(first);
+      clearInterval(timer);
+      bar.remove();
+    }
+    if (dockItem) {
+      const item: DockItem = dockItem;
+      const ok = res.ok && res.result.results.every((r) => r.error === null);
+      item.finish(ok ? "done" : "failed", () => openEditor(id));
+    }
+    return res;
+  }
 
   async function confirmWrites(id: number, details: EditorConfirmation | undefined): Promise<boolean> {
     const writes = details?.statements ?? [];
@@ -540,10 +658,10 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
     return answer === true;
   }
 
-  function showError(error: BridgeError): void {
-    if (!status || !output) return;
-    output.replaceChildren();
-    renderError(status, error);
+  function showError(error: BridgeError, out: HTMLElement | null = output, st: HTMLElement | null = status): void {
+    if (!st || !out) return;
+    out.replaceChildren();
+    renderError(st, error);
     const host = layout.main.querySelector<HTMLElement>(".sql-notice");
     if (host && current !== null && (error.code === "not_connected" || error.code === "connection_lost")) notice(host, current);
   }

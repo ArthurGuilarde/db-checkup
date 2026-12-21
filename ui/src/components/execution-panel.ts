@@ -2,25 +2,55 @@ import type { BridgeClient } from "../bridge/client";
 import type { ProgressInfo } from "../bridge/commands";
 import { bind, getLanguage, t } from "../i18n";
 import { el } from "./dom";
-import { openModal } from "./modal";
+import { Minimize2 } from "lucide";
+import { icon } from "./icons";
+import { openModal, type Modal } from "./modal";
+import { addToDock, type DockItem } from "./task-dock";
 import { createSqlBlock } from "./sql-block";
 import { newRunId, PROGRESS_POLL_MS } from "./progress";
 
 export interface ExecutionHandle {
-  /** Fecha a janela e para de consultar o andamento. */
+  /** Fecha a janela (ou tira da bandeja) e para de consultar o andamento. */
   stop(): void;
+  /** O usuário minimizou a janela para a bandeja. */
+  readonly minimized: boolean;
+  /** Andamento contado pelo próprio app (ex.: passo 2 de 5 de um clone), com o comando atual. */
+  setStep(index: number, total: number, command: string): void;
+  /**
+   * A ação terminou: fecha a janela e mostra o resultado. Aberta, `openResult` roda na hora;
+   * minimizada, o item da bandeja vira "Concluído"/"Falhou" e o resultado abre quando o usuário pedir.
+   */
+  finish(ok: boolean, openResult: () => void): void;
 }
 
 function seconds(ms: number): string {
   return new Intl.NumberFormat(getLanguage(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(ms / 1000);
 }
 
+interface Step {
+  index: number;
+  total: number;
+  command: string;
+}
+
 /**
- * Janela de "executando" de uma intervenção ou de um Executar de achado: indicador
- * girando, tempo decorrido, o comando atual e, só quando o banco informa, o andamento real
- * (barra). Sem andamento do banco mostra apenas o tempo, nunca uma barra inventada.
+ * Janela de "executando" de uma ação longa: indicador girando, tempo decorrido,
+ * o comando atual e, só quando há, o andamento real (barra): o informado pelo banco (com `runId`)
+ * ou o passo contado pelo app (`setStep`). Nunca uma barra inventada. O botão Minimizar (e o Esc)
+ * leva a janela para a bandeja no canto da tela; a ação continua e a janela volta pelo Abrir.
  */
-export function showExecution(client: BridgeClient, title: string, runId: string, host: HTMLElement = document.body): ExecutionHandle {
+export interface ExecutionOptions {
+  /** Começa já na bandeja (ex.: o próximo passo de uma sequência que o usuário minimizou). */
+  startMinimized?: boolean;
+}
+
+export function showExecution(
+  client: BridgeClient,
+  title: string,
+  runId: string | null,
+  host: HTMLElement = document.body,
+  options: ExecutionOptions = {},
+): ExecutionHandle {
   const startedAt = performance.now();
   const spinner = el("span", "progress-spinner");
   spinner.setAttribute("aria-hidden", "true");
@@ -38,23 +68,40 @@ export function showExecution(client: BridgeClient, title: string, runId: string
   const hide = el("button", "btn");
   hide.type = "button";
   hide.dataset.action = "hide-execution";
+  const note = el("p", "muted execution-note");
   let last: ProgressInfo | null = null;
+  let step: Step | null = null;
+
+  /** Percentual conhecido: o do banco ou o dos passos do app; null quando não há. */
+  function percent(): number | null {
+    const db = last?.db;
+    if (db && db.percent !== null && db.percent !== undefined) return db.percent;
+    if (step && step.total > 0) return Math.round(((step.index - 1) / step.total) * 100);
+    return null;
+  }
+
+  function stepText(): string {
+    if (step) return t("execution.step", { index: String(step.index), total: String(step.total) });
+    const total = last?.command_total ?? 0;
+    return last?.command && total > 1 ? t("execution.command", { index: String(last.command_index), total: String(total) }) : "";
+  }
 
   function paint(): void {
     elapsed.textContent = t("execution.elapsed", { time: seconds(performance.now() - startedAt) });
-    const total = last?.command_total ?? 0;
-    commandLabel.textContent = last?.command && total > 1 ? t("execution.command", { index: String(last.command_index), total: String(total) }) : "";
+    commandLabel.textContent = stepText();
     commandLabel.hidden = commandLabel.textContent === "";
-    commandBlock.setSql(last?.command ?? "");
-    command.hidden = !last?.command;
-    const db = last?.db ?? null;
-    const known = db !== null && db.percent !== null && db.percent !== undefined;
-    bar.hidden = !known;
-    if (known && db) {
-      fill.style.width = `${db.percent}%`;
-      bar.setAttribute("aria-valuenow", String(db.percent));
+    const sql = step?.command ?? last?.command ?? "";
+    commandBlock.setSql(sql);
+    command.hidden = !sql;
+    const known = percent();
+    bar.hidden = known === null;
+    if (known !== null) {
+      fill.style.width = `${known}%`;
+      bar.setAttribute("aria-valuenow", String(known));
     }
-    if (db && known) {
+    const db = last?.db ?? null;
+    dbLine.hidden = runId === null;
+    if (db && db.percent !== null && db.percent !== undefined) {
       dbLine.textContent = t("execution.dbProgress", {
         phase: db.phase ?? db.source,
         done: String(db.done ?? 0),
@@ -67,7 +114,9 @@ export function showExecution(client: BridgeClient, title: string, runId: string
     } else {
       dbLine.textContent = t("execution.noProgress");
     }
-    hide.textContent = t("execution.hide");
+    hide.replaceChildren(icon(Minimize2), t("execution.minimize"));
+    note.textContent = t("execution.closeNote");
+    dockItem?.update({ title, detail: stepText(), percent: known });
   }
 
   const heading = el("h2", undefined, title);
@@ -80,24 +129,45 @@ export function showExecution(client: BridgeClient, title: string, runId: string
     command,
     bar,
     dbLine,
-    el("p", "muted execution-note", t("execution.closeNote")),
+    note,
     el("div", "dialog-actions", hide),
   );
-  bind(form, () => {
-    paint();
-    const note = form.querySelector(".execution-note");
-    if (note) note.textContent = t("execution.closeNote");
-  });
-  // Esc esconde como o botão: o comando continua rodando. Clique fora não esconde.
-  const modal = openModal(form, { closedBy: "closerequest", title: heading, host });
-  hide.addEventListener("click", () => modal.close());
-  hide.autofocus = true;
-  hide.focus();
 
   let stopped = false;
+  let modal: Modal | null = null;
+  let dockItem: DockItem | null = null;
+
+  function open(): void {
+    // Esc minimiza como o botão: o comando continua rodando. Clique fora não fecha.
+    modal = openModal(form, {
+      closedBy: "closerequest",
+      title: heading,
+      host,
+      onClose: () => {
+        modal = null;
+        if (!stopped) minimize();
+      },
+    });
+    hide.autofocus = true;
+    hide.focus();
+  }
+
+  function minimize(): void {
+    if (stopped || dockItem) return;
+    dockItem = addToDock({ title, detail: stepText(), percent: percent(), startedAt }, () => {
+      dockItem = null;
+      if (!stopped) open();
+    });
+  }
+
+  hide.addEventListener("click", () => modal?.close());
+  bind(form, paint);
+  if (options.startMinimized) minimize();
+  else open();
+
   let busy = false;
   async function poll(): Promise<void> {
-    if (stopped || busy) return;
+    if (stopped || busy || runId === null) return;
     busy = true;
     const res = await client.call("progress.get", { run_id: runId });
     busy = false;
@@ -105,29 +175,97 @@ export function showExecution(client: BridgeClient, title: string, runId: string
     if (res.ok && res.result) last = res.result;
     paint();
   }
-  const timer = setInterval(() => void poll(), PROGRESS_POLL_MS);
+  const timer = setInterval(() => (runId === null ? paint() : void poll()), runId === null ? 1000 : PROGRESS_POLL_MS);
   void poll();
+
+  function halt(): void {
+    stopped = true;
+    clearInterval(timer);
+    modal?.close();
+    modal = null;
+  }
+
   return {
+    get minimized() {
+      return dockItem !== null;
+    },
+    setStep(index, total, sql) {
+      step = { index, total, command: sql };
+      paint();
+    },
     stop() {
-      stopped = true;
-      clearInterval(timer);
-      modal.close();
+      halt();
+      dockItem?.remove();
+      dockItem = null;
+    },
+    finish(ok, openResult) {
+      const item = dockItem;
+      halt();
+      if (item) item.finish(ok ? "done" : "failed", openResult);
+      else openResult();
     },
   };
 }
 
-/** Roda `task` com a janela de "executando"; o `run_id` vai para o comando. */
+export interface ExecutionRun<T> {
+  value: T;
+  /** A janela estava minimizada quando a ação terminou. */
+  minimized: boolean;
+  /** Mostra o resultado: na hora, ou pela bandeja se a janela foi minimizada. */
+  show(ok: boolean, openResult: () => void): void;
+  /** Termina sem resultado para mostrar (ex.: vai pedir a senha e rodar de novo). */
+  dismiss(): void;
+}
+
+/**
+ * Roda `task` com a janela de "executando"; o `run_id` vai para o comando. A janela fecha quando
+ * `task` termina; quem chama decide o resultado com `show` (ou `dismiss`).
+ */
+export async function runExecution<T>(
+  client: BridgeClient,
+  title: string,
+  task: (runId: string) => Promise<T>,
+  host?: HTMLElement,
+  options: ExecutionOptions = {},
+): Promise<ExecutionRun<T>> {
+  const runId = newRunId();
+  const handle = showExecution(client, title, runId, host, options);
+  let value: T;
+  try {
+    value = await task(runId);
+  } catch (error) {
+    handle.stop();
+    throw error;
+  }
+  let done = false;
+  const minimized = handle.minimized;
+  // a janela aberta fecha já; minimizada, o item fica na bandeja esperando o resultado
+  if (!minimized) handle.stop();
+  return {
+    value,
+    minimized,
+    show(ok, openResult) {
+      if (done) return;
+      done = true;
+      handle.finish(ok, openResult);
+    },
+    dismiss() {
+      if (done) return;
+      done = true;
+      handle.stop();
+    },
+  };
+}
+
+/** Roda `task` com a janela de "executando" e fecha ao terminar, sem resultado pela bandeja. */
 export async function withExecution<T>(
   client: BridgeClient,
   title: string,
   task: (runId: string) => Promise<T>,
   host?: HTMLElement,
+  options: ExecutionOptions = {},
 ): Promise<T> {
-  const runId = newRunId();
-  const handle = showExecution(client, title, runId, host);
-  try {
-    return await task(runId);
-  } finally {
-    handle.stop();
-  }
+  const run = await runExecution(client, title, task, host, options);
+  run.dismiss();
+  return run.value;
 }

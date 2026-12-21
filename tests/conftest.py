@@ -53,6 +53,8 @@ def no_live_connections() -> Iterator[None]:
     from dbcheckup.live import live_connections  # noqa: PLC0415
 
     live_connections().close_all()
+    # a manutenção (ping) roda à mão nos testes que a cobrem, sem thread
+    live_connections().keeper_enabled = False
     yield
     listener_manager().stop_all()
     live_connections().close_all()

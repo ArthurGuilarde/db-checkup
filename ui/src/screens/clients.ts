@@ -10,9 +10,11 @@ import {
   type Finding,
   type HistoryBucket,
   type HistoryHours,
+  type QueryTextLimit,
   type SamplerStatus,
   type SeenClient,
   type SessionHistory,
+  type SessionLimit,
   type SessionLimits,
   type SessionSample,
 } from "../bridge/commands";
@@ -53,15 +55,20 @@ export const DURATIONS = [0, 10, 60, 300] as const;
 export const RELATIVE_DURATIONS = ["below", "near", "above"] as const;
 export type RelativeDuration = (typeof RELATIVE_DURATIONS)[number];
 
-/** O limite do servidor que vale para a sessão no estado dela, em segundos; null se não há. */
+/** Segundos de um limite: o do servidor ou, sem ele, o do app que entra no lugar. */
+export function limitSeconds(limit: SessionLimit | null | undefined): number | null {
+  return limit?.seconds ?? limit?.app_reference?.seconds ?? null;
+}
+
+/** O limite que vale para a sessão no estado dela, em segundos; null se não há. */
 export function referenceSeconds(session: ClientSession, limits: SessionLimits | null | undefined): number | null {
   if (!limits) return null;
   const state = session.state;
   if (state !== "active" && state !== "idle" && state !== "idle_in_transaction") return null;
-  return limits[state]?.seconds ?? null;
+  return limitSeconds(limits[state]);
 }
 
-/** A sessão cai na faixa escolhida em torno do limite do servidor? Sem limite, não cai. */
+/** A sessão cai na faixa escolhida em torno do limite? Sem limite no servidor nem no app, não cai. */
 export function matchesRelative(
   session: ClientSession,
   choice: RelativeDuration,
@@ -169,6 +176,53 @@ function queryKind(state: string): HTMLElement {
   const node = el("span", "client-query-kind", queryLabel(state));
   node.dataset.kind = isStopped(state) ? "last" : "running";
   return node;
+}
+
+/** o app traz no máximo tantos caracteres da consulta (`clients.reader.QUERY_MAX_CHARS`). */
+export const QUERY_MAX_CHARS = 100_000;
+/** O histórico guarda só o começo de cada consulta (`sampling.store.MAX_QUERY_CHARS`). */
+export const HISTORY_QUERY_CHARS = 500;
+/** A dica ao passar o mouse mostra no máximo tantos caracteres; a consulta inteira fica na Inspeção. */
+const HINT_QUERY_CHARS = 2000;
+
+/** Dica da coluna de consulta, sem colar dezenas de milhares de caracteres num title. */
+function queryHint(label: string, query: string): string {
+  return `${label}:\n${query.length > HINT_QUERY_CHARS ? `${query.slice(0, HINT_QUERY_CHARS)}…` : query}`;
+}
+
+/**
+ * por que a consulta da sessão veio cortada e como vê-la inteira; null quando está inteira.
+ * MySQL: a consulta em execução o app completa; a última de uma sessão parada só existe cortada.
+ */
+export function queryCutText(session: Pick<ClientSession, "query_cut" | "state">, engine: string, limit: QueryTextLimit | null | undefined): string | null {
+  if (!session.query_cut) return null;
+  if (session.query_cut === "app") return t("clients.queryCut.app", { chars: formatNumber(QUERY_MAX_CHARS) });
+  const mysql = engine === "mysql";
+  const name = limit?.name ?? (mysql ? "performance_schema_max_sql_text_length" : "track_activity_query_size");
+  const bytes = limit ? formatNumber(limit.bytes) : "?";
+  const why = t(mysql && isStopped(session.state) ? "clients.queryCut.serverIdle" : "clients.queryCut.server", { bytes, name });
+  return `${why} ${t(mysql ? "clients.queryCut.howtoMysql" : "clients.queryCut.howtoPostgresql")}`;
+}
+
+/** Selo "cortada" ao lado da consulta, com o motivo na dica. */
+export function queryCutBadge(reason: string): HTMLElement {
+  const node = el("span", "client-query-cut", t("clients.queryCut.badge"));
+  node.dataset.queryCut = "";
+  node.title = reason;
+  return node;
+}
+
+/** Consulta guardada pelo histórico que pode ter sido cortada no tamanho que ele guarda. */
+function historyCut(query: string): string | null {
+  return query.length >= HISTORY_QUERY_CHARS ? t("clients.queryCut.history", { chars: formatNumber(HISTORY_QUERY_CHARS) }) : null;
+}
+
+/** Consulta de uma linha do histórico: resumo, selo de cortada quando for o caso e Copiar. */
+function historyQuery(cell: HTMLElement, state: string, query: string): void {
+  const text = el("span", "client-query", techName(querySummary(query)));
+  text.title = queryHint(queryLabel(state), query);
+  const cut = historyCut(query);
+  cell.append(text, ...(cut ? [queryCutBadge(cut)] : []), createCopySqlButton(query, undefined, cut ? () => cut : undefined));
 }
 
 function secondsText(value: number | null): string {
@@ -285,6 +339,18 @@ export function createClientsView(client: BridgeClient, deps: ClientsDeps): Clie
     return note;
   }
 
+  /** motivo da consulta cortada com o banco e o limite da última leitura. */
+  function cutReason(session: ClientSession): string | null {
+    return current ? queryCutText(session, current.clients.engine, current.clients.query_limit) : null;
+  }
+  function cutNote(session: ClientSession): HTMLElement | null {
+    const reason = cutReason(session);
+    if (!reason) return null;
+    const note = el("p", "client-query-cut-note", reason);
+    note.dataset.note = "query-cut";
+    return note;
+  }
+
   function sessionItem(session: ClientSession, own: Finding[]): InspectionItem {
     const dash = (text: string): string => text || "—";
     return {
@@ -297,7 +363,7 @@ export function createClientsView(client: BridgeClient, deps: ClientsDeps): Clie
         { label: t("clients.col.duration"), value: secondsText(duration(session)) },
         { label: t("clients.col.transaction"), value: secondsText(session.xact_seconds) },
       ],
-      query: session.query ? { label: queryLabel(session.state), sql: session.query } : undefined,
+      query: session.query ? { label: queryLabel(session.state), sql: session.query, note: cutNote(session) } : undefined,
       findings: own,
       actions: el("div", "session-inspect-actions", sessionActions(client, actionDeps, session.pid, session.own), ...[abortedNote(session.pid)].filter((n): n is HTMLElement => n !== null)),
     };
@@ -682,14 +748,17 @@ export function createClientsView(client: BridgeClient, deps: ClientsDeps): Clie
         key: "query",
         label: "clients.col.query",
         value: (r) => r.query,
-        hint: (r) => (r.query ? `${queryLabel(r.state)}:\n${r.query}` : null),
+        hint: (r) => (r.query ? queryHint(queryLabel(r.state), r.query) : null),
         render: (r) => {
           if (!r.query) return "—";
           const node = el("span", "client-query", techName(querySummary(r.query)));
           const wrap = el("span", "client-query-cell");
           wrap.append(queryKind(r.state));
           wrap.append(node);
-          wrap.append(createCopySqlButton(r.query));
+          // consulta cortada ganha o selo e, ao copiar, o aviso de que veio só o começo
+          const reason = cutReason(r);
+          if (reason) wrap.append(queryCutBadge(reason));
+          wrap.append(createCopySqlButton(r.query, undefined, reason ? () => t("clients.queryCut.copied") : undefined));
           return wrap;
         },
       },
@@ -728,7 +797,7 @@ export function createClientsView(client: BridgeClient, deps: ClientsDeps): Clie
   function renderDuration(): void {
     const limits = filters.limits;
     const pct = formatNumber(filters.marginPct ?? 20);
-    const hasLimit = !!limits && Object.values(limits).some((l) => l?.seconds != null);
+    const hasLimit = !!limits && Object.values(limits).some((l) => limitSeconds(l) !== null);
     const relative = el("optgroup");
     relative.label = t(hasLimit ? "clients.duration.byServer" : "clients.duration.noServerLimit");
     for (const choice of RELATIVE_DURATIONS) {
@@ -746,21 +815,28 @@ export function createClientsView(client: BridgeClient, deps: ClientsDeps): Clie
     durationRef.textContent = filters.relative ? referenceText(limits, pct) : "";
   }
 
-  /** "Referência: wait_timeout 28.800 s (parada, parada com transação aberta) · margem 20%". */
+  /**
+   * "Referência: wait_timeout 28.800 s (parada, parada com transação aberta) · margem 20%". Sem limite
+   * no servidor, diz qual limite de Configurações entrou no lugar e quais estados ficam de fora.
+   */
   function referenceText(limits: SessionLimits | null | undefined, pct: string): string {
-    const byName = new Map<string, { seconds: number | null; states: string[] }>();
+    const seconds = (value: number): string => t("clients.seconds", { seconds: formatNumber(value) });
+    const byText = new Map<string, string[]>();
+    const leftOut: string[] = [];
     for (const state of ["active", "idle", "idle_in_transaction"] as const) {
       const limit = limits?.[state];
+      const stateName = t(`clients.state.${state}` as MessageKey);
+      if (limitSeconds(limit) === null) leftOut.push(stateName);
       if (!limit) continue;
-      const entry = byName.get(limit.name) ?? { seconds: limit.seconds, states: [] };
-      entry.states.push(t(`clients.state.${state}` as MessageKey));
-      byName.set(limit.name, entry);
+      const app = limit.seconds === null ? limit.app_reference : null;
+      const text = app
+        ? t("clients.duration.appReference", { name: limit.name || "—", label: app.label, seconds: seconds(app.seconds) })
+        : `${limit.name} ${limit.seconds === null ? t("clients.duration.unlimited") : seconds(limit.seconds)}`;
+      byText.set(text, [...(byText.get(text) ?? []), stateName]);
     }
-    const parts = [...byName].map(
-      ([name, entry]) =>
-        `${name} ${entry.seconds === null ? t("clients.duration.unlimited") : t("clients.seconds", { seconds: formatNumber(entry.seconds) })} (${entry.states.join(", ")})`,
-    );
-    return t("clients.duration.reference", { limits: parts.join(" · "), pct });
+    const parts = [...byText].map(([text, states]) => `${text} (${states.join(", ")})`);
+    const out = t("clients.duration.reference", { limits: parts.join(" · "), pct });
+    return leftOut.length ? `${out} ${t("clients.duration.leftOut", { states: leftOut.join(", ") })}` : out;
   }
 
   /** Troca o conteúdo de `host` só se o desenho mudou, para não recriar nós iguais. */
@@ -1064,7 +1140,28 @@ function hourLabel(iso: string): string {
 }
 
 /** Linha do tempo: um bloco por ponto, na posição do horário, com a cor do pior estado. */
-export function renderTimeline(history: ClientHistory, onPoint?: (bucket: HistoryBucket) => void): HTMLElement {
+/** Origens de um ponto em texto curto: as primeiras e "+N" com o resto. */
+export function hostsText(hosts: string[], max = 3): string {
+  if (hosts.length <= max) return hosts.join(", ");
+  return `${hosts.slice(0, max).join(", ")} ${t("clients.history.origins.more", { count: formatNumber(hosts.length - max) })}`;
+}
+
+/** Resumo das origens do período no histórico que junta todas: uma só, várias ou nenhuma. */
+export function originsSummary(history: ClientHistory): HTMLElement {
+  const hosts = [...new Set(history.buckets.flatMap((b) => b.hosts ?? []))].sort((a, b) => a.localeCompare(b));
+  const text =
+    hosts.length === 0
+      ? t("clients.history.origins.none")
+      : hosts.length === 1
+        ? t("clients.history.origins.one", { host: hosts[0] ?? "" })
+        : t("clients.history.origins.many", { count: formatNumber(hosts.length), hosts: hostsText(hosts, 10) });
+  const p = el("p", "client-history-origins", text);
+  p.title = t("clients.history.origins.hint");
+  p.dataset.origins = String(hosts.length);
+  return p;
+}
+
+export function renderTimeline(history: ClientHistory, onPoint?: (bucket: HistoryBucket) => void, showOrigins = false): HTMLElement {
   const since = Date.parse(history.since);
   const span = Math.max(1, Date.parse(history.until) - since);
   const width = Math.max(0.4, (history.bucket_seconds * 1000 * 100) / span);
@@ -1084,6 +1181,7 @@ export function renderTimeline(history: ClientHistory, onPoint?: (bucket: Histor
     });
     const locked = locksText(bucket.max_rows_modified, bucket.max_rows_locked, bucket.max_tables_locked);
     if (locked) block.title += ` · ${locked}`;
+    if (showOrigins && bucket.hosts?.length) block.title += ` · ${t("clients.history.pointOrigins", { hosts: hostsText(bucket.hosts) })}`;
     if (bucket.rollback_seconds !== null) {
       block.title += ` · ${t("clients.history.view.rollbackFor", { seconds: formatNumber(bucket.rollback_seconds) })}`;
     }
@@ -1135,17 +1233,22 @@ export function locksText(modified: number | null, locked: number | null, tables
   return parts.join(" · ");
 }
 
-function bucketRow(bucket: HistoryBucket, onPoint: (bucket: HistoryBucket) => void): HTMLElement {
+/** Célula Origem do histórico que junta todas as origens. */
+function originCell(hosts: string[]): HTMLElement {
+  const cell = el("td", "client-origin", hosts.length ? techName(hostsText(hosts)) : "—");
+  if (hosts.length > 1) cell.title = hosts.join(", ");
+  return cell;
+}
+
+function bucketRow(bucket: HistoryBucket, onPoint: (bucket: HistoryBucket) => void, showOrigin = false): HTMLElement {
   const seconds = (value: number | null): string =>
     value === null ? "—" : t("clients.seconds", { seconds: formatNumber(value) });
   const view = (key: string, vars?: Record<string, string>): string => t(`clients.history.view.${key}` as MessageKey, vars);
   const query = el("span", "client-query-cell");
   if (bucket.query) {
     query.append(queryKind(bucket.query_state));
-    const text = el("span", "client-query", techName(querySummary(bucket.query)));
-    text.title = `${queryLabel(bucket.query_state)}:\n${bucket.query}`;
-    query.append(text, createCopySqlButton(bucket.query));
-    // Mesma sessão do estado: o estado já diz qual é
+    historyQuery(query, bucket.query_state, bucket.query);
+    // mesma sessão do estado: o estado já diz qual é
     if (bucket.query_pid !== null && bucket.query_pid !== bucket.worst_pid) {
       query.append(el("span", "client-from-detail", view("queryFrom", { pid: String(bucket.query_pid) })));
     }
@@ -1175,6 +1278,7 @@ function bucketRow(bucket: HistoryBucket, onPoint: (bucket: HistoryBucket) => vo
     undefined,
     el("td", undefined, when),
     el("td", "num", formatNumber(bucket.sessions)),
+    ...(showOrigin ? [originCell(bucket.hosts ?? [])] : []),
     el("td", undefined, state),
     el("td", "num", seconds(bucket.max_seconds)),
     el("td", "num", seconds(bucket.max_xact_seconds)),
@@ -1185,16 +1289,20 @@ function bucketRow(bucket: HistoryBucket, onPoint: (bucket: HistoryBucket) => vo
   return tr;
 }
 
-function sampleRow(sample: SessionSample): HTMLElement {
+/** O que a visão aberta mostra de onde veio cada sessão: só quando o histórico junta várias. */
+interface SampleOrigin {
+  host: boolean;
+  application: boolean;
+}
+
+function sampleRow(sample: SessionSample, origin: SampleOrigin = { host: false, application: false }): HTMLElement {
   const seconds = (value: number | null): string =>
     value === null ? "—" : t("clients.seconds", { seconds: formatNumber(value) });
   const state = (STATES as string[]).includes(sample.state) ? sample.state : "other";
   const query = el("span", "client-query-cell");
   if (sample.query) {
     query.append(queryKind(sample.state));
-    const text = el("span", "client-query", techName(querySummary(sample.query)));
-    text.title = `${queryLabel(sample.state)}:\n${sample.query}`;
-    query.append(text, createCopySqlButton(sample.query));
+    historyQuery(query, sample.state, sample.query);
   } else {
     query.append(el("span", "muted", t("clients.history.view.noOwnQuery")));
   }
@@ -1203,6 +1311,7 @@ function sampleRow(sample: SessionSample): HTMLElement {
     undefined,
     el("td", undefined, hourLabel(sample.sampled_at)),
     el("td", undefined, techName(String(sample.pid))),
+    ...(origin.host || origin.application ? [sampleOriginCell(sample, origin)] : []),
     el("td", undefined, el("span", `client-state client-state-${state}`, el("span", "client-state-label", t(`clients.state.${state}` as MessageKey)))),
     el("td", "num", seconds(sample.seconds)),
     el("td", "num", seconds(sample.xact_seconds)),
@@ -1211,6 +1320,13 @@ function sampleRow(sample: SessionSample): HTMLElement {
   );
   tr.dataset.pid = String(sample.pid);
   return tr;
+}
+
+function sampleOriginCell(sample: SessionSample, origin: SampleOrigin): HTMLElement {
+  const cell = el("td", "client-origin");
+  if (origin.host) cell.append(sample.client_host ? techName(sample.client_host) : el("span", "muted", t("clients.history.pick.noHost")));
+  if (origin.application) cell.append(el("span", "client-from-detail", sample.application || t("clients.history.pick.noApp")));
+  return cell;
 }
 
 /** Quantos pontos recentes a tabela do histórico mostra (a linha do tempo mostra todos). */
@@ -1355,7 +1471,10 @@ function createHistoryPanel(client: BridgeClient, deps: ClientsDeps): HistoryPan
       const recorded = (seen ?? []).some((c) => c.user === target?.user);
       parts.push(el("p", "diag-empty client-history-empty", t(seenRead && !recorded ? "clients.history.pick.noRecords" : "clients.history.empty")));
     } else {
-      parts.push(renderTimeline(data, showPoint));
+      const mixed = target.client === null;
+      // o histórico que junta todas as origens diz de onde vieram as sessões
+      if (mixed) parts.push(originsSummary(data));
+      parts.push(renderTimeline(data, showPoint, mixed));
       const grouped = el("p", "muted client-history-grouped", t("clients.history.grouped", { span: humanSpan(data.bucket_seconds) }));
       grouped.dataset.bucketSeconds = String(data.bucket_seconds);
       parts.push(grouped);
@@ -1363,12 +1482,12 @@ function createHistoryPanel(client: BridgeClient, deps: ClientsDeps): HistoryPan
       const head = el(
         "tr",
         undefined,
-        ...(["time", "sessions", "state", "duration", "transaction", "locks", "query"] as const).map((key) =>
+        ...(["time", "sessions", ...(mixed ? (["origin"] as const) : []), "state", "duration", "transaction", "locks", "query"] as const).map((key) =>
           el("th", ["sessions", "duration", "transaction"].includes(key) ? "num" : undefined, t(`clients.history.col.${key}`)),
         ),
       );
-      const table = el("table", "ti-table client-history-table", el("thead", undefined, head), el("tbody", undefined, ...recent.map((b) => bucketRow(b, showPoint))));
-      // A tabela do histórico também exporta, com o cliente e a janela na origem
+      const table = el("table", "ti-table client-history-table", el("thead", undefined, head), el("tbody", undefined, ...recent.map((b) => bucketRow(b, showPoint, mixed))));
+      // a tabela do histórico também exporta, com o cliente e a janela na origem
       const exportMenu = createDomTableExport(table, () => historyOrigin("tableExport.tables.clientHistory"), client);
       parts.push(el("div", "client-history-table-head", el("h4", undefined, t("clients.history.latest")), exportMenu), el("div", "ti-table-wrap", table));
     }
@@ -1423,16 +1542,17 @@ function createHistoryPanel(client: BridgeClient, deps: ClientsDeps): HistoryPan
     } else if (!sessions.rows.length) {
       parts.push(el("p", "diag-empty client-history-empty", t("clients.history.view.sessionsEmpty")));
     } else {
+      const origin: SampleOrigin = { host: target?.client === null, application: target?.application === null };
       const head = el(
         "tr",
         undefined,
-        ...(["time", "colSession", "colState", "colDuration", "colXact", "colLocks", "query"] as const).map((key) => {
+        ...(["time", "colSession", ...(origin.host || origin.application ? (["colOrigin"] as const) : []), "colState", "colDuration", "colXact", "colLocks", "query"] as const).map((key) => {
           const text = key === "time" ? t("clients.history.col.time") : key === "query" ? t("clients.history.col.query") : t(`clients.history.view.${key}` as MessageKey);
           return el("th", ["colDuration", "colXact"].includes(key) ? "num" : undefined, text);
         }),
       );
       if (sessions.truncated) parts.push(el("p", "muted", t("clients.history.view.truncated", { count: formatNumber(sessions.rows.length) })));
-      const table = el("table", "ti-table client-history-table client-session-table", el("thead", undefined, head), el("tbody", undefined, ...sessions.rows.map(sampleRow)));
+      const table = el("table", "ti-table client-history-table client-session-table", el("thead", undefined, head), el("tbody", undefined, ...sessions.rows.map((row) => sampleRow(row, origin))));
       parts.push(el("div", "client-history-table-head", createDomTableExport(table, () => historyOrigin("tableExport.tables.clientSessions"), client)), el("div", "ti-table-wrap", table));
     }
     return parts;

@@ -30,6 +30,7 @@ CR_SERVER_GONE = 2006
 CR_SERVER_LOST = 2013
 ER_CLIENT_INTERACTION_TIMEOUT = 4031
 ER_QUERY_TIMEOUT = 3024
+ER_QUERY_INTERRUPTED = 1317
 ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION = 1792
 ER_TABLEACCESS_DENIED = 1142
 ER_COLUMNACCESS_DENIED = 1143
@@ -63,6 +64,9 @@ def _classify_query(exc: pymysql.err.MySQLError, lost: bool = False) -> DbAccess
         return DbAccessError(ErrorKind.CONNECTION_LOST, detail)
     if code == ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION:
         return DbAccessError(ErrorKind.READ_ONLY, detail)
+    # KILL QUERY do botão Parar; o tempo limite do servidor é o 3024
+    if code == ER_QUERY_INTERRUPTED:
+        return DbAccessError(ErrorKind.CANCELLED, detail)
     if code in (
         ER_TABLEACCESS_DENIED,
         ER_COLUMNACCESS_DENIED,
@@ -79,10 +83,17 @@ def _classify_query(exc: pymysql.err.MySQLError, lost: bool = False) -> DbAccess
     return DbAccessError(ErrorKind.QUERY_FAILED, detail)
 
 
+def _client_timeout(timeout_ms: int) -> int | None:
+    """Quanto o cliente espera a resposta: um pouco além do limite do servidor; 0 = sem limite."""
+    if timeout_ms <= 0:
+        return None
+    return max(1, timeout_ms // 1000) + 5
+
+
 class MySqlSession:
     def __init__(self, params: ConnectionParams) -> None:
         self._read_only = params.read_only
-        timeout_s = max(1, params.statement_timeout_ms // 1000)
+        client_timeout = _client_timeout(params.statement_timeout_ms)
         try:
             self._conn = pymysql.connect(
                 host=params.host,
@@ -91,33 +102,45 @@ class MySqlSession:
                 password=params.password,
                 database=params.database or None,
                 connect_timeout=params.connect_timeout,
-                read_timeout=timeout_s + 5,
-                write_timeout=timeout_s + 5,
+                read_timeout=client_timeout,
+                write_timeout=client_timeout,
                 program_name=APPLICATION_NAME,
                 autocommit=True,
                 charset="utf8mb4",
                 # UPDATE devolve as linhas que casaram, não só as que mudaram
                 client_flag=CLIENT.FOUND_ROWS,
             )
-            raw = str(self._fetch_one("SELECT VERSION()"))
+            raw, wait_timeout = self._fetch_row("SELECT VERSION(), @@SESSION.wait_timeout")
         except pymysql.err.MySQLError as exc:
             raise _classify(exc) from None
         except OSError as exc:
             raise DbAccessError(ErrorKind.HOST_UNREACHABLE, str(exc)) from None
-        self._version = parse_mysql_version(raw)
-        if self._version.product == "mysql":
-            # tempo limite das leituras no servidor (MySQL 5.7.8+; não existe no MariaDB)
+        self._version = parse_mysql_version(str(raw))
+        # o servidor encerra a sessão parada depois disso (o app pinga antes)
+        self.idle_limit_s: int | None = int(wait_timeout) if wait_timeout else None
+        if self._version.product == "mysql" and params.statement_timeout_ms > 0:
+            # tempo limite das leituras no servidor (MySQL 5.7.8+; não existe no MariaDB);
+            # 0 = o app não impõe limite e vale o do servidor (editor SQL)
             self._execute(f"SET SESSION MAX_EXECUTION_TIME = {int(params.statement_timeout_ms)}")
         if params.read_only:
             # toda transação da sessão (inclusive cada comando em autocommit) é só leitura
             self._execute("SET SESSION TRANSACTION READ ONLY")
         remember_own_session(self, params.host, params.port, self.backend_pid)
 
-    def _fetch_one(self, sql: str) -> Any:
+    def _fetch_row(self, sql: str) -> tuple[Any, ...]:
         with self._conn.cursor() as cursor:
             cursor.execute(sql)
             row = cursor.fetchone()
-        return row[0] if row else None
+        return tuple(row) if row else ()
+
+    def ping(self) -> None:
+        """Um COM_PING: zera a contagem do `wait_timeout` sem rodar consulta."""
+        try:
+            self._conn.ping(reconnect=False)
+        except pymysql.err.MySQLError as exc:
+            raise _classify_query(exc, lost=True) from None
+        except OSError as exc:
+            raise DbAccessError(ErrorKind.CONNECTION_LOST, str(exc)) from None
 
     def set_statement_timeout(self, timeout_ms: int) -> None:
         """Tempo limite das próximas consultas desta sessão.
@@ -127,7 +150,7 @@ class MySqlSession:
         """
         if self._version.product == "mysql":
             self._execute(f"SET SESSION MAX_EXECUTION_TIME = {int(timeout_ms)}")
-        seconds = max(1, int(timeout_ms) // 1000) + 5
+        seconds = _client_timeout(int(timeout_ms))
         conn: Any = self._conn
         conn._read_timeout = seconds
         conn._write_timeout = seconds

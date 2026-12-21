@@ -68,7 +68,9 @@ def _classify_query(exc: psycopg.Error, broken: bool = False) -> DbAccessError:
     if broken or isinstance(exc, _LOST):
         return DbAccessError(ErrorKind.CONNECTION_LOST, detail)
     if isinstance(exc, pg_errors.QueryCanceled):
-        return DbAccessError(ErrorKind.TIMEOUT, detail)
+        # pg_cancel_backend do botão Parar ou statement_timeout
+        cancelled = "user request" in detail.lower()
+        return DbAccessError(ErrorKind.CANCELLED if cancelled else ErrorKind.TIMEOUT, detail)
     if isinstance(exc, pg_errors.ReadOnlySqlTransaction):
         return DbAccessError(ErrorKind.READ_ONLY, detail)
     if isinstance(exc, pg_errors.InsufficientPrivilege):
@@ -86,7 +88,8 @@ class PostgresSession:
         self._read_only = params.read_only
         options = (
             ""
-            if params.inherit_timeouts
+            # 0 = o app não impõe limite e vale o do servidor (editor SQL)
+            if params.inherit_timeouts or params.statement_timeout_ms <= 0
             else f"-c statement_timeout={int(params.statement_timeout_ms)}"
         )
         if params.read_only:
@@ -109,13 +112,17 @@ class PostgresSession:
             raise _classify(exc) from None
         try:
             row = self._conn.execute(
-                "SELECT current_setting('server_version_num'), version()"
+                "SELECT current_setting('server_version_num'), version(), "
+                "(SELECT setting FROM pg_settings WHERE name = 'idle_session_timeout')"
             ).fetchone()
         except psycopg.Error as exc:
             self.close()
             raise _classify(exc) from None
         assert row is not None
         self._version = parse_postgres_version(row[0], str(row[1]))
+        # idle_session_timeout em ms (PG 14+; 0 = sem limite): o app pinga antes
+        idle_ms = int(row[2]) if row[2] else 0
+        self.idle_limit_s: int | None = max(1, idle_ms // 1000) if idle_ms > 0 else None
         remember_own_session(self, params.host, params.port, self.backend_pid)
 
     @property
@@ -135,6 +142,13 @@ class PostgresSession:
             self._conn.execute(f"SET statement_timeout = {int(timeout_ms)}")
         except psycopg.Error as exc:
             raise _classify_query(exc, broken=self._conn.broken or self._conn.closed) from None
+
+    def ping(self) -> None:
+        """Um `SELECT 1` que mantém a sessão viva."""
+        try:
+            self._conn.execute("SELECT 1")
+        except psycopg.Error as exc:
+            raise _classify_query(exc, broken=True) from None
 
     def query(self, sql: str, params: tuple[Any, ...] = ()) -> QueryResult:
         try:

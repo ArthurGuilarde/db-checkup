@@ -138,13 +138,46 @@ def test_restarting_the_app_starts_with_nothing_connected(
 
 
 @pytest.mark.parametrize("command", ["clients.list", "diagnostics.run", "inventory.tables_indexes"])
-def test_connection_dropped_by_the_server(
+def test_connection_dropped_mid_command_reconnects_by_itself(
     api: BridgeApi, opened: list[FakeSession], command: str
 ) -> None:
+    """a sessão cai no meio do comando, o servidor responde: o app abre outra
+    sessão com a senha em memória, avisa para rodar de novo e a conexão segue ligada."""
+    cid = _create_without_vault(api)
+    api.call("connections.open", {"id": cid, "password": SECRET})
+    assert api.call(command, {"id": cid})["ok"] is True
+    before = len(opened)
+    opened[0].error = DbAccessError(ErrorKind.CONNECTION_LOST, "terminating connection")
+    res = api.call(command, {"id": cid})
+    assert res["ok"] is False
+    assert res["error"]["code"] == "reconnected"
+    assert res["error"]["details"]["id"] == cid
+    assert opened[0].closed
+    assert len(opened) > before
+    assert opened[-1].params.password == SECRET
+    assert live_connections().is_live(cid)
+    assert live_connections().dropped(cid) is None
+    # rodar de novo funciona, sem pedir a senha
+    assert api.call(command, {"id": cid})["ok"] is True
+
+
+@pytest.mark.parametrize("command", ["clients.list", "diagnostics.run", "inventory.tables_indexes"])
+def test_connection_dropped_by_the_server(
+    api: BridgeApi,
+    opened: list[FakeSession],
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    """quando nem outra sessão abre (servidor fora), a conexão é desligada."""
     cid = _create_without_vault(api)
     api.call("connections.open", {"id": cid, "password": SECRET})
     assert api.call(command, {"id": cid})["ok"] is True
     opened[0].error = DbAccessError(ErrorKind.CONNECTION_LOST, "terminating connection")
+
+    def unreachable(params: ConnectionParams) -> FakeSession:
+        raise DbAccessError(ErrorKind.HOST_UNREACHABLE, "connection refused")
+
+    monkeypatch.setattr("dbcheckup.bridge.commands.open_session", unreachable)
     res = api.call(command, {"id": cid})
     assert res["ok"] is False
     assert res["error"]["code"] == "connection_lost"
@@ -155,8 +188,6 @@ def test_connection_dropped_by_the_server(
     # sem senha no cofre, conectar de novo pede a senha
     assert api.call("clients.list", {"id": cid})["error"]["code"] == "password_required"
     assert api.call("connections.open", {"id": cid})["error"]["code"] == "password_required"
-    assert api.call("connections.open", {"id": cid, "password": SECRET})["ok"] is True
-    assert live_connections().dropped(cid) is None
 
 
 def test_other_errors_keep_the_connection(api: BridgeApi, opened: list[FakeSession]) -> None:

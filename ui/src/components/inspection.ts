@@ -8,6 +8,7 @@ import { bind, t } from "../i18n";
 import { el } from "./dom";
 import { createFinding } from "./finding";
 import type { Layout } from "./layout";
+import { mayReveal } from "./reveal";
 import { createSqlBlock } from "./sql-block";
 
 export interface InspectionField {
@@ -21,7 +22,7 @@ export interface InspectionItem {
   title: string;
   fields: InspectionField[];
   /** Consulta SQL do item com o rótulo que diz se está em execução ou já terminou. */
-  query?: { label: string; sql: string };
+  query?: { label: string; sql: string; note?: Node | null };
   /** Só os achados deste item. */
   findings: Finding[];
   actions?: HTMLElement | null;
@@ -52,6 +53,8 @@ export function renderInspection(build: () => InspectionItem): HTMLElement {
     }
     if (item.query?.sql) {
       parts.push(el("h4", "inspection-heading", item.query.label), createSqlBlock({ sql: item.query.sql, display: formatSql, expanded: true }).root);
+      // a consulta veio cortada; o aviso diz por que e como ver inteira
+      if (item.query.note) parts.push(el("div", "inspection-query-note rules-warning", item.query.note));
     }
     if (item.actions) parts.push(el("div", "inspection-actions", item.actions));
     if (!item.hideFindings || item.findings.length) {
@@ -67,13 +70,19 @@ export function renderInspection(build: () => InspectionItem): HTMLElement {
   return root;
 }
 
-/** Mostra (ou, com null, limpa) um item na Inspeção do layout e abre o painel. */
-export function inspectInLayout(layout: Layout, build: (() => InspectionItem) | null): void {
+/**
+ * Mostra (ou, com null, limpa) um item na Inspeção do layout e abre o painel. Numa atualização
+ * automática (`withoutReveal`) só o conteúdo muda: o painel fechado continua fechado.
+ * Devolve o conteúdo posto no painel (null quando limpou), para quem chama saber se ele ainda está lá.
+ */
+export function inspectInLayout(layout: Layout, build: (() => InspectionItem) | null): HTMLElement | null {
   if (!build) {
     layout.setPanelContent(null);
-    return;
+    return null;
   }
-  layout.setPanelContent(renderInspection(build));
-  layout.setPanelOpen(true);
+  const content = renderInspection(build);
+  layout.setPanelContent(content);
+  if (mayReveal()) layout.setPanelOpen(true);
+  return content;
 }
 

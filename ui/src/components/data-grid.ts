@@ -16,6 +16,7 @@ import { createHint } from "./hint";
 import { createRowAnnouncer } from "./row-announcer";
 import { icon } from "./icons";
 import { loadPref, savePref } from "./prefs";
+import { withoutReveal } from "./reveal";
 import { createExportMenu, saveTable, type ExportCell, type ExportFormat, type ExportOrigin } from "./table-export";
 
 export const PAGE_SIZES = [25, 50, 100, 500] as const;
@@ -564,12 +565,14 @@ export function createDataGrid<R>(options: GridOptions<R>): DataGrid<R> {
       if (selected !== null && !options.keepMissingSelection && !data.some((row) => options.rowKey(row) === selected)) {
         // a linha sumiu na nova leitura: a seleção acaba e a Inspeção limpa
         selected = null;
-        options.onSelect?.(null, null);
+        withoutReveal(() => options.onSelect?.(null, null));
       }
       ordered = null;
       renderRows();
-      // a leitura é nova: a Inspeção mostra os dados atuais do mesmo item
-      if (selected !== null) options.onSelect?.(selectedRow(), selected);
+      // a leitura é nova: a Inspeção mostra os dados atuais do mesmo item, sem reabrir o painel
+      // que a pessoa fechou
+      const key = selected;
+      if (key !== null) withoutReveal(() => options.onSelect?.(selectedRow(), key));
     },
     setFilter(next) {
       filter = next;

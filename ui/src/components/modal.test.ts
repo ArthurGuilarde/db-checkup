@@ -4,6 +4,7 @@ import { fakeClient } from "../test/helpers";
 import { openDialog } from "./dialog";
 import { showExecution } from "./execution-panel";
 import { chooseLanguage } from "./language";
+import { openModal } from "./modal";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -98,5 +99,14 @@ describe("Diálogos nativos", () => {
     (document.querySelector("dialog input") as HTMLInputElement).value = "abc";
     document.querySelector<HTMLFormElement>("dialog form")?.requestSubmit();
     expect(await digitado).toBe("abc");
+  });
+});
+
+describe("host fora da página", () => {
+  it("resultado aberto pela bandeja depois que a tela saiu vai para o body", () => {
+    const gone = document.createElement("div"); // tela que não está mais na página
+    const modal = openModal(document.createElement("div"), { closedBy: "any", host: gone });
+    expect(modal.dialog.parentElement).toBe(document.body);
+    modal.close();
   });
 });

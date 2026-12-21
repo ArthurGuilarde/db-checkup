@@ -11,11 +11,16 @@ a consulta dos outros e o MySQL mostra só as sessões do próprio usuário.
 
 from __future__ import annotations
 
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
-from dbcheckup.dbaccess import Session
+from dbcheckup.dbaccess import DbAccessError, Session
 
 MAX_SESSIONS = 1000
+#: o app traz no máximo tantos caracteres da consulta de cada sessão; acima disso marca
+#: `query_cut = "app"`. Antes eram 2000, e a cópia de uma consulta longa vinha pela metade.
+QUERY_MAX_CHARS = 100_000
+# o PostgreSQL corta num limite de caractere, até 3 bytes antes de `track_activity_query_size - 1`
+_PG_CUT_SLACK = 4
 
 # estado normalizado, para a tela filtrar igual nos dois bancos; o texto do banco vai em state_raw
 STATES = ("active", "idle", "idle_in_transaction", "rolling_back", "other")
@@ -44,12 +49,24 @@ class ClientSession(TypedDict):
     trx_tables_locked: int | None
     # sessão aberta por este app (diagnóstico, amostragem, editor): sem ações
     own: bool
+    # a consulta veio cortada. "server": o banco só guarda o começo do texto (ver
+    # `Clients.query_limit`); "app": passou de QUERY_MAX_CHARS. None: está inteira
+    query_cut: NotRequired[str | None]
+
+
+class QueryTextLimit(TypedDict):
+    """Parâmetro do servidor que limita o texto guardado da consulta de cada sessão."""
+
+    name: str
+    bytes: int
 
 
 class Clients(TypedDict):
     engine: str
     sessions: list[ClientSession]
     truncated: bool
+    # o parâmetro que corta o texto das consultas no servidor; None quando não se sabe
+    query_limit: NotRequired[QueryTextLimit | None]
 
 
 class NotReadOnlyError(Exception):
@@ -61,12 +78,14 @@ _SECONDS = "greatest(0, extract(epoch FROM now() - {col}))::bigint"
 _PG = f"""
 SELECT a.pid, coalesce(a.usename, ''), coalesce(a.application_name, ''),
        coalesce(host(a.client_addr), 'local'), coalesce(a.datname, ''), coalesce(a.state, ''),
-       left(coalesce(a.query, ''), 2000),
+       left(coalesce(a.query, ''), {QUERY_MAX_CHARS + 1}),
        CASE WHEN a.state = 'active' THEN {_SECONDS.format(col="a.query_start")} END,
        {_SECONDS.format(col="a.state_change")}, {_SECONDS.format(col="a.xact_start")},
        {_SECONDS.format(col="a.backend_start")},
        coalesce(a.wait_event_type || ': ' || a.wait_event, ''),
-       CASE WHEN a.xact_start IS NOT NULL THEN coalesce(l.tables, 0) END
+       CASE WHEN a.xact_start IS NOT NULL THEN coalesce(l.tables, 0) END,
+       (SELECT s.setting::int FROM pg_catalog.pg_settings s
+         WHERE s.name = 'track_activity_query_size')
 FROM pg_catalog.pg_stat_activity a
 LEFT JOIN (
   SELECT k.pid, count(DISTINCT k.relation) AS tables
@@ -105,10 +124,11 @@ SELECT t.processlist_id, COALESCE(t.processlist_user, ''), COALESCE(pa.attr_valu
        LEFT(COALESCE(t.processlist_info,
                      (SELECT es.sql_text FROM performance_schema.events_statements_current es
                        WHERE es.thread_id = t.thread_id ORDER BY es.event_id DESC LIMIT 1),
-                     ''), 2000),
+                     ''), {QUERY_MAX_CHARS + 1}),
        {_MY_SECONDS},
        TIMESTAMPDIFF(SECOND, x.trx_started, NOW()), COALESCE(t.processlist_state, ''),
-       x.trx_state, x.trx_rows_modified, x.trx_rows_locked, x.trx_tables_locked
+       x.trx_state, x.trx_rows_modified, x.trx_rows_locked, x.trx_tables_locked,
+       t.processlist_info IS NOT NULL, @@performance_schema_max_sql_text_length
 FROM performance_schema.threads t
 LEFT JOIN performance_schema.session_connect_attrs pa
   ON pa.processlist_id = t.processlist_id AND pa.attr_name = 'program_name'
@@ -152,8 +172,27 @@ def mysql_state(command: str, in_transaction: bool, trx_state: str = "") -> str:
     return "other"
 
 
+def _int_or_none(value: Any) -> int | None:
+    try:
+        return None if value is None else int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _cut_text(text: str, server_cut: bool) -> tuple[str, str | None]:
+    """Corta no limite do app e diz quem cortou: "app", "server" ou ninguém."""
+    if len(text) > QUERY_MAX_CHARS:
+        return text[:QUERY_MAX_CHARS], "app"
+    return text, "server" if server_cut else None
+
+
 def _pg_row(r: tuple[Any, ...]) -> ClientSession:
     raw = _text(r[5])
+    limit = _int_or_none(r[13]) if len(r) > 13 else None  # noqa: PLR2004
+    query = _text(r[6])
+    # `track_activity_query_size` conta bytes e o PostgreSQL guarda até limite - 1
+    server_cut = limit is not None and len(query.encode()) >= limit - _PG_CUT_SLACK
+    query, cut = _cut_text(query, server_cut)
     return {
         "pid": int(r[0]),
         "user": _text(r[1]),
@@ -162,7 +201,7 @@ def _pg_row(r: tuple[Any, ...]) -> ClientSession:
         "database": _text(r[4]),
         "state": pg_state(raw),
         "state_raw": raw,
-        "query": _text(r[6]),
+        "query": query,
         "query_seconds": _seconds(r[7]),
         "state_seconds": _seconds(r[8]),
         "xact_seconds": _seconds(r[9]),
@@ -172,6 +211,7 @@ def _pg_row(r: tuple[Any, ...]) -> ClientSession:
         "trx_rows_locked": None,
         "trx_tables_locked": None if r[12] is None else int(r[12]),
         "own": False,
+        "query_cut": cut,
     }
 
 
@@ -180,6 +220,12 @@ def _mysql_row(r: tuple[Any, ...]) -> ClientSession:
     state = mysql_state(command, in_trx, _text(r[11]))
     time_in_state = _seconds(r[8])
     detail = _text(r[10])
+    limit = _int_or_none(r[16]) if len(r) > 16 else None  # noqa: PLR2004
+    query = _text(r[7])
+    # o texto do performance_schema (em execução ou a última consulta) para em
+    # `performance_schema_max_sql_text_length` bytes; a em execução é completada depois
+    server_cut = limit is not None and limit > 0 and len(query.encode()) >= limit
+    query, cut = _cut_text(query, server_cut)
     return {
         "pid": int(r[0]),
         "user": _text(r[1]),
@@ -188,7 +234,7 @@ def _mysql_row(r: tuple[Any, ...]) -> ClientSession:
         "database": _text(r[4]),
         "state": state,
         "state_raw": f"{command} · {detail}" if detail else command,
-        "query": _text(r[7]),
+        "query": query,
         "query_seconds": time_in_state if state == "active" else None,
         "state_seconds": time_in_state,
         "xact_seconds": _seconds(r[9]),
@@ -199,7 +245,40 @@ def _mysql_row(r: tuple[Any, ...]) -> ClientSession:
         "trx_rows_locked": None if r[13] is None else int(r[13]),
         "trx_tables_locked": None if r[14] is None else int(r[14]),
         "own": False,
+        "query_cut": cut,
     }
+
+
+_MY_FULL = "SELECT id, LEFT(info, {chars}) FROM information_schema.processlist WHERE id IN ({ids})"
+
+
+def _mysql_full_text(
+    session: Session, rows: list[tuple[Any, ...]], items: list[ClientSession]
+) -> None:
+    """Completa a consulta em execução que o performance_schema cortou.
+
+    `performance_schema.threads.PROCESSLIST_INFO` (e `performance_schema.processlist`) param em
+    `performance_schema_max_sql_text_length` bytes (1024 por padrão), mas
+    `information_schema.PROCESSLIST.INFO` traz o texto inteiro da consulta em execução (visto no
+    8.0, 8.4, 9.7 e 26.10). Ela está obsoleta no MySQL; se não existir mais, fica o texto cortado. A
+    última consulta de uma sessão parada só existe no performance_schema: segue cortada.
+    """
+    wanted = [
+        item["pid"]
+        for row, item in zip(rows, items, strict=True)
+        if item.get("query_cut") == "server" and len(row) > 15 and bool(row[15])  # noqa: PLR2004
+    ]
+    if not wanted:
+        return
+    sql = _MY_FULL.format(chars=QUERY_MAX_CHARS + 1, ids=", ".join(str(int(p)) for p in wanted))
+    try:
+        found = {int(r[0]): _text(r[1]) for r in session.fetch_all(sql) if r[1] is not None}
+    except DbAccessError:
+        return
+    for item in items:
+        text = found.get(item["pid"])
+        if text is not None and len(text) > len(item["query"]):
+            item["query"], item["query_cut"] = _cut_text(text, False)
 
 
 def read_clients(session: Session) -> Clients:
@@ -207,12 +286,23 @@ def read_clients(session: Session) -> Clients:
     if not session.read_only:
         raise NotReadOnlyError("A leitura de clientes só roda em sessão somente leitura.")
     engine = session.server_version.engine
+    limit: QueryTextLimit | None = None
     if engine == "postgresql":
-        sessions = [_pg_row(r) for r in session.fetch_all(_PG)]
+        rows = session.fetch_all(_PG)
+        sessions = [_pg_row(r) for r in rows]
+        value = _int_or_none(rows[0][13]) if rows and len(rows[0]) > 13 else None  # noqa: PLR2004
+        if value:
+            limit = {"name": "track_activity_query_size", "bytes": value}
     else:
-        sessions = [_mysql_row(r) for r in session.fetch_all(_MY)]
+        rows = session.fetch_all(_MY)
+        sessions = [_mysql_row(r) for r in rows]
+        _mysql_full_text(session, rows, sessions)
+        value = _int_or_none(rows[0][16]) if rows and len(rows[0]) > 16 else None  # noqa: PLR2004
+        if value:
+            limit = {"name": "performance_schema_max_sql_text_length", "bytes": value}
     return {
         "engine": engine,
         "sessions": sessions[:MAX_SESSIONS],
         "truncated": len(sessions) > MAX_SESSIONS,
+        "query_limit": limit,
     }

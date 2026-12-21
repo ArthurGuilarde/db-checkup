@@ -172,3 +172,51 @@ def test_transaction_holding_locks_without_anyone_waiting(
     finally:
         holder.rollback()
         holder.close()
+
+
+def test_transaction_holding_locks_counts_who_waits(
+    session: Session, any_db: SampleDatabase
+) -> None:
+    """com a leitura nova, a transação que bloqueia mostra quantas esperam por ela."""
+    limits = {"lock_holder_min_locks": 1, "lock_holder_min_rows": 1}
+    with scenarios.lock(any_db, 30):
+        deadline = time.monotonic() + 8
+        holders: list[Finding] = []
+        while time.monotonic() < deadline:
+            result = run_rules(session, _lock_rules(session), language="pt", limits=limits)
+            assert result["errors"] == []
+            holders = [
+                f
+                for f in result["findings"]
+                if f["rule_id"].endswith(".transactions_holding_locks")
+                and f["values"]["holder_app"] == "dbcheckup-scenario-blocker"
+            ]
+            if holders and holders[0]["values"]["waiters"] == "1":
+                break
+            time.sleep(0.3)
+    assert holders, "a transação que bloqueia não apareceu"
+    assert holders[0]["values"]["waiters"] == "1"
+    assert "UPDATE orders SET status = 'shipped'" in holders[0]["values"]["holder_query"]
+
+
+def test_mysql_transaction_holding_locks_reads_lock_waits_once(mysql_db: SampleDatabase) -> None:
+    """a tabela de esperas é lida uma vez só, não uma vez por transação aberta."""
+    builtin = load_catalog().builtin
+    assert builtin is not None
+    rule = next(r for r in builtin.rules if r["id"] == "mysql.locks.transactions_holding_locks")
+    conn = pymysql.connect(
+        host=mysql_db.host,
+        port=mysql_db.port,
+        user=mysql_db.user,
+        password=mysql_db.password,
+        database=mysql_db.database,
+    )
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("EXPLAIN " + rule["query"]["sql"])
+            plan = cursor.fetchall()
+    finally:
+        conn.close()
+    lock_waits = [row for row in plan if row[2] == "dw"]
+    assert len(lock_waits) == 1
+    assert lock_waits[0][1] == "DERIVED"  # não DEPENDENT SUBQUERY

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any, TypedDict
 
+from dbcheckup.clients import QUERY_MAX_CHARS
 from dbcheckup.dbaccess import DbAccessError, ErrorKind, Session
 from dbcheckup.queries.reader import (
     MYSQL_DIGEST_INTERVENTION,
@@ -25,7 +26,7 @@ from dbcheckup.tracking.textnorm import (
 )
 
 #: o texto de uma sessão sai cortado neste tamanho (`clients.reader`)
-SESSION_QUERY_CHARS = 2000
+SESSION_QUERY_CHARS = QUERY_MAX_CHARS
 MAX_CANDIDATES = 30
 
 _MY_CONSUMERS = (

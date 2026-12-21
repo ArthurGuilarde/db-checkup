@@ -57,3 +57,26 @@ def test_table_filter_only_returns_queries_that_touch_it(any_db: SampleDatabase)
         session.close()
     for query in result["queries"]:
         assert "orders" in {t["name"].lower() for t in query["tables"]}
+
+
+def test_schema_filter_only_returns_queries_of_that_schema(any_db: SampleDatabase) -> None:
+    """só consultas do banco/schema pedido, e ele aparece no seletor."""
+    session = _session(any_db)
+    try:
+        session.fetch_all("SELECT count(*) FROM orders")
+        everything = read_heavy_queries(session, sort="calls", limit=200)
+        result = read_heavy_queries(session, sort="calls", limit=200, schema=any_db.database)
+        nothing = read_heavy_queries(session, limit=200, schema="schema_que_nao_existe")
+    finally:
+        session.close()
+    if not result["available"]:
+        return
+    wanted = any_db.database.lower()
+    assert wanted in [s.lower() for s in everything["schemas"]]
+    assert result["queries"]
+    for query in result["queries"]:
+        assert query["schema"].lower() == wanted or wanted in {
+            t["schema"].lower() for t in query["tables"]
+        }
+    assert result["matched"] <= everything["matched"]
+    assert nothing["queries"] == []

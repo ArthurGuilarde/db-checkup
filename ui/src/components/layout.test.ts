@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inspectInLayout } from "./inspection";
+import { withoutReveal } from "./reveal";
 import { clampPanelWidth, createLayout, PANEL_MAX_PX, PANEL_MIN_PX } from "./layout";
 
 function click(root: HTMLElement, selector: string): void {
@@ -46,6 +47,15 @@ describe("createLayout", () => {
     inspectInLayout(layout, () => ({ kind: "table", title: "orders", fields: [], findings: [] }));
     expect(layout.isPanelOpen()).toBe(true);
     expect(layout.panel.textContent).toContain("orders");
+  });
+
+  it("numa leitura nova (withoutReveal) troca o conteúdo sem abrir o painel", () => {
+    const layout = createLayout();
+    withoutReveal(() => inspectInLayout(layout, () => ({ kind: "table", title: "orders", fields: [], findings: [] })));
+    expect(layout.isPanelOpen()).toBe(false);
+    expect(layout.panel.textContent).toContain("orders");
+    inspectInLayout(layout, () => ({ kind: "table", title: "items", fields: [], findings: [] }));
+    expect(layout.isPanelOpen()).toBe(true);
   });
 
   it("fecha o painel pelo botão do próprio painel", () => {

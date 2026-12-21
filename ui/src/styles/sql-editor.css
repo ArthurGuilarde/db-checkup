@@ -195,3 +195,30 @@
   color: inherit;
   border: 1px solid var(--accent);
 }
+/* comando rodando, com tempo, comando atual e Parar */
+.sql-running {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+}
+.sql-running-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.sql-running-time {
+  font-variant-numeric: tabular-nums;
+}
+.sql-running-head .btn {
+  margin-left: auto;
+}
+.sql-running-command[hidden] {
+  display: none;
+}
+.sql-running-note {
+  margin: 0;
+  font-size: 12px;
+}

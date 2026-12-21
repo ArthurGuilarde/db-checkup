@@ -730,6 +730,18 @@ th[aria-sort] .ti-sort {
   content: ":";
 }
 
+/* a consulta veio cortada (servidor ou app); o motivo fica na dica e na Inspeção */
+.client-query-cut {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--warning);
+  border-radius: 999px;
+  color: var(--warning);
+  font-size: 0.78em;
+  white-space: nowrap;
+  cursor: help;
+}
+
 .client-history-mode,
 .client-history-filter {
   display: flex;
@@ -2276,4 +2288,18 @@ th[aria-sort] .ti-sort {
 .access-actions [data-action="open-user-history"] {
   grid-column: 1 / -1;
   justify-self: start;
+}
+
+/* de onde vieram as sessões no histórico que junta todas as origens do usuário */
+.client-history-origins {
+  margin: 4px 0 8px;
+}
+
+.client-history-table td.client-origin {
+  white-space: nowrap;
+}
+
+.client-history-table td.client-origin .client-from-detail {
+  display: block;
+  color: var(--text-muted);
 }

@@ -36,7 +36,7 @@ function statement(over: Partial<StatementResult> = {}): StatementResult {
 }
 
 function run(results: StatementResult[]): EditorRunResult {
-  return { results, duration_ms: 7, stopped: false, read_only: true, max_rows: 500 };
+  return { results, duration_ms: 7, stopped: false, cancelled: false, read_only: true, max_rows: 500 };
 }
 
 function setup(opts: { open?: boolean; handlers?: Partial<Record<string, Handler>>; records?: ConnectionRecord[] } = {}) {
@@ -415,5 +415,92 @@ describe("conexão ativa global no editor", () => {
     expect(shown()).toBe("1");
     layout.active.set(2);
     await vi.waitFor(() => expect(shown()).toBe("2"));
+  });
+});
+
+describe("consulta longa no editor", () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /** editor.run que só responde quando o teste mandar. */
+  function slowRun() {
+    let finish: (value: unknown) => void = () => undefined;
+    const handler: Handler = (p) => {
+      const { statements } = p as { statements: string[] };
+      return new Promise((resolve) => {
+        finish = (value) => resolve(value ?? { ok: true, result: run(statements.map((sql) => statement({ sql }))) });
+      }) as never;
+    };
+    return { handler, finish: (value?: unknown) => finish(value) };
+  }
+
+  it("mostra há quanto tempo roda e o Parar manda parar a execução", async () => {
+    const slow = slowRun();
+    const { screen, calls, layout } = setup({
+      handlers: { "editor.run": slow.handler, "editor.cancel": () => ({ ok: true, result: { sent: 1 } }) },
+    });
+    screen.show(1);
+    await tick();
+    const pending = screen.run();
+    await wait(500);
+    const bar = must(layout.main.querySelector<HTMLElement>(".sql-running"));
+    expect(bar.textContent).toContain("Rodando há");
+    must(bar.querySelector<HTMLButtonElement>('[data-action="stop-sql"]')).click();
+    await tick();
+    const cancel = calls.find(([c]) => c === "editor.cancel");
+    expect(cancel?.[1]).toMatchObject({ id: 1 });
+    expect(must(bar.querySelector<HTMLButtonElement>('[data-action="stop-sql"]')).disabled).toBe(true);
+    slow.finish({
+      ok: true,
+      result: { ...run([statement({ error: { code: "cancelled", message: "x", detail: "" }, columns: [], rows: [] })]), stopped: true, cancelled: true },
+    });
+    await pending;
+    expect(layout.main.querySelector(".sql-running")).toBeNull();
+    expect(layout.main.textContent).toContain("Parado por você");
+    expect(layout.main.querySelector(".sql-result-message")?.textContent).toContain("botão Parar");
+  });
+
+  it("comando rápido não mostra a barra de rodando", async () => {
+    const { screen, layout } = setup();
+    screen.show(1);
+    await tick();
+    await screen.run();
+    await wait(450);
+    expect(layout.main.querySelector(".sql-running")).toBeNull();
+  });
+
+  it("sair do editor leva a execução para a bandeja e o resultado abre pelo Ver resultado", async () => {
+    const slow = slowRun();
+    const { screen, layout } = setup({ handlers: { "editor.run": slow.handler } });
+    screen.show(1);
+    await tick();
+    const pending = screen.run();
+    await wait(450);
+    // o usuário vai para outra tela
+    layout.main.replaceChildren(document.createElement("section"));
+    await wait(1100);
+    const item = must(document.querySelector<HTMLElement>(".task-dock-item"));
+    expect(item.textContent).toContain("Editor SQL · Conn 1");
+    slow.finish();
+    await pending;
+    expect(item.dataset.status).toBe("done");
+    must(item.querySelector<HTMLButtonElement>('[data-action="task-dock-open"]')).click();
+    expect(layout.getActiveNav()).toBe("sql-editor");
+    expect(layout.main.querySelector(".sql-grid")).not.toBeNull();
+  });
+
+  it("explica o tempo limite e onde mudar", () => {
+    const timeout = renderRun(run([statement({ columns: [], rows: [], error: { code: "timeout", message: "x", detail: "" } })]));
+    expect(timeout.querySelector(".sql-result-message")?.textContent).toContain("Tempo limite do Editor SQL");
+  });
+
+  it("queda com religação avisa para rodar de novo, sem pedir para conectar", async () => {
+    const { screen, layout } = setup({
+      handlers: { "editor.run": () => ({ ok: false, error: { code: "reconnected", message: "x", details: { id: 1, detail: "gone" } } }) },
+    });
+    screen.show(1);
+    await tick();
+    await screen.run();
+    expect(layout.main.querySelector(".conn-status")?.textContent).toContain("já conectou de novo");
+    expect(must(layout.main.querySelector<HTMLElement>(".sql-notice")).hidden).toBe(true);
   });
 });

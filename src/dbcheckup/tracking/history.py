@@ -9,14 +9,13 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Sequence
 
+from dbcheckup.queries.reader import digest_maybe_cut
 from dbcheckup.storage import Database
 from dbcheckup.tracking.store import NewExecution, Version
 from dbcheckup.tracking.textnorm import normalize, same_statement
 
 #: o histórico corta a consulta neste tamanho (`sampling.store.MAX_QUERY_CHARS`)
 SAMPLE_QUERY_CHARS = 500
-#: o texto do servidor vem cortado a partir deste tamanho (`max_digest_length`)
-DIGEST_TRUNCATED = 1024
 _CHUNK = 400
 
 
@@ -36,7 +35,7 @@ def executions_from_samples(
 ) -> list[NewExecution]:
     """As execuções da versão que as amostras de sessões mostram, da mais antiga à mais nova."""
     target = normalize(version["sql"])
-    truncated = len(version["sql"]) >= DIGEST_TRUNCATED
+    truncated = digest_maybe_cut(version["sql"])
     distinct = db.query(
         "SELECT DISTINCT query FROM client_samples "
         "WHERE connection_id = ? AND state = 'active' AND query <> ''",

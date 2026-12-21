@@ -155,12 +155,41 @@ def test_editor_needs_the_live_connection_and_has_its_own_session(
     assert editor.closed
 
 
-def test_editor_drops_the_connection_when_the_database_does(opened: list[FakeSession]) -> None:
+def test_editor_reconnects_when_the_database_drops_the_session(
+    opened: list[FakeSession],
+) -> None:
+    """a sessão do editor cai no meio do comando e o servidor responde: o app abre
+    outra sessão, nada é repetido sozinho e o próximo Executar funciona."""
+    api = BridgeApi()
+    cid = api.call("connections.create", {"connection": FORM, "password": "p"})["result"]["id"]
+    api.call("connections.open", {"id": cid})
+    api.call("editor.run", {"id": cid, "statements": ["SELECT 1"]})
+    editor = opened[-1]
+    editor.answers["SELECT 1"] = DbAccessError(ErrorKind.CONNECTION_LOST, "terminated")
+    res = api.call("editor.run", {"id": cid, "statements": ["SELECT 1"]})
+    assert res["error"]["code"] == "reconnected"
+    assert live_connections().is_live(cid)
+    assert editor.closed
+    assert editor.ran == ["SELECT 1", "SELECT 1"]
+    again = api.call("editor.run", {"id": cid, "statements": ["SELECT 1"]})
+    assert again["ok"] is True
+    assert opened[-1] is not editor
+
+
+def test_editor_drops_the_connection_when_the_database_does(
+    opened: list[FakeSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """sem conseguir abrir outra sessão, a conexão é desligada."""
     api = BridgeApi()
     cid = api.call("connections.create", {"connection": FORM, "password": "p"})["result"]["id"]
     api.call("connections.open", {"id": cid})
     api.call("editor.run", {"id": cid, "statements": ["SELECT 1"]})
     opened[-1].answers["SELECT 1"] = DbAccessError(ErrorKind.CONNECTION_LOST, "terminated")
+
+    def unreachable(params: ConnectionParams) -> FakeSession:
+        raise DbAccessError(ErrorKind.HOST_UNREACHABLE, "connection refused")
+
+    monkeypatch.setattr("dbcheckup.bridge.commands.open_session", unreachable)
     res = api.call("editor.run", {"id": cid, "statements": ["SELECT 1"]})
     assert res["error"]["code"] == "connection_lost"
     assert not live_connections().is_live(cid)

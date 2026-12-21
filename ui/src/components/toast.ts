@@ -13,6 +13,7 @@
 import { X } from "lucide";
 import { bind, bindAttr, t } from "../i18n";
 import { icon } from "./icons";
+import { DOCK_RESIZE_EVENT, dockHeight } from "./task-dock";
 
 export type ToastKind = "info" | "success" | "warning" | "error";
 
@@ -21,6 +22,8 @@ export interface ToastOptions {
   /** Tempo na tela em ms; 0 deixa o aviso até o usuário fechar. */
   durationMs?: number;
 }
+
+if (typeof document !== "undefined") document.addEventListener(DOCK_RESIZE_EVENT, () => stack());
 
 const DEFAULT_DURATION_MS = 4000;
 const REGION_ID = "toast-region";
@@ -45,7 +48,9 @@ function region(): HTMLElement {
 /** Empilha os avisos abertos de baixo para cima: o mais novo embaixo. */
 function stack(): void {
   const open = [...region().querySelectorAll<HTMLElement>(".toast[data-shown]")];
-  let bottom = EDGE_PX;
+  // acima da bandeja de ações minimizadas, que fica no mesmo canto
+  const dock = dockHeight();
+  let bottom = EDGE_PX + (dock > 0 ? dock + GAP_PX : 0);
   for (const toast of open.reverse()) {
     toast.style.setProperty("--toast-bottom", `${bottom}px`);
     bottom += toast.getBoundingClientRect().height + GAP_PX;

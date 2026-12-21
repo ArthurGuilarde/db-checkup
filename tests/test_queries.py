@@ -17,6 +17,7 @@ from dbcheckup.dbaccess import (
 )
 from dbcheckup.interventions import get_intervention
 from dbcheckup.queries import MAX_LIMIT, parse_table_filter, read_heavy_queries
+from dbcheckup.queries.reader import _mysql_digest_sql, digest_maybe_cut
 from dbcheckup.server import NotReadOnlyError
 
 NOW = dt.datetime(2026, 12, 16, 12, 0, tzinfo=dt.UTC)
@@ -314,6 +315,18 @@ def test_mysql_marks_truncated_digest() -> None:
     assert result["queries"][0]["truncated"] is True
 
 
+def test_mysql_truncated_digest_follows_the_server_limit() -> None:
+    """o aviso de texto cortado segue o limite efetivo do servidor (o menor entre
+    max_digest_length e performance_schema_max_digest_length), não sempre 1024."""
+    text = "SELECT " + "`a`, " * 300 + "`z` FROM `orders`"
+    base = ("shop", text, None, 1, 1, 1, 1, 1, 1, 0, None, None, "d1")
+    raised = read(my(**{DIGEST: [(*base, 4096)]}))
+    assert raised["queries"][0]["truncated"] is False
+    cut = read(my(**{DIGEST: [(*base, len(text))]}))
+    assert cut["queries"][0]["truncated"] is True
+    assert "@@performance_schema_max_digest_length" in _mysql_digest_sql("total_time")
+
+
 def test_mysql_digest_off_without_rows_offers_intervention() -> None:
     result = read(
         my(**{DIGEST: [], "setup_consumers": [("NO",)]}),
@@ -342,3 +355,112 @@ def test_mysql_permission_and_missing_performance_schema() -> None:
 def test_interventions_are_confirmed_ones_with_exact_command() -> None:
     assert "statements_digest" in get_intervention("mysql.perf.enable_statements_digest").sql
     assert "pg_stat_statements" in get_intervention("postgresql.pgss.create_extension").sql
+
+
+# --- texto normalizado cortado na aba Consultas do MySQL ---------------------------------
+
+#: o que o MySQL 8.0.42 devolveu no ambiente de teste: 992 bytes com limite 1024, sem "..."
+CUT_DIGEST = (
+    "SELECT " + ", ".join(f"`$Table` . `Coluna_{i}` AS `Coluna_{i}`" for i in range(25)) + " AS"
+)
+FULL_SQL = (
+    "select "
+    + ", ".join(f"`$Table`.`Coluna_{i}` as `Coluna_{i}`" for i in range(60))
+    + " from `shop`.`cartoes` as `$Table`"
+)
+RUNNING = "FROM performance_schema.events_statements_current"
+PROCESSLIST = "FROM information_schema.processlist"
+
+
+def _cut_row(sample: str | None, digest: str = "d6") -> tuple[Any, ...]:
+    return ("shop", CUT_DIGEST, sample, 1, 1, 1, 1, 1, 1, 0, None, None, digest, 1024, 1024)
+
+
+def test_digest_cut_below_the_limit_is_marked() -> None:
+    """o texto parou abaixo do limite em bytes e sem marca; o app marca como cortado."""
+    assert 0.8 * 1024 <= len(CUT_DIGEST.encode()) < 1024
+    cut_sample = FULL_SQL[:1021] + "..."
+    result = read(my(**{DIGEST: [_cut_row(cut_sample)]}))
+    q = result["queries"][0]
+    assert q["truncated"] is True
+    assert q["sample_truncated"] is True
+    assert q["full_sql"] is None
+    assert result["text_limits"] == {"digest": 1024, "sql_text": 1024}
+
+
+def test_short_digest_is_not_cut_and_whole_sample_clears_the_doubt() -> None:
+    """texto curto não é cortado; exemplo inteiro e igual tira a dúvida."""
+    short = read(my(**{DIGEST: [("shop", "SELECT ?", None, 1, 1, 1, 1, 1, 1, 0, None, None)]}))
+    assert short["queries"][0]["truncated"] is False
+    same = CUT_DIGEST.removesuffix(" AS")
+    sample = same.replace(" . ", ".").replace("SELECT", "select")
+    row = ("shop", same, sample, 1, 1, 1, 1, 1, 1, 0, None, None, "d1", 1024, 1024)
+    q = read(my(**{DIGEST: [row]}))["queries"][0]
+    assert q["truncated"] is False
+    assert q["full_sql"] is None
+
+
+def test_whole_sample_becomes_the_full_sql() -> None:
+    """o exemplo inteiro e maior vira o SQL completo, e as tabelas vêm dele."""
+    q = read(my(**{DIGEST: [_cut_row(FULL_SQL)]}))["queries"][0]
+    assert q["truncated"] is True
+    assert q["sample_truncated"] is False
+    assert q["full_sql"] == FULL_SQL
+    assert q["full_sql_source"] == "sample"
+    assert {"schema": "shop", "name": "cartoes"} in q["tables"]
+
+
+def test_running_session_brings_the_full_text() -> None:
+    """uma sessão executa a consulta agora: o texto inteiro vem dela."""
+    session = my(
+        **{
+            DIGEST: [_cut_row(FULL_SQL[:1021] + "...")],
+            RUNNING: [("d6", 41), ("outro", 42)],
+            PROCESSLIST: [(41, FULL_SQL)],
+        }
+    )
+    result = read(session)
+    q = result["queries"][0]
+    assert q["full_sql"] == FULL_SQL
+    assert q["full_sql_source"] == "running"
+    assert {"schema": "shop", "name": "cartoes"} in q["tables"]
+    assert any("WHERE id IN (41)" in sql for sql in session.sent)
+    # e o filtro por tabela passa a achar a consulta cortada antes do FROM
+    assert read(session, table="cartoes")["matched"] == 1
+
+
+def test_running_session_that_moved_on_or_no_permission_keeps_the_cut() -> None:
+    """a sessão já está em outra consulta, ou falta permissão: fica o cortado."""
+    moved = my(
+        **{
+            DIGEST: [_cut_row(None)],
+            RUNNING: [("d6", 41)],
+            PROCESSLIST: [(41, "SELECT * FROM outra_tabela WHERE " + "x = 1 AND " * 200 + "1")],
+        }
+    )
+    q = read(moved)["queries"][0]
+    assert q["truncated"] is True
+    assert q["full_sql"] is None
+    denied = my(
+        **{
+            DIGEST: [_cut_row(None)],
+            RUNNING: DbAccessError(ErrorKind.PERMISSION_DENIED, "sem acesso"),
+        }
+    )
+    q = read(denied)["queries"][0]
+    assert q["truncated"] is True
+    assert q["full_sql"] is None
+
+
+def test_no_cut_no_extra_reading() -> None:
+    """sem consulta cortada, o app não procura sessões em execução."""
+    session = my()
+    read(session)
+    assert not any(RUNNING in sql for sql in session.sent)
+
+
+def test_tracking_uses_the_same_cut_rule() -> None:
+    """o Acompanhar casa a sessão com o texto cortado abaixo do limite."""
+    assert digest_maybe_cut(CUT_DIGEST)
+    assert not digest_maybe_cut("SELECT 1")
+    assert digest_maybe_cut(CUT_DIGEST[:300], 300)

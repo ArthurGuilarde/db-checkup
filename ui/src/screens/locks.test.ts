@@ -124,6 +124,47 @@ describe("tela de bloqueios", () => {
     expect(view.root.querySelector(".lock-none")).toBeNull();
   });
 
+  it("uma regra estourou o tempo, mas as outras rodaram: diz o que elas viram", async () => {
+    const { view } = setup({
+      "diagnostics.run": () => ({
+        ok: true,
+        result: locksResult([], {
+          rules_run: 3,
+          errors: [
+            {
+              rule_id: "mysql.locks.transactions_holding_locks",
+              title: "Transação segurando locks",
+              code: "timeout",
+              message: "A consulta passou do tempo limite.",
+              detail: "3024 Query execution was interrupted, maximum statement execution time exceeded",
+            },
+          ],
+        }),
+      }),
+    });
+    await view.refresh();
+    expect(view.root.querySelector(".diag-errors")?.textContent).toContain("Transação segurando locks");
+    expect(view.root.querySelector(".lock-partial")?.textContent).toBe(
+      "As regras que rodaram não acharam bloqueio. O que está listado acima não foi verificado.",
+    );
+    // não promete "nenhum bloqueio": a regra que falhou pode esconder algum
+    expect(view.root.querySelector(".lock-none")).toBeNull();
+  });
+
+  it("se nenhuma regra rodou, não diz que as outras não acharam nada", async () => {
+    const { view } = setup({
+      "diagnostics.run": () => ({
+        ok: true,
+        result: locksResult([], {
+          rules_run: 1,
+          errors: [{ rule_id: "mysql.locks.row_lock_waits", title: "x", code: "timeout", message: "x", detail: "3024" }],
+        }),
+      }),
+    });
+    await view.refresh();
+    expect(view.root.querySelector(".lock-partial")).toBeNull();
+  });
+
   describe("atualização automática", () => {
     beforeEach(() => {
       vi.useFakeTimers();

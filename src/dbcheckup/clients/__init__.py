@@ -13,10 +13,20 @@ from __future__ import annotations
 
 from dbcheckup.clients.reader import (
     MAX_SESSIONS,
+    QUERY_MAX_CHARS,
     Clients,
     ClientSession,
     NotReadOnlyError,
+    QueryTextLimit,
     read_clients,
 )
 
-__all__ = ["MAX_SESSIONS", "ClientSession", "Clients", "NotReadOnlyError", "read_clients"]
+__all__ = [
+    "MAX_SESSIONS",
+    "QUERY_MAX_CHARS",
+    "ClientSession",
+    "Clients",
+    "NotReadOnlyError",
+    "QueryTextLimit",
+    "read_clients",
+]

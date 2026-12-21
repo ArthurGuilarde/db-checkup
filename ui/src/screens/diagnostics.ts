@@ -1,7 +1,8 @@
 import { Play, Stethoscope } from "lucide";
 import type { BridgeClient } from "../bridge/client";
 import type { ConnectionRecord, DiagnosticArea, DiagnosticsResult } from "../bridge/commands";
-import { inspectInLayout } from "../components/inspection";
+import { inspectInLayout, type InspectionItem } from "../components/inspection";
+import { mayReveal } from "../components/reveal";
 import { el } from "../components/dom";
 import { withProgress } from "../components/progress";
 import { showToast } from "../components/toast";
@@ -197,6 +198,22 @@ export function createDiagnosticsScreen(
         return;
       }
 
+      // a Inspeção só muda por ação do usuário na aba visível. Abas escondidas (Sessões e
+      // Bloqueios se atualizam sozinhas em segundo plano) não trocam o que o painel mostra, e uma
+      // atualização automática só refaz a Inspeção que a própria aba pôs lá e que segue no painel.
+      let entryTab: DiagnosticsTab = lastTab;
+      let cardRoot: HTMLElement | null = null;
+      let shown: { tab: DiagnosticsTab; node: HTMLElement } | null = null;
+      const inspectFrom =
+        (tab: DiagnosticsTab) =>
+        (build: (() => InspectionItem) | null): void => {
+          if (tab !== entryTab || !cardRoot || !layout.main.contains(cardRoot)) return;
+          const automatic = !mayReveal();
+          if (automatic && !(shown?.tab === tab && layout.panel.contains(shown.node))) return;
+          const node = inspectInLayout(layout, build);
+          shown = node ? { tab, node } : null;
+        };
+
       // Visão geral: escolhe a área e roda as regras
       const area = el("select", "field-input");
       area.name = "area";
@@ -262,7 +279,7 @@ export function createDiagnosticsScreen(
         connectionId: () => selected(),
         connection: (id) => connections().find((r) => r.id === id),
         askPassword,
-        inspect: (build) => inspectInLayout(layout, build),
+        inspect: inspectFrom("tables-indexes"),
         // do inventário para os achados do mesmo objeto na Visão geral
         openFindings: (schema, table) => {
           selectTab("overview");
@@ -285,7 +302,7 @@ export function createDiagnosticsScreen(
         connectionId: () => selected(),
         connection: (id) => connections().find((r) => r.id === id),
         askPassword,
-        inspect: (build) => inspectInLayout(layout, build),
+        inspect: inspectFrom("locks"),
         background: layout.background,
       });
       locksView = locks;
@@ -295,7 +312,7 @@ export function createDiagnosticsScreen(
         connectionId: () => selected(),
         connection: (id) => connections().find((r) => r.id === id),
         askPassword,
-        inspect: (build) => inspectInLayout(layout, build),
+        inspect: inspectFrom("clients"),
         ...(deps.openSettings ? { openSettings: deps.openSettings } : {}),
         background: layout.background,
         openTracking: (trackingId) => openTracking(trackingId),
@@ -307,7 +324,7 @@ export function createDiagnosticsScreen(
         connectionId: () => selected(),
         connection: (id) => connections().find((r) => r.id === id),
         askPassword,
-        inspect: (build) => inspectInLayout(layout, build),
+        inspect: inspectFrom("access-log"),
       });
       accessLogView = accessTab;
 
@@ -323,8 +340,8 @@ export function createDiagnosticsScreen(
         connectionId: () => selected(),
         connection: (id) => connections().find((r) => r.id === id),
         askPassword,
-        inspect: (build) => inspectInLayout(layout, build),
-        // Leva para Sessões com o histórico deste usuário aberto
+        inspect: inspectFrom("users"),
+        // leva para Sessões com o histórico deste usuário aberto
         openHistory: (user) => {
           selectTab("clients");
           void clientsTab.openUserHistory(user);
@@ -336,8 +353,8 @@ export function createDiagnosticsScreen(
         connectionId: () => selected(),
         connection: (id) => connections().find((r) => r.id === id),
         askPassword,
-        inspect: (build) => inspectInLayout(layout, build),
-        // Leva para Sessões com o histórico deste usuário aberto
+        inspect: inspectFrom("access"),
+        // leva para Sessões com o histórico deste usuário aberto
         openHistory: (user) => {
           selectTab("clients");
           void clientsTab.openUserHistory(user);
@@ -349,7 +366,7 @@ export function createDiagnosticsScreen(
         connectionId: () => selected(),
         connection: (id) => connections().find((r) => r.id === id),
         askPassword,
-        inspect: (build) => inspectInLayout(layout, build),
+        inspect: inspectFrom("queries"),
         openTracking: (trackingId) => openTracking(trackingId),
       });
 
@@ -426,7 +443,6 @@ export function createDiagnosticsScreen(
       let tabsKeys: TabsHandle | null = null;
       // Abas já abertas nesta tela: ao voltar a ela não lêem de novo
       const opened = new Set<DiagnosticsTab>();
-      let entryTab: DiagnosticsTab = lastTab;
       const selectTab = (requested: DiagnosticsTab, revisit = false): void => {
         const value = available(requested);
         lastTab = value;
@@ -480,6 +496,7 @@ export function createDiagnosticsScreen(
       for (const button of tabButtons) tabsKeys.linkPanel(button, panels[button.dataset.tab as DiagnosticsTab]);
       const card = el("section", "card diag-card", header, tabs, ...Object.values(panels), rulesPanel.root);
       card.dataset.connection = String(selected());
+      cardRoot = card;
       layout.main.replaceChildren(card);
       // Botão Executar dos achados: depois de alterar o banco, relê a aba aberta
       const installExecutor = (): void => setFindingExecutor({

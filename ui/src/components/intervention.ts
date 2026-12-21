@@ -11,7 +11,7 @@ import type {
 } from "../bridge/commands";
 import { getLanguage, t, type MessageKey } from "../i18n";
 import { openDialog } from "./dialog";
-import { withExecution } from "./execution-panel";
+import { runExecution } from "./execution-panel";
 import { el } from "./dom";
 import { createSecretField } from "./secret-field";
 import { createSqlBlock } from "./sql-block";
@@ -181,34 +181,41 @@ async function runWithParams(
   if (answer === null) return "cancelled";
   const args = { id: connectionId, intervention: interventionId, params, confirmed: true };
   const execTitle = t("interventions.executing", { title, name: record.name });
-  let res = await withExecution(client, execTitle, (run_id) => client.call("interventions.run", { ...args, run_id }), deps.host);
-  if (!res.ok && res.error.code === "password_required") {
+  let run = await runExecution(client, execTitle, (run_id) => client.call("interventions.run", { ...args, run_id }), deps.host);
+  if (!run.value.ok && run.value.error.code === "password_required") {
+    run.dismiss();
     const password = await deps.askPassword(record);
     if (password === null) return "cancelled";
-    res = await withExecution(client, execTitle, (run_id) => client.call("interventions.run", { ...args, password, run_id }), deps.host);
+    run = await runExecution(client, execTitle, (run_id) => client.call("interventions.run", { ...args, password, run_id }), deps.host);
   }
+  const res = run.value;
   if (!res.ok) {
     showToast(t("interventions.failed", { title, message: errorText(res.error) }), { kind: "error" });
     // não espera o diálogo fechar: a tela por trás já pode reler o banco
-    void openDialog({
-      title: t("interventions.result.failedTitle", { title, name: record.name }),
-      body: errorText(res.error),
-      content: failureReport(res.error),
-      confirm: "interventions.result.close",
-      host: deps.host,
-    });
+    run.show(false, () =>
+      void openDialog({
+        title: t("interventions.result.failedTitle", { title, name: record.name }),
+        body: errorText(res.error),
+        content: failureReport(res.error),
+        confirm: "interventions.result.close",
+        host: deps.host,
+      }),
+    );
     return "failed";
   }
   // Lote com algum comando que falhou: o aviso sai como erro, com quantos deram certo
   const partial = res.result.steps.some((step) => step.error);
   showToast(t("interventions.done", { title, result: res.result.result }), { kind: partial ? "error" : "success" });
-  void openDialog({
-    title: t("interventions.result.doneTitle", { title, name: record.name }),
-    body: "",
-    content: doneReport(preview, res.result),
-    confirm: "interventions.result.close",
-    host: deps.host,
-  });
+  const outcome = res.result;
+  run.show(!partial, () =>
+    void openDialog({
+      title: t("interventions.result.doneTitle", { title, name: record.name }),
+      body: "",
+      content: doneReport(preview, outcome),
+      confirm: "interventions.result.close",
+      host: deps.host,
+    }),
+  );
   return "done";
 }
 

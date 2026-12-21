@@ -285,7 +285,7 @@ describe("Prévia única, confirmação única e execução passo a passo", () =
     const seen: string[] = [];
     const { matrix, calls, changes } = setup({
       "interventions.run": () => {
-        seen.push(document.querySelector(".am-clone-progress-label")?.textContent ?? "");
+        seen.push(document.querySelector(".execution-panel .execution-command-label")?.textContent ?? "");
         return runOk;
       },
     });
@@ -302,7 +302,7 @@ describe("Prévia única, confirmação única e execução passo a passo", () =
     // sem diálogo por passo: só o resultado
     expect(document.querySelectorAll(".dialog")).toHaveLength(1);
     expect(document.querySelector(".dialog")?.textContent).toContain("Os 4 comandos rodaram");
-    expect(document.querySelector(".am-clone-progress")).toBeNull();
+    expect(document.querySelector(".execution-panel")).toBeNull();
     expect(changes).toHaveLength(1);
     expect(calls.filter(([c]) => c === "access.grants").length).toBeGreaterThanOrEqual(2); // releu
   });
@@ -387,5 +387,69 @@ describe("Avisos e textos nos dois idiomas", () => {
     expect(planSql(plan).split("\n")).toHaveLength(4);
     expect(planSql(plan).split("\n")[1]).toBe('GRANT SELECT, INSERT ON TABLE "public"."orders" TO "bob";');
     expect(stepParams({ privs: ["A", "B"], table: "t", n: 2 })).toEqual({ privs: "A,B", table: "t", n: 2 });
+  });
+});
+
+describe("andamento do clone visível e minimizável", () => {
+  it("durante a execução a janela de executando aparece com passo, comando e barra", async () => {
+    const seen: { open: boolean; sql: string; bar: string | null }[] = [];
+    const { matrix } = setup({
+      "interventions.run": () => {
+        const panel = document.querySelector("dialog[open] .execution-panel");
+        seen.push({
+          open: panel !== null,
+          sql: panel?.querySelector(".execution-command")?.textContent ?? "",
+          bar: panel?.querySelector(".progress-bar")?.getAttribute("aria-valuenow") ?? null,
+        });
+        return runOk;
+      },
+    });
+    await matrix.refresh();
+    await chooseTarget("bob");
+    press('.dialog [data-action="confirm"]');
+    await settle();
+    expect(seen.every((s) => s.open)).toBe(true);
+    expect(seen[1]?.sql).toContain('GRANT SELECT, INSERT ON TABLE "public"."orders" TO "bob"');
+    expect(seen.map((s) => s.bar)).toEqual(["0", "25", "50", "75"]);
+  });
+
+  it("minimizar leva para a bandeja, que mostra o passo; o resultado só abre pelo Ver resultado", async () => {
+    const dock: string[] = [];
+    let n = 0;
+    const { matrix } = setup({
+      "interventions.run": () => {
+        if (++n === 1) press('[data-action="hide-execution"]');
+        dock.push(document.querySelector(".task-dock-item .task-dock-detail")?.textContent ?? "");
+        return runOk;
+      },
+    });
+    await matrix.refresh();
+    await chooseTarget("bob");
+    press('.dialog [data-action="confirm"]');
+    await settle();
+    expect(document.querySelector("dialog[open]")).toBeNull(); // nada abriu por cima do que o usuário faz
+    expect(dock[1]).toContain("Passo 2 de 4");
+    const item = document.querySelector<HTMLElement>(".task-dock-item");
+    expect(item?.dataset.status).toBe("done");
+    expect(item?.textContent).toContain("Concluído");
+    press('[data-action="task-dock-open"]');
+    await settle(2);
+    expect(document.querySelector(".dialog")?.textContent).toContain("Os 4 comandos rodaram");
+    expect(document.querySelector(".task-dock-item")).toBeNull();
+  });
+
+  it("ler o plano mostra a janela de andamento antes da prévia", async () => {
+    let during = "";
+    const { matrix } = setup({
+      "access.clone_plan": () => {
+        during = document.querySelector("dialog[open] .execution-panel h2")?.textContent ?? "";
+        return { ok: true, result: plan };
+      },
+    });
+    await matrix.refresh();
+    await chooseTarget("bob");
+    expect(during).toBe("Comparando as permissões de ana e bob");
+    expect(document.querySelector(".execution-panel")).toBeNull();
+    expect(document.querySelector(".am-clone-summary")).not.toBeNull();
   });
 });

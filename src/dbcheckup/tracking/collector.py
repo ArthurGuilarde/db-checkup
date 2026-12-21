@@ -21,7 +21,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, TypedDict
 
-from dbcheckup.clients import ClientSession
+from dbcheckup.clients import QUERY_MAX_CHARS, ClientSession
 from dbcheckup.dbaccess import DbAccessError, Session
 from dbcheckup.queries.reader import (
     _MY_SYSTEM_SCHEMAS,
@@ -29,6 +29,7 @@ from dbcheckup.queries.reader import (
     _PG_SYSTEM_TEXT,
     _key,
     _tables,
+    digest_maybe_cut,
 )
 from dbcheckup.tracking.sources import SourceStatus, probe_sources
 from dbcheckup.tracking.store import (
@@ -44,8 +45,7 @@ from dbcheckup.tracking.textnorm import normalize, same_statement, same_target, 
 log = logging.getLogger(__name__)
 
 #: o texto de uma sessão sai cortado neste tamanho (`clients.reader`)
-SESSION_QUERY_CHARS = 2000
-DIGEST_TRUNCATED = 1024
+SESSION_QUERY_CHARS = QUERY_MAX_CHARS
 #: a cada tantas rodadas confere se há versão nova ou sugestão (consulta ao servidor)
 DISCOVER_EVERY = 4
 #: a cada tantas rodadas relê o que o servidor tem ligado
@@ -301,14 +301,15 @@ class TrackingCollector:
                 if target[1]["digest"] == query_id:
                     return target
         wanted = self._normalized(s["query"])
-        cut = len(s["query"]) >= SESSION_QUERY_CHARS
+        # o leitor diz quando o texto veio cortado (pelo servidor ou pelo app)
+        cut = s.get("query_cut") is not None or len(s["query"]) >= SESSION_QUERY_CHARS
         for target in entries:
             version = target[1]
             if same_statement(
                 wanted,
                 self._normalized(version["sql"]),
                 a_truncated=cut,
-                b_truncated=len(version["sql"]) >= DIGEST_TRUNCATED,
+                b_truncated=digest_maybe_cut(version["sql"]),
             ):
                 return target
         return None

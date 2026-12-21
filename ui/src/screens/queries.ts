@@ -23,6 +23,7 @@ import { renderError } from "./connections";
 import { formatDateTime, formatNumber } from "./tables-indexes";
 import { gateIntervention } from "../components/privileges";
 import { openTrackQueryDialog } from "../components/tracking-dialog";
+import { queryCutBadge } from "./clients";
 
 export const QUERY_SORTS: QuerySort[] = [
   "total_time",
@@ -124,6 +125,14 @@ export function createQueriesView(
     node.placeholder = t("queries.tablePlaceholder");
     node.setAttribute("aria-label", t("queries.tableLabel"));
   });
+  /** Banco / schema inteiro: "Todos" mais os que apareceram na última leitura. */
+  const schemaSelect = el("select", "field-input queries-schema");
+  schemaSelect.name = "queries-schema";
+  bind(schemaSelect, (node) => {
+    node.setAttribute("aria-label", t("queries.schemaLabel"));
+    const first = node.options[0];
+    if (first && first.value === "") first.textContent = t("queries.schemaAll");
+  });
   const systemBox = el("input");
   systemBox.type = "checkbox";
   systemBox.name = "queries-system";
@@ -186,6 +195,7 @@ export function createQueriesView(
   for (const control of [
     sortSelect,
     limitInput,
+    schemaSelect,
     tableInput,
     systemBox,
     modeSelect,
@@ -199,6 +209,7 @@ export function createQueriesView(
   // Nenhum select começa vazio: o De mostra "Nenhum snapshot" e o Até mostra "Agora"
   fill(fromSelect, null);
   fill(toSelect, t("queries.now"));
+  fillSchemas([]);
   const body = el("div", "ti-body queries-body");
   body.hidden = true;
   const loading = createLoadingArea({ timeoutMs: 120_000, onRetry: () => void view.refresh() });
@@ -214,6 +225,7 @@ export function createQueriesView(
       el("span", "spacer"),
       labeled("queries.sortLabel", sortSelect),
       labeled("queries.limitLabel", limitInput),
+      labeled("queries.schemaLabel", schemaSelect),
       tableInput,
       systemLabel,
     ),
@@ -269,38 +281,76 @@ export function createQueriesView(
         label: t("queries.lastSeen"),
         value: formatDateTime(q.last_seen),
       });
-    if (q.truncated) fields.push({ label: "", value: t("queries.truncated") });
     if (q.hint)
       fields.unshift({
         label: t("queries.whatItMeans"),
         value: el("div", "queries-hint-meaning", el("strong", undefined, q.hint.title[getLanguage()]), el("p", undefined, q.hint.meaning[getLanguage()])),
       });
-    if (q.sample_sql) {
+    const full = q.full_sql || null;
+    if (full) {
+      // o inteiro vai no bloco principal; o normalizado (cortado) fica como referência
+      fields.push({
+        label: t("queries.cut.normalized"),
+        value: createSqlBlock({ sql: q.sql, className: "inspection-sql" }).root,
+      });
+    }
+    if (q.sample_sql && !(full && q.full_sql_source === "sample")) {
+      const sampleCut = q.sample_truncated && info?.text_limits
+        ? el("p", "rules-warning", t("queries.cut.sample", { bytes: formatNumber(info.text_limits.sql_text) }))
+        : null;
       fields.push({
         label: t("queries.sample"),
         value: el(
           "div",
           "queries-sample",
           el("p", "rules-warning", t("queries.sampleWarning")),
+          ...(sampleCut ? [sampleCut] : []),
           createSqlBlock({ sql: q.sample_sql, className: "inspection-sql" }).root,
         ),
       });
     }
+    const reason = cutReason(q);
     const copy = el("button", "btn", t("queries.copy"));
     copy.type = "button";
     copy.dataset.action = "copy-query";
-    copy.addEventListener(
-      "click",
-      () => void navigator.clipboard?.writeText(q.sql),
-    );
+    copy.addEventListener("click", () => {
+      void navigator.clipboard?.writeText(full ?? q.sql);
+      if (reason) showToast(t("queries.cut.copied"), { kind: "warning" });
+    });
+    let note: HTMLElement | null = null;
+    if (full) note = el("p", "queries-full-note", t(q.full_sql_source === "saved" ? "queries.cut.savedNote" : "queries.cut.fullNote"));
+    else if (reason) {
+      note = el("p", "client-query-cut-note", reason);
+      note.dataset.note = "query-cut";
+    }
     return {
       kind: "query",
       title: t("queries.title", { rank: String(q.rank) }),
       fields,
-      query: { label: t("queries.sqlLabel"), sql: q.sql },
+      query: {
+        label: full ? fullLabel(q) : t("queries.sqlLabel"),
+        sql: full ?? q.sql,
+        note,
+      },
       findings: [],
       actions: copy,
     };
+  }
+
+  /** De onde veio o texto inteiro mostrado na Inspeção. */
+  function fullLabel(q: HeavyQuery): string {
+    if (q.full_sql_source === "saved")
+      return t("queries.cut.fullSaved", { when: q.full_sql_seen_at ? formatDateTime(q.full_sql_seen_at) : "—" });
+    return t(q.full_sql_source === "running" ? "queries.cut.fullRunning" : "queries.cut.fullSample");
+  }
+
+  /** Por que o texto da consulta está cortado e como ver inteiro; null se está inteiro. */
+  function cutReason(q: HeavyQuery): string | null {
+    if (!q.truncated || q.full_sql) return null;
+    const limits = current?.text_limits;
+    const bytes = formatNumber(limits?.digest ?? 1024);
+    const sqlBytes = formatNumber(limits?.sql_text ?? 1024);
+    return `${t("queries.cut.server", { bytes })} ${t("queries.cut.howto", { sqlBytes })}`;
   }
 
   let queryGrid: { signature: string; grid: DataGrid<HeavyQuery> } | null = null;
@@ -334,7 +384,9 @@ export function createQueriesView(
         hint: (q) => q.sql || null,
         render: (q) => {
           const cell = el("div", "queries-cell");
-          cell.append(el("span", "queries-sql", summarizeSql(q.sql)));
+          cell.append(el("span", "queries-sql", summarizeSql(q.full_sql || q.sql)));
+          const reason = cutReason(q);
+          if (reason) cell.append(queryCutBadge(reason));
           cell.append(trackButton(q));
           if (q.hint) {
             const chip = el("span", "queries-hint", q.hint.title[getLanguage()]);
@@ -409,6 +461,8 @@ export function createQueriesView(
       sort: found.sort,
       limit: found.limit,
       table: found.table,
+      schema: found.schema,
+      schemas: found.schemas,
       include_system: false,
       accumulated: false,
       rows_read_kind:
@@ -441,6 +495,17 @@ export function createQueriesView(
     );
     const keep = [...select.options].some((o) => o.value === previous);
     select.value = keep ? previous : (select.options[0]?.value ?? "");
+  }
+
+  /** Opções do seletor de banco/schema; o escolhido continua mesmo que não venha na lista. */
+  function fillSchemas(names: string[]): void {
+    const previous = schemaSelect.value;
+    const all = previous && !names.includes(previous) ? [previous, ...names] : names;
+    schemaSelect.replaceChildren(
+      Object.assign(el("option", undefined, t("queries.schemaAll")), { value: "" }),
+      ...all.map((name) => Object.assign(el("option", undefined, name), { value: name })),
+    );
+    schemaSelect.value = previous;
   }
 
   async function loadSnapshots(): Promise<void> {
@@ -516,6 +581,7 @@ export function createQueriesView(
   function render(): void {
     const info = current;
     if (!info) return;
+    fillSchemas(info.schemas ?? []);
     const parts: HTMLElement[] = [];
     if (!info.available) {
       parts.push(...unavailable(info));
@@ -559,6 +625,10 @@ export function createQueriesView(
         }
       }
       if (info.reason) parts.push(...unavailable(info));
+      if (info.schema)
+        parts.push(
+          el("p", "muted queries-schema-note", t("queries.schemaApprox", { schema: info.schema })),
+        );
       if (info.table)
         parts.push(
           el("p", "muted", t("queries.tableApprox", { table: info.table })),
@@ -619,6 +689,7 @@ export function createQueriesView(
     async focusTable(table) {
       modeSelect.value = "total";
       tableInput.value = table ?? "";
+      schemaSelect.value = "";
       await view.refresh();
     },
     reset() {
@@ -637,6 +708,7 @@ export function createQueriesView(
       await loadSnapshots();
       const limit = clampLimit(Number(limitInput.value));
       const table = tableInput.value.trim() || null;
+      const schema = schemaSelect.value || null;
       let result: HeavyQueriesResult | null = null;
       if (modeSelect.value === "compare") {
         if (fromSelect.value === "") {
@@ -651,6 +723,7 @@ export function createQueriesView(
             sort: sortSelect.value,
             limit,
             table,
+            schema,
           });
           if (res && !res.ok) renderError(status, res.error);
           else if (res) {
@@ -665,6 +738,7 @@ export function createQueriesView(
           sort: sortSelect.value,
           limit,
           table,
+          schema,
           include_system: systemBox.checked,
         });
         if (res && !res.ok) renderError(status, res.error);

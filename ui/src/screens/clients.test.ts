@@ -3,8 +3,9 @@ import type { ClientHistory, HistoryBucket, HistoryClients } from "../bridge/com
 import { setLanguage } from "../i18n";
 import { clientSession, clientsResult, diagnosticsResult } from "../test/fixtures";
 import { expectOnlyLanguageTexts, fakeClient, type Handler } from "../test/helpers";
-import { createClientsView, type ClientsDeps, duration, filterSessions, findingsByPid, humanSpan, locksText } from "./clients";
-import type { InspectionItem } from "../components/inspection";
+import { createClientsView, type ClientsDeps, duration, filterSessions, findingsByPid, humanSpan, locksText, queryCutText } from "./clients";
+import { inspectInLayout, type InspectionItem } from "../components/inspection";
+import { createLayout } from "../components/layout";
 import { querySummary } from "../components/tech";
 
 const record = diagnosticsResult().connection;
@@ -285,6 +286,8 @@ describe("histórico por amostragem", () => {
       worst_pid: 7,
       query_pid: 7,
       query_state: "idle_in_transaction",
+      hosts: ["10.0.0.5"],
+      worst_host: "10.0.0.5",
       ...b,
     })),
   });
@@ -378,6 +381,24 @@ describe("histórico por amostragem", () => {
     expect(rolled?.textContent).toContain("desfazendo transação (rollback)");
     expect(rolled?.textContent).toContain("rollback de pelo menos 1.800 s");
     expect(rolled?.querySelector(".client-query-kind")?.textContent).toBe("Último comando");
+  });
+
+  it("consulta guardada no tamanho máximo do histórico ganha o selo de cortada", async () => {
+    const { view } = setup({
+      "clients.list": ok(),
+      "clients.history": () => ({
+        ok: true,
+        result: historyResult([
+          { state: "active", worst_pid: 7, query_state: "active", query: `SELECT ${"x".repeat(493)}` },
+          { state: "idle", idle_in_transaction: 0, query: "" },
+        ]),
+      }),
+    });
+    await view.refresh();
+    view.root.querySelector<HTMLButtonElement>('[data-action="client-history"]')?.click();
+    await vi.waitFor(() => expect(view.root.querySelector(".client-history-table tbody tr")).not.toBeNull());
+    const badge = view.root.querySelector<HTMLElement>(".client-history-table [data-query-cut]");
+    expect(badge?.title).toContain("500 caracteres");
   });
 
   it("o histórico mostra as linhas e tabelas travadas depois que a transação acabou", async () => {
@@ -565,7 +586,78 @@ describe("histórico por amostragem", () => {
     );
   });
 
-  it("Sem nada gravado, o seletor explica de onde vem o histórico", async () => {
+  it("histórico do usuário inteiro diz de onde veio cada sessão", async () => {
+    const sample = (pid: number, host: string, application: string) => ({
+      sampled_at: "2026-12-15T10:00:00+00:00",
+      pid,
+      application,
+      client_host: host,
+      state: "idle",
+      seconds: 5,
+      xact_seconds: null,
+      query: "",
+      rows_modified: null,
+      rows_locked: null,
+      tables_locked: null,
+    });
+    const hosts = ["10.0.0.5", "10.0.0.6", "10.0.0.7", "10.0.0.9"];
+    const { view } = setup({
+      "clients.list": ok(),
+      "clients.history_clients": () => ({ ok: true, result: seenClients() }),
+      "clients.history": () => ({ ok: true, result: { ...historyResult([{ hosts }, { hosts: ["10.0.0.5"] }]), application: null, client_host: null } }),
+      "clients.history_sessions": () => ({
+        ok: true,
+        result: {
+          connection_id: 1,
+          since: "2026-12-15T09:30:00+00:00",
+          until: "2026-12-15T10:30:00+00:00",
+          truncated: false,
+          rows: [sample(7, "10.0.0.5", "metabase"), sample(8, "10.0.0.9", "")],
+        },
+      }),
+    });
+    await view.refresh();
+    await view.openUserHistory("report");
+    await vi.waitFor(() => expect(view.root.querySelector(".client-history-table")).not.toBeNull());
+    const summary = view.root.querySelector<HTMLElement>(".client-history-origins");
+    expect(summary?.dataset.origins).toBe("4");
+    expect(summary?.textContent).toBe("As sessões deste período vieram de 4 origens: 10.0.0.5, 10.0.0.6, 10.0.0.7, 10.0.0.9.");
+    const heads = [...view.root.querySelectorAll(".client-history-table thead th")].map((th) => th.textContent);
+    expect(heads[2]).toBe("Origem");
+    const cells = [...view.root.querySelectorAll<HTMLElement>(".client-history-table tbody .client-origin")];
+    expect(cells.map((c) => c.textContent)).toEqual(["10.0.0.5", "10.0.0.5, 10.0.0.6, 10.0.0.7 +1"]);
+    expect(cells[1]?.title).toBe(hosts.join(", "));
+    const tick = [...view.root.querySelectorAll<HTMLElement>(".client-tick")].find((b) => b.title.includes("+1"));
+    expect(tick?.title).toContain("origens: 10.0.0.5, 10.0.0.6, 10.0.0.7 +1");
+    view.root.querySelector<HTMLButtonElement>('[data-mode="session"]')?.click();
+    await vi.waitFor(() => expect(view.root.querySelectorAll(".client-session-table tbody tr")).toHaveLength(2));
+    expect([...view.root.querySelectorAll(".client-session-table thead th")].map((th) => th.textContent)[2]).toBe("Origem");
+    const origins = [...view.root.querySelectorAll(".client-session-table tbody .client-origin")].map((c) => c.textContent);
+    expect(origins).toEqual(["10.0.0.5metabase", "10.0.0.9sem programa"]);
+  });
+
+  it("uma origem só no período é dita com o nome dela", async () => {
+    const { view } = setup({
+      "clients.list": ok(),
+      "clients.history_clients": () => ({ ok: true, result: seenClients() }),
+      "clients.history": () => ({ ok: true, result: { ...historyResult([{}]), application: null, client_host: null } }),
+    });
+    await view.refresh();
+    await view.openUserHistory("report");
+    await vi.waitFor(() => expect(view.root.querySelector(".client-history-origins")).not.toBeNull());
+    expect(view.root.querySelector(".client-history-origins")?.textContent).toBe("Todas as sessões deste período vieram de uma origem só: 10.0.0.5.");
+  });
+
+  it("histórico de uma linha de Sessões (origem fixa) fica sem coluna nem resumo de origem", async () => {
+    const { view } = setup({ "clients.list": ok(), "clients.history": () => ({ ok: true, result: historyResult([{}]) }) });
+    await view.refresh();
+    view.root.querySelector<HTMLButtonElement>('[data-action="client-history"]')?.click();
+    await vi.waitFor(() => expect(view.root.querySelector(".client-history-table")).not.toBeNull());
+    expect(view.root.querySelector(".client-history-origins")).toBeNull();
+    expect(view.root.querySelector(".client-origin")).toBeNull();
+  });
+
+  it("sem nada gravado, o seletor explica de onde vem o histórico", async () => {
     const { view } = setup({
       "clients.list": ok(),
       "clients.history_clients": () => ({ ok: true, result: { connection_id: 1, clients: [] } }),
@@ -1126,5 +1218,207 @@ describe("Célula Programa · origem · banco sem traço solto", () => {
     });
     await view.refresh();
     expect(cell(view.root, 31)).toBe("—");
+  });
+});
+
+describe("Duração com o limite de Configurações quando o servidor não limita", () => {
+  // fixture: statement_timeout sem limite; a ativa 4242 tem 3 s
+  const fixtureLimits = {
+    idle: { name: "idle_session_timeout", seconds: 60 },
+    idle_in_transaction: { name: "idle_in_transaction_session_timeout", seconds: 100 },
+  };
+  const withApp = (seconds: number) =>
+    clientsResult({
+      session_limits: {
+        ...fixtureLimits,
+        active: { name: "statement_timeout", seconds: null, app_reference: { param: "long_query_seconds", label: "Consulta longa: avisar a partir de (s)", seconds } },
+      },
+    });
+
+  it("a ativa sem limite no servidor entra nas faixas pelo limite de Consulta longa", () => {
+    const base = { states: [], user: "", minSeconds: 0, search: "", marginPct: 20 };
+    const ids = (limits: ReturnType<typeof clientsResult>["session_limits"], relative: "below" | "near" | "above") =>
+      filterSessions(clientsResult().clients.sessions, { ...base, limits, relative }).map((s) => s.pid).sort((a, b) => a - b);
+    // 3 s contra 2 s: 20% ou mais acima (>= 2,4 s)
+    expect(ids(withApp(2).session_limits, "above")).toEqual([4242]);
+    // 3 s contra 3 s: perto (2,4..3,6); não acima
+    expect(ids(withApp(3).session_limits, "near")).toEqual([7, 4242]);
+    expect(ids(withApp(3).session_limits, "above")).toEqual([]);
+  });
+
+  it("com limite no servidor, o de Configurações não entra", () => {
+    const limits = { ...fixtureLimits, active: { name: "statement_timeout", seconds: 100, app_reference: { param: "long_query_seconds", label: "x", seconds: 5 } } };
+    const out = filterSessions(clientsResult().clients.sessions, { states: [], user: "", minSeconds: 0, search: "", limits, marginPct: 20, relative: "above" });
+    expect(out.map((s) => s.pid)).toEqual([]);
+  });
+
+  it("a referência diz que o limite veio de Configurações e quais estados ficam de fora", async () => {
+    const result = withApp(2);
+    result.session_limits = { ...result.session_limits, idle: { name: "idle_session_timeout", seconds: null } } as typeof result.session_limits;
+    const { view } = setup({ "clients.list": () => ({ ok: true, result }) });
+    await view.refresh();
+    choose(view.root, "clients-duration", "above");
+    expect(pids(view.root)).toEqual(["4242"]);
+    const ref = view.root.querySelector<HTMLElement>(".client-duration-ref")?.textContent ?? "";
+    expect(ref).toContain("statement_timeout sem limite no servidor, então vale “Consulta longa: avisar a partir de (s)” de Configurações: 2 s (ativa)");
+    expect(ref).toContain("Sessões no estado parada ficam de fora");
+    expect(ref).not.toContain("Sessões sem limite no servidor ficam de fora");
+  });
+
+  it("só a referência de Configurações já liga as faixas", async () => {
+    const result = clientsResult({
+      session_limits: {
+        active: { name: "max_execution_time", seconds: null, app_reference: { param: "long_query_seconds", label: "Long query", seconds: 60 } },
+        idle: { name: "wait_timeout", seconds: null },
+        idle_in_transaction: { name: "wait_timeout", seconds: null },
+      },
+    });
+    const { view } = setup({ "clients.list": () => ({ ok: true, result }) });
+    await view.refresh();
+    const near = view.root.querySelector<HTMLOptionElement>('select[name="clients-duration"] option[value="near"]');
+    expect(near?.disabled).toBe(false);
+  });
+
+  it("a referência em inglês", async () => {
+    setLanguage("en");
+    try {
+      const { view } = setup({ "clients.list": () => ({ ok: true, result: withApp(2) }) });
+      await view.refresh();
+      choose(view.root, "clients-duration", "above");
+      const ref = view.root.querySelector<HTMLElement>(".client-duration-ref")?.textContent ?? "";
+      expect(ref).toContain("statement_timeout has no server limit, so “Consulta longa: avisar a partir de (s)” from Settings applies: 2 s");
+    } finally {
+      setLanguage("pt");
+    }
+  });
+});
+
+describe("a Inspeção não abre sozinha na atualização", () => {
+  async function withLayout() {
+    const layout = createLayout();
+    // a cada leitura a sessão 4242 está há mais tempo rodando, como no servidor de verdade
+    let seconds = 3;
+    const { client } = fakeClient({
+      "clients.list": () => {
+        const result = clientsResult();
+        result.clients.sessions[0] = clientSession({ query_seconds: seconds++ });
+        return { ok: true, result };
+      },
+    });
+    const view = createClientsView(client, {
+      connectionId: () => 1,
+      connection: () => undefined,
+      askPassword: vi.fn(),
+      inspect: (build) => inspectInLayout(layout, build),
+    });
+    document.body.append(view.root);
+    await view.refresh();
+    return { layout, view };
+  }
+
+  it("o clique na linha abre a Inspeção", async () => {
+    const { layout, view } = await withLayout();
+    expect(layout.isPanelOpen()).toBe(false);
+    view.root.querySelector<HTMLElement>('tr[data-pid="7"] td:nth-child(2)')?.click();
+    expect(layout.isPanelOpen()).toBe(true);
+    document.body.replaceChildren();
+  });
+
+  it("fechada pela pessoa, a Inspeção continua fechada nas leituras novas e mostra a mais nova", async () => {
+    const { layout, view } = await withLayout();
+    view.root.querySelector<HTMLElement>('tr[data-pid="4242"] td:nth-child(2)')?.click();
+    layout.setPanelOpen(false);
+    await view.refresh({ auto: true });
+    await view.refresh();
+    expect(layout.isPanelOpen()).toBe(false);
+    expect(layout.panel.textContent).toContain("4242");
+    document.body.replaceChildren();
+  });
+
+  it("a sessão selecionada que termina não reabre o painel", async () => {
+    let call = 0;
+    const gone = clientsResult();
+    gone.clients.sessions = gone.clients.sessions.filter((s) => s.pid !== 7);
+    const layout = createLayout();
+    const { client } = fakeClient({ "clients.list": () => ({ ok: true, result: call++ === 0 ? clientsResult() : gone }) });
+    const view = createClientsView(client, { connectionId: () => 1, connection: () => undefined, askPassword: vi.fn(), inspect: (b) => inspectInLayout(layout, b) });
+    document.body.append(view.root);
+    await view.refresh();
+    view.root.querySelector<HTMLElement>('tr[data-pid="7"] td:nth-child(2)')?.click();
+    layout.setPanelOpen(false);
+    await view.refresh({ auto: true });
+    expect(layout.isPanelOpen()).toBe(false);
+    expect(layout.panel.textContent).toContain("terminou");
+    document.body.replaceChildren();
+  });
+});
+
+describe("Consulta longa inteira para copiar", () => {
+  const LONG = `SELECT ${Array.from({ length: 3000 }, (_, i) => `${i} AS c${i}`).join(", ")}`;
+
+  function cutResult(engine: "mysql" | "postgresql") {
+    const base = clientsResult();
+    const name = engine === "mysql" ? "performance_schema_max_sql_text_length" : "track_activity_query_size";
+    return clientsResult({
+      clients: {
+        ...base.clients,
+        engine,
+        query_limit: { name, bytes: 1024 },
+        sessions: [
+          clientSession({ pid: 50, state: "active", state_raw: "Query", query: LONG, query_cut: null }),
+          clientSession({ pid: 51, state: "idle", state_raw: "Sleep", query: LONG.slice(0, 1021) + "...", query_cut: "server" }),
+        ],
+      },
+    });
+  }
+
+  it("a consulta inteira (mais de 2000 caracteres) é a que o Copiar copia, sem selo de cortada", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { view } = setup({ "clients.list": () => ({ ok: true, result: cutResult("mysql") }) });
+    await view.refresh();
+    const row = view.root.querySelector('tr[data-pid="50"]');
+    expect(row?.querySelector("[data-query-cut]")).toBeNull();
+    row?.querySelector<HTMLButtonElement>('[data-action="copy-sql"]')?.click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(LONG));
+  });
+
+  it("consulta cortada pelo servidor ganha o selo, o motivo com o parâmetro e o aviso ao copiar", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { view } = setup({ "clients.list": () => ({ ok: true, result: cutResult("mysql") }) });
+    await view.refresh();
+    const badge = view.root.querySelector<HTMLElement>('tr[data-pid="51"] [data-query-cut]');
+    expect(badge?.textContent).toBe("cortada");
+    expect(badge?.title).toContain("performance_schema_max_sql_text_length");
+    expect(badge?.title).toContain("1.024");
+    expect(badge?.title).toContain("reinicie o MySQL");
+    view.root.querySelector<HTMLButtonElement>('tr[data-pid="51"] [data-action="copy-sql"]')?.click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalled());
+    await vi.waitFor(() => expect(document.body.textContent).toContain("esta consulta está cortada"));
+  });
+
+  it("a Inspeção da sessão mostra o motivo e como aumentar o limite (PostgreSQL)", async () => {
+    const result = cutResult("postgresql");
+    result.clients.sessions[1] = clientSession({ pid: 51, state: "active", state_raw: "active", query: LONG.slice(0, 1023), query_cut: "server" });
+    const { client } = fakeClient({ "clients.list": () => ({ ok: true, result }) });
+    const inspect = vi.fn<(build: (() => InspectionItem) | null) => void>();
+    const view = createClientsView(client, { connectionId: () => 1, connection: () => undefined, askPassword: vi.fn(), inspect });
+    document.body.append(view.root);
+    await view.refresh();
+    view.root.querySelector<HTMLElement>('tr[data-pid="51"] td:nth-child(2)')?.click();
+    const note = inspect.mock.calls.at(-1)?.[0]?.()?.query?.note;
+    expect(note?.textContent).toContain("track_activity_query_size");
+    expect(note?.textContent).toContain("postgresql.conf");
+  });
+
+  it("consulta cortada pelo app diz o limite do app", () => {
+    expect(queryCutText({ state: "active", query_cut: "app" }, "mysql", null)).toContain("100.000");
+    expect(queryCutText({ state: "active", query_cut: null }, "mysql", null)).toBeNull();
+  });
+
+  it("os textos novos existem nos dois idiomas", async () => {
+    setLanguage("en");
+    expect(queryCutText({ state: "idle", query_cut: "server" }, "mysql", { name: "performance_schema_max_sql_text_length", bytes: 1024 })).toContain("restart MySQL");
   });
 });

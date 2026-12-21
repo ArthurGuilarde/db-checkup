@@ -117,7 +117,15 @@ export function createSqlBlock(options: SqlBlockOptions): SqlBlock {
  * Botão pequeno Copiar para o SQL que aparece resumido numa célula de grade: copia o SQL completo,
  * Nunca o resumo da célula.
  */
-export function createCopySqlButton(sql: string, copy: (text: string) => Promise<boolean> = copyText): HTMLButtonElement {
+/**
+ * Botão pequeno de copiar. `cutNotice`: o SQL está cortado; depois de copiar, um aviso
+ * diz isso, para ninguém colar meia consulta achando que é a inteira.
+ */
+export function createCopySqlButton(
+  sql: string,
+  copy: (text: string) => Promise<boolean> = copyText,
+  cutNotice?: () => string,
+): HTMLButtonElement {
   const button = el("button", "btn btn-small sql-copy-mini", icon(Copy));
   button.type = "button";
   button.dataset.action = "copy-sql";
@@ -134,6 +142,7 @@ export function createCopySqlButton(sql: string, copy: (text: string) => Promise
       }
       button.replaceChildren(icon(Check));
       setTimeout(() => button.replaceChildren(icon(Copy)), COPIED_MS);
+      if (cutNotice) showToast(cutNotice(), { kind: "warning" });
     });
   });
   return button;

@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import re
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from dbcheckup.dbaccess import DbAccessError, ErrorKind, Session
 from dbcheckup.queries.hints import QueryHint, hint_for
@@ -40,6 +40,13 @@ _MY_SYSTEM_TEXT = re.compile(
 _MY_SYSTEM_SCHEMAS = {"mysql", "sys", "information_schema", "performance_schema"}
 _HIDDEN_TEXT = "<insufficient privilege>"
 _DIGEST_TRUNCATED = 1024  # `max_digest_length` padrão: acima disso o texto vem cortado
+_SQL_TEXT_LIMIT = 1024  # `performance_schema_max_sql_text_length` padrão (QUERY_SAMPLE_TEXT)
+#: o limite do digest conta bytes de TOKENS, não do texto. O DIGEST_TEXT que o servidor monta
+#: de volta pode parar abaixo do limite (visto no 8.0.42: 992 bytes com limite 1024, terminando em
+#: "AS" e sem "..."). Abaixo desta fração do limite o texto não pode ter enchido o limite.
+DIGEST_CUT_RATIO = 0.8
+#: o tamanho máximo do texto inteiro trazido de uma sessão em execução
+FULL_SQL_MAX_CHARS = 100_000
 
 
 class TableRef(TypedDict):
@@ -79,6 +86,34 @@ class HeavyQuery(TypedDict):
     #: identificador da consulta no servidor (MySQL DIGEST, PostgreSQL queryid); None quando o
     #: servidor não diz ou o ponto vem de um snapshot antigo
     digest: str | None
+    #: MySQL: o exemplo com valores também veio cortado
+    #: (performance_schema_max_sql_text_length)
+    sample_truncated: NotRequired[bool]
+    #: MySQL: o texto inteiro, com valores reais, quando o normalizado veio cortado e o app
+    #: achou a consulta inteira: "running" (uma sessão a executa agora; vem de
+    #: information_schema.PROCESSLIST), "sample" (o exemplo com valores não foi cortado) ou
+    #: "saved" (guardado no arquivo local numa leitura anterior)
+    full_sql: NotRequired[str | None]
+    full_sql_source: NotRequired[str | None]
+    #: "saved": quando o app pegou o texto (ISO 8601 UTC)
+    full_sql_seen_at: NotRequired[str | None]
+
+
+class RememberedText(TypedDict):
+    """Texto inteiro guardado no arquivo local numa leitura anterior."""
+
+    sql: str
+    #: quando o app pegou o texto (ISO 8601 UTC)
+    seen_at: str
+
+
+class TextLimits(TypedDict):
+    """Limites do servidor que cortam o texto das consultas (MySQL), em bytes."""
+
+    #: LEAST(max_digest_length, performance_schema_max_digest_length): o texto normalizado
+    digest: int
+    #: performance_schema_max_sql_text_length: o exemplo com valores
+    sql_text: int
 
 
 class HeavyQueriesResult(TypedDict):
@@ -96,6 +131,10 @@ class HeavyQueriesResult(TypedDict):
     sort: str
     limit: int
     table: str | None
+    #: filtro de banco/schema inteiro: a consulta roda nele ou cita tabela dele
+    schema: str | None
+    #: bancos/schemas que aparecem nas consultas lidas, para o seletor
+    schemas: list[str]
     include_system: bool
     #: sempre True: os contadores são acumulados, não por horário
     accumulated: bool
@@ -108,6 +147,8 @@ class HeavyQueriesResult(TypedDict):
     #: consultas cujo texto o usuário não pode ver (PostgreSQL)
     hidden: int
     queries: list[HeavyQuery]
+    #: MySQL: os limites que cortam o texto, para dizer o que aumentar
+    text_limits: NotRequired[TextLimits | None]
 
 
 def _iso(moment: dt.datetime | None) -> str | None:
@@ -150,6 +191,31 @@ def parse_table_filter(value: str | None) -> tuple[str, str] | None:
     return "", text
 
 
+def parse_schema_filter(value: str | None) -> str | None:
+    """`sql_devnegocios` -> "sql_devnegocios"; `shop.` ou `shop.*` -> "shop"; vazio -> None."""
+    text = (value or "").strip().strip('`"').strip()
+    text = text.removesuffix(".*").removesuffix(".").strip('`"').strip()
+    return text or None
+
+
+def in_schema(query: HeavyQuery, schema: str) -> bool:
+    """A consulta roda no banco/schema (coluna Banco / schema) ou cita tabela dele."""
+    wanted = schema.lower()
+    if query["schema"].lower() == wanted:
+        return True
+    return any(ref["schema"].lower() == wanted for ref in query["tables"])
+
+
+def schemas_of(items: list[HeavyQuery]) -> list[str]:
+    """Os bancos/schemas das consultas e das tabelas citadas, sem repetir, em ordem alfabética."""
+    found: dict[str, str] = {}
+    for item in items:
+        for name in (item.get("schema", ""), *(ref["schema"] for ref in item["tables"])):
+            if name and name.lower() not in found:
+                found[name.lower()] = name
+    return sorted(found.values(), key=str.lower)
+
+
 def _matches(tables: list[TableRef], wanted: tuple[str, str]) -> bool:
     schema, name = wanted
     for found in tables:
@@ -188,6 +254,8 @@ def _empty(  # noqa: PLR0913, PLR0917
         "sort": params["sort"],
         "limit": params["limit"],
         "table": params["table"],
+        "schema": params["schema"],
+        "schemas": [],
         "include_system": params["include_system"],
         "accumulated": True,
         "rows_read_kind": "blocks" if engine == "postgresql" else "rows_examined",
@@ -199,8 +267,14 @@ def _empty(  # noqa: PLR0913, PLR0917
 
 
 def _finish(
-    result: HeavyQueriesResult, items: list[HeavyQuery], wanted: tuple[str, str] | None
+    result: HeavyQueriesResult,
+    items: list[HeavyQuery],
+    wanted: tuple[str, str] | None,
+    schema: str | None = None,
 ) -> HeavyQueriesResult:
+    result["schemas"] = schemas_of(items)
+    if schema:
+        items = [q for q in items if in_schema(q, schema)]
     if wanted:
         items = [q for q in items if _matches(q["tables"], wanted)]
     result["matched"] = len(items)
@@ -297,7 +371,7 @@ def _read_postgres(
                 "digest": _text(extra[0]) if extra and extra[0] is not None else None,
             }
         )
-    return _finish(result, items, params["wanted"])
+    return _finish(result, items, params["wanted"], params["schema"])
 
 
 # --- MySQL ---------------------------------------------------------------------------------------
@@ -317,7 +391,9 @@ def _mysql_digest_sql(sort: str) -> str:
     return f"""
 SELECT SCHEMA_NAME, DIGEST_TEXT, QUERY_SAMPLE_TEXT, COUNT_STAR, SUM_TIMER_WAIT, AVG_TIMER_WAIT,
        MAX_TIMER_WAIT, SUM_ROWS_SENT, SUM_ROWS_EXAMINED, SUM_NO_INDEX_USED,
-       UNIX_TIMESTAMP(FIRST_SEEN), UNIX_TIMESTAMP(LAST_SEEN), DIGEST
+       UNIX_TIMESTAMP(FIRST_SEEN), UNIX_TIMESTAMP(LAST_SEEN), DIGEST,
+       LEAST(@@max_digest_length, @@performance_schema_max_digest_length),
+       @@performance_schema_max_sql_text_length
 FROM performance_schema.events_statements_summary_by_digest
 WHERE DIGEST_TEXT IS NOT NULL
 ORDER BY {_MY_ORDER[sort]} DESC, COUNT_STAR DESC LIMIT {MAX_CANDIDATES}
@@ -326,6 +402,115 @@ ORDER BY {_MY_ORDER[sort]} DESC, COUNT_STAR DESC LIMIT {MAX_CANDIDATES}
 
 def _ms(picoseconds: Any) -> float:
     return _float(_int(picoseconds) / 1e9)
+
+
+def digest_maybe_cut(sql: str, limit: int = _DIGEST_TRUNCATED) -> bool:
+    """O texto normalizado do MySQL pode ter parado no limite do digest.
+
+    O limite (`max_digest_length`, `performance_schema_max_digest_length`) conta bytes de tokens,
+    não do texto, e o servidor não marca o corte: o texto pode parar abaixo do limite e no meio
+    da consulta. Daí a margem de `DIGEST_CUT_RATIO`.
+    """
+    return len(sql.encode("utf-8")) >= DIGEST_CUT_RATIO * (limit or _DIGEST_TRUNCATED)
+
+
+def sample_cut(sample: str, limit: int = _SQL_TEXT_LIMIT) -> bool:
+    """O exemplo com valores parou em `performance_schema_max_sql_text_length` (fim "...")."""
+    size = len(sample.encode("utf-8"))
+    # o "..." entra dentro do limite; um caractere de vários bytes pode sobrar antes dele
+    return sample.endswith("...") and size >= (limit or _SQL_TEXT_LIMIT) - 4
+
+
+def _same_text(a: str, b: str) -> bool:
+    # import aqui: o pacote tracking importa este módulo (import circular no topo)
+    from dbcheckup.tracking.textnorm import normalize  # noqa: PLC0415
+
+    return normalize(a) == normalize(b)
+
+
+def _starts_like(full: str, cut: str) -> bool:
+    """`full` é a consulta inteira de que `cut` (normalizado e cortado) é o começo."""
+    from dbcheckup.tracking.textnorm import TAIL_DROP, normalize  # noqa: PLC0415
+
+    head = normalize(cut)[:-TAIL_DROP]
+    return bool(head) and normalize(full).startswith(head)
+
+
+def _cut_state(
+    sql: str, sample: str, digest_limit: int, sql_limit: int
+) -> tuple[bool, bool, str | None]:
+    """Se o texto normalizado veio cortado e, quando der, o texto inteiro pelo exemplo."""
+    sample_truncated = bool(sample) and sample_cut(sample, sql_limit)
+    truncated = digest_maybe_cut(sql, digest_limit)
+    full: str | None = None
+    if truncated and sample and not sample_truncated:
+        # o exemplo está inteiro: se for maior que o normalizado, é ele a consulta inteira
+        if _same_text(sample, sql):
+            truncated = False
+        else:
+            full = sample
+    return truncated, sample_truncated, full
+
+
+_MY_RUNNING_DIGESTS = """
+SELECT ec.DIGEST, t.PROCESSLIST_ID
+FROM performance_schema.events_statements_current ec
+JOIN performance_schema.threads t ON t.THREAD_ID = ec.THREAD_ID
+WHERE ec.END_EVENT_ID IS NULL AND ec.DIGEST IS NOT NULL AND t.PROCESSLIST_ID IS NOT NULL
+"""
+_MY_PROCESSLIST = (
+    "SELECT id, LEFT(info, {chars}) FROM information_schema.processlist WHERE id IN ({ids})"
+)
+
+
+def _running_full_text(session: Session, items: list[HeavyQuery]) -> None:
+    """Traz o texto inteiro das consultas cortadas que alguma sessão executa agora.
+
+    O performance_schema guarda o digest da consulta em execução; com ele se acha a sessão, e
+    `information_schema.PROCESSLIST.INFO` traz o texto inteiro dela. Se a
+    consulta não estiver rodando no momento da leitura, fica o texto cortado.
+    """
+    wanted = {
+        q["digest"]: q for q in items if q["truncated"] and not q.get("full_sql") and q["digest"]
+    }
+    if not wanted:
+        return
+    try:
+        running = [
+            (_text(r[0]), int(r[1]))
+            for r in session.fetch_all(_MY_RUNNING_DIGESTS)
+            if _text(r[0]) in wanted
+        ]
+        if not running:
+            return
+        ids = ", ".join(sorted({str(pid) for _, pid in running}))
+        sql = _MY_PROCESSLIST.format(chars=FULL_SQL_MAX_CHARS, ids=ids)
+        texts = {int(r[0]): _text(r[1]) for r in session.fetch_all(sql) if r[1] is not None}
+    except DbAccessError:
+        return  # sem permissão ou sem a tabela: fica o texto cortado
+    for digest, pid in running:
+        query, text = wanted[digest], texts.get(pid, "")
+        # a sessão pode ter passado para outra consulta entre as duas leituras
+        longer = len(text) > max(len(query["sql"]), len(query.get("full_sql") or ""))
+        if longer and _starts_like(text, query["sql"]):
+            query["full_sql"], query["full_sql_source"] = text, "running"
+
+
+def _remembered_full_text(items: list[HeavyQuery], saved: dict[str, RememberedText]) -> None:
+    """O texto inteiro guardado numa leitura anterior, para quem segue cortado agora."""
+    for q in items:
+        found = saved.get(q["digest"] or "") if q["truncated"] and not q.get("full_sql") else None
+        if found and len(found["sql"]) > len(q["sql"]) and _starts_like(found["sql"], q["sql"]):
+            q["full_sql"], q["full_sql_source"] = found["sql"], "saved"
+            q["full_sql_seen_at"] = found["seen_at"]
+
+
+def _with_full_tables(items: list[HeavyQuery]) -> None:
+    """As tabelas lidas do texto inteiro, quando o cortado parou antes do FROM."""
+    for q in items:
+        full = q.get("full_sql")
+        if full:
+            q["tables"] = _tables(full)
 
 
 def _read_mysql(session: Session, now: dt.datetime, params: dict[str, Any]) -> HeavyQueriesResult:
@@ -349,6 +534,7 @@ def _read_mysql(session: Session, now: dt.datetime, params: dict[str, Any]) -> H
     result["candidates"] = len(rows)
     first: dt.datetime | None = None
     items: list[HeavyQuery] = []
+    limits: dict[str, int] = {}
     for row in rows:
         (
             schema_name,
@@ -371,6 +557,14 @@ def _read_mysql(session: Session, now: dt.datetime, params: dict[str, Any]) -> H
             for s in (first_seen, last_seen)
         ]
         digest_id = _text(extra[0]) if extra and extra[0] is not None else None
+        # o texto normalizado para no limite efetivo do servidor (o menor dos dois), não
+        # sempre em 1024: quem aumentou o limite não vê mais o aviso à toa
+        digest_limit = _int(extra[1]) if len(extra) > 1 and extra[1] is not None else 0
+        digest_limit = digest_limit or _DIGEST_TRUNCATED
+        sql_limit = _int(extra[2]) if len(extra) > 2 and extra[2] is not None else 0  # noqa: PLR2004
+        sql_limit = sql_limit or _SQL_TEXT_LIMIT
+        limits = {"digest": digest_limit, "sql_text": sql_limit}
+        truncated, sample_truncated, full = _cut_state(sql, _text(sample), digest_limit, sql_limit)
         if moments[0] is not None:
             first = moments[0] if first is None else min(first, moments[0])
         if not params["include_system"] and (
@@ -393,15 +587,23 @@ def _read_mysql(session: Session, now: dt.datetime, params: dict[str, Any]) -> H
                 "rows_read": _int(examined),
                 "no_index_calls": _int(no_index),
                 "tables": _tables(sql),
-                "truncated": len(sql) >= _DIGEST_TRUNCATED,
                 "first_seen": _iso(moments[0]),
                 "last_seen": _iso(moments[1]),
                 "hint": None,
                 "digest": digest_id,
+                "truncated": truncated,
+                "sample_truncated": sample_truncated,
+                "full_sql": full,
+                "full_sql_source": "sample" if full else None,
             }
         )
     result["since"] = _iso(first)
-    return _finish(result, items, params["wanted"])
+    if limits:
+        result["text_limits"] = {"digest": limits["digest"], "sql_text": limits["sql_text"]}
+    _running_full_text(session, items)
+    _remembered_full_text(items, params["saved"])
+    _with_full_tables(items)
+    return _finish(result, items, params["wanted"], params["schema"])
 
 
 def read_heavy_queries(  # noqa: PLR0913
@@ -412,8 +614,12 @@ def read_heavy_queries(  # noqa: PLR0913
     table: str | None = None,
     include_system: bool = False,
     now: dt.datetime | None = None,
+    schema: str | None = None,
+    saved: dict[str, RememberedText] | None = None,
 ) -> HeavyQueriesResult:
-    """As top `limit` consultas por `sort`, de todo o servidor ou só as que citam `table`."""
+    """As top `limit` consultas por `sort`, de todo o servidor, de um banco/schema inteiro
+    (`schema`) ou só as que citam `table`. `saved`: textos inteiros guardados no arquivo
+    local, por digest, para as consultas que o MySQL só tem cortadas."""
     if not session.read_only:
         raise NotReadOnlyError("A leitura das consultas pesadas só roda em sessão somente leitura.")
     if sort not in SORTS:
@@ -423,8 +629,10 @@ def read_heavy_queries(  # noqa: PLR0913
         "sort": sort,
         "limit": max(1, min(int(limit), MAX_LIMIT)),
         "table": table.strip() if table and table.strip() else None,
+        "schema": parse_schema_filter(schema),
         "include_system": include_system,
         "wanted": wanted,
+        "saved": saved or {},
     }
     now = now or dt.datetime.now(dt.UTC)
     if session.server_version.engine == "mysql":

@@ -5,7 +5,7 @@ import type { AuditReadinessResult, AuditRolloutItem, AuditRolloutResult, Connec
 import { bindText, t } from "../i18n";
 import { openDialog } from "./dialog";
 import { el } from "./dom";
-import { withExecution } from "./execution-panel";
+import { runExecution } from "./execution-panel";
 import { commandList, errorText } from "./finding-actions";
 import { icon } from "./icons";
 import { showToast } from "./toast";
@@ -171,6 +171,7 @@ export function createAuditRollout(client: BridgeClient, deps: AuditRolloutDeps)
       });
       if (answer === null) return 0;
       busy = true;
+      minimizedRun = false;
       let done = 0;
       let failure: string | null = null;
       try {
@@ -200,13 +201,26 @@ export function createAuditRollout(client: BridgeClient, deps: AuditRolloutDeps)
     },
   };
 
+  let minimizedRun = false;
+
   /** Roda um item: FindingRun, `null` se desistiu da senha, ou o texto do erro. */
   async function runItem(id: number, record: ConnectionRecord, item: AuditRolloutItem): Promise<FindingRun | string | null> {
     const args = { id, statements: item.statements, rule_id: `audit.rollout:${item.id}`, confirmed: true };
     const title = t("findingRun.executing", { name: record.name });
     let password = deps.password();
-    const call = (): ReturnType<typeof client.call<"findings.run">> =>
-      withExecution(client, title, (run_id) => client.call("findings.run", { ...args, ...(password === undefined ? {} : { password }), run_id }), deps.host);
+    // minimizou um passo: os próximos já começam na bandeja
+    const call = async (): Promise<Awaited<ReturnType<typeof client.call<"findings.run">>>> => {
+      const run = await runExecution(
+        client,
+        title,
+        (run_id) => client.call("findings.run", { ...args, ...(password === undefined ? {} : { password }), run_id }),
+        deps.host,
+        { startMinimized: minimizedRun },
+      );
+      minimizedRun = run.minimized;
+      run.dismiss();
+      return run.value;
+    };
     let res = await call();
     if (!res.ok && res.error.code === "password_required") {
       const asked = await deps.askPassword(record);

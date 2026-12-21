@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ProgressInfo } from "../bridge/commands";
 import { setLanguage } from "../i18n";
 import { expectOnlyLanguageTexts, fakeClient } from "../test/helpers";
-import { showExecution, withExecution } from "./execution-panel";
+import { runExecution, showExecution, withExecution } from "./execution-panel";
+import { showToast } from "./toast";
 
 afterEach(() => {
   setLanguage("pt");
@@ -95,5 +96,125 @@ describe("janela de executando", () => {
     expect(result).toBe(7);
     expect(seen).toBe(true);
     expect(document.querySelector(".execution-panel")).toBeNull();
+  });
+});
+
+describe("janela de executando minimizável", () => {
+  const click = (selector: string) => document.querySelector<HTMLElement>(selector)?.click();
+
+  it("minimizar (botão ou Esc) leva para a bandeja com o nome e o tempo; Abrir devolve a janela", async () => {
+    const { client } = fakeClient({ "progress.get": () => ({ ok: true, result: info() }) });
+    const handle = showExecution(client, "Executando VACUUM em Loja", "x");
+    await wait(20);
+    click('[data-action="hide-execution"]');
+    expect(handle.minimized).toBe(true);
+    expect(document.querySelector("dialog[open]")).toBeNull();
+    const item = document.querySelector(".task-dock-item");
+    expect(item?.querySelector(".task-dock-title")?.textContent).toBe("Executando VACUUM em Loja");
+    expect(item?.querySelector(".task-dock-detail")?.textContent).toMatch(/\d s$/);
+    expect(item?.querySelector(".progress-spinner")).not.toBeNull();
+    click('[data-action="task-dock-open"]');
+    expect(document.querySelector("dialog[open] .execution-panel")).not.toBeNull();
+    expect(document.querySelector(".task-dock")).toBeNull(); // bandeja vazia some
+    // Esc (pedido de fechar do navegador) também minimiza
+    document.querySelector("dialog[open]")?.dispatchEvent(new Event("close"));
+    expect(document.querySelector(".task-dock-item")).not.toBeNull();
+    handle.stop();
+    expect(document.querySelector(".task-dock")).toBeNull();
+  });
+
+  it("com andamento do banco, a bandeja mostra a barra e o comando atual", async () => {
+    const db = { source: "pg_stat_progress_vacuum", phase: "scanning heap", done: 250, total: 1000, percent: 25 };
+    const { client } = fakeClient({ "progress.get": () => ({ ok: true, result: info({ db }) }) });
+    const handle = showExecution(client, "t", "x");
+    await wait(20);
+    click('[data-action="hide-execution"]');
+    await wait(400);
+    const item = document.querySelector(".task-dock-item");
+    expect(item?.querySelector(".progress-bar")?.getAttribute("aria-valuenow")).toBe("25");
+    expect(item?.querySelector(".task-dock-detail")?.textContent).toContain("Comando 1 de 2");
+    handle.stop();
+  });
+
+  it("terminou minimizada: o item vira Concluído/Terminou com erro e o resultado abre só pelo Ver resultado", async () => {
+    const { client } = fakeClient({});
+    let opened = 0;
+    const run = await runExecution(client, "t", async () => {
+      click('[data-action="hide-execution"]');
+      return 1;
+    });
+    expect(run.minimized).toBe(true);
+    run.show(false, () => opened++);
+    expect(opened).toBe(0);
+    const item = document.querySelector<HTMLElement>(".task-dock-item");
+    expect(item?.dataset.status).toBe("failed");
+    expect(item?.textContent).toContain("Terminou com erro");
+    expect(item?.querySelector(".progress-spinner")?.hasAttribute("hidden")).toBe(true);
+    click('[data-action="task-dock-open"]');
+    expect(opened).toBe(1);
+    expect(document.querySelector(".task-dock")).toBeNull();
+  });
+
+  it("aberta, o resultado aparece na hora e nada fica na bandeja", async () => {
+    const { client } = fakeClient({});
+    let opened = 0;
+    const run = await runExecution(client, "t", async () => 1);
+    run.show(true, () => opened++);
+    expect(opened).toBe(1);
+    expect(document.querySelector(".task-dock")).toBeNull();
+  });
+
+  it("o item concluído pode ser tirado da lista", async () => {
+    const { client } = fakeClient({});
+    const run = await runExecution(client, "t", async () => {
+      click('[data-action="hide-execution"]');
+      return 1;
+    });
+    run.show(true, () => undefined);
+    expect(document.querySelector(".task-dock-item")?.textContent).toContain("Concluído");
+    click('[data-action="task-dock-close"]');
+    expect(document.querySelector(".task-dock")).toBeNull();
+  });
+
+  it("um passo seguinte pode começar já minimizado; withExecution não deixa nada na bandeja", async () => {
+    const { client } = fakeClient({});
+    let open: boolean | null = null;
+    await withExecution(
+      client,
+      "t",
+      async () => {
+        open = document.querySelector("dialog[open]") !== null;
+        expect(document.querySelector(".task-dock-item")).not.toBeNull();
+        return 1;
+      },
+      undefined,
+      { startMinimized: true },
+    );
+    expect(open).toBe(false);
+    expect(document.querySelector(".task-dock")).toBeNull();
+  });
+
+  it("textos da bandeja só no idioma da tela", async () => {
+    const { client } = fakeClient({ "progress.get": () => ({ ok: true, result: info() }) });
+    const handle = showExecution(client, "t", "x");
+    await wait(20);
+    click('[data-action="hide-execution"]');
+    setLanguage("en");
+    expect(document.querySelector(".task-dock-open")?.textContent).toBe("Open");
+    expectOnlyLanguageTexts(document.querySelector(".task-dock") as Element);
+    handle.stop();
+  });
+
+  it("os avisos sobem para ficar acima da bandeja", async () => {
+    const { client } = fakeClient({});
+    const handle = showExecution(client, "t", null);
+    click('[data-action="hide-execution"]');
+    const dock = document.querySelector<HTMLElement>(".task-dock");
+    if (dock) dock.getBoundingClientRect = () => ({ height: 90 }) as DOMRect;
+    const close = showToast("oi");
+    const toast = document.querySelector<HTMLElement>(".toast");
+    expect(toast?.style.getPropertyValue("--toast-bottom")).toBe("114px"); // 16 + 90 + 8
+    close();
+    handle.stop();
   });
 });

@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-from typing import Any, NotRequired, TypedDict, cast
+from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from dbcheckup import APP_NAME, __version__
 from dbcheckup.access.clone import ClonePlan, read_clone_plan
@@ -127,6 +127,7 @@ from dbcheckup.inventory import (
 )
 from dbcheckup.limits import (
     COUNTERS_MIN_AGE_DAYS,
+    EDITOR_TIMEOUT_S,
     SESSION_DURATION_MARGIN_PCT,
     LimitError,
     LimitsStore,
@@ -167,6 +168,7 @@ from dbcheckup.queries import (
     MAX_LIMIT,
     SORTS,
     CompareResult,
+    FullTextStore,
     HeavyQueriesResult,
     SnapshotInfo,
     SnapshotStore,
@@ -615,7 +617,19 @@ def _live_opener(base: ConnectionParams) -> SessionOpener:
 
 
 def _drop_connection(id: int, detail: str) -> BridgeError:
-    """O banco derrubou a sessão do app: desliga a conexão e devolve o erro para a interface."""
+    """O banco derrubou a sessão do app no meio de um comando.
+
+    O app abre outra sessão com a senha em memória e avisa para rodar de novo
+    (`reconnected`, a conexão segue ligada). Só quando nem isso dá (servidor fora, senha trocada)
+    desliga a conexão e devolve `connection_lost` para a interface pedir para conectar.
+    """
+    live = live_connections().get(id)
+    if live is not None and live.revive():
+        return BridgeError(
+            ErrorKind.RECONNECTED,
+            DbAccessError(ErrorKind.RECONNECTED).message,
+            {"id": id, "detail": detail},
+        )
     live_connections().drop(id, detail)
     sampler_manager().stop(id)
     listener_manager().stop_connection(id)
@@ -1494,6 +1508,48 @@ def _cached_session_limits(id: int, password: str | None, session: Session) -> S
     return found
 
 
+#: limite do app que serve de referência quando o servidor não limita a sessão no estado
+#: (sessão parada não tem um: sem wait_timeout/idle_session_timeout ela continua de fora)
+SESSION_APP_REFERENCES: dict[str, str] = {
+    "active": "long_query_seconds",
+    "idle_in_transaction": "idle_in_tx_seconds",
+}
+
+
+def with_app_references(
+    limits: SessionLimits | None, values: dict[str, float], language: str
+) -> SessionLimits | None:
+    """Completa os estados sem limite no servidor com o limite do app equivalente.
+
+    O limite do servidor, quando existe, continua valendo; o do app só entra no lugar do "sem
+    limite", com o nome que ele tem em Configurações para a tela dizer de onde veio.
+    """
+    if limits is None:
+        return None
+    params = {p["id"]: p for p in all_limit_params()}
+    out: SessionLimits = {
+        "active": limits["active"],
+        "idle": limits["idle"],
+        "idle_in_transaction": limits["idle_in_transaction"],
+    }
+    for state, param_id in SESSION_APP_REFERENCES.items():
+        key = cast(Literal["active", "idle_in_transaction"], state)
+        limit = out[key]
+        if limit is not None and limit["seconds"] is not None:
+            continue
+        param = params.get(param_id)
+        seconds = values.get(param_id, float(param["default"]) if param else 0.0)
+        if param is None or seconds <= 0:
+            continue
+        label = param["label"]["en" if language == "en" else "pt"]
+        out[key] = {
+            "name": limit["name"] if limit is not None else "",
+            "seconds": None,
+            "app_reference": {"param": param_id, "label": label, "seconds": float(seconds)},
+        }
+    return out
+
+
 @registry.command("clients.list")
 def clients_list(id: int, password: str | None = None) -> ClientsResult:
     """Sessões conectadas agora, mais os achados da área `clients` (ligados pela coluna `pid`)."""
@@ -1508,7 +1564,9 @@ def clients_list(id: int, password: str | None = None) -> ClientsResult:
             session["own"] = session["pid"] in own
         rules = [r for r in ctx["rules"] if r["area"] == "clients"]
         result = run_rules(ctx["session"], rules, language=ctx["language"], limits=ctx["limits"])
-        session_limits = _cached_session_limits(id, password, ctx["session"])
+        session_limits = with_app_references(
+            _cached_session_limits(id, password, ctx["session"]), ctx["limits"], ctx["language"]
+        )
         margin = float(ctx["limits"].get(SESSION_DURATION_MARGIN_PCT, 20))
     return {
         "connection": connection_store().get(id),
@@ -1826,17 +1884,29 @@ def queries_top(  # noqa: PLR0913, PLR0917
     table: str | None = None,
     include_system: bool = False,
     password: str | None = None,
+    schema: str | None = None,
 ) -> HeavyQueriesResult:
-    """As top N consultas mais pesadas (acumulado desde o reset das estatísticas), com filtro."""
+    """As top N consultas mais pesadas (acumulado desde o reset das estatísticas), com filtro de
+    tabela e de banco/schema inteiro."""
     if sort not in SORTS:
         raise BridgeError("invalid_params", f"ordenação desconhecida: {sort}")
+    texts = FullTextStore(get_database(), id)
     with _diagnostic_session(id, password) as ctx:
         try:
-            return read_heavy_queries(
-                ctx["session"], sort=sort, limit=limit, table=table, include_system=include_system
+            result = read_heavy_queries(
+                ctx["session"],
+                sort=sort,
+                limit=limit,
+                table=table,
+                include_system=include_system,
+                schema=schema,
+                saved=texts.load() if ctx["session"].server_version.engine == "mysql" else None,
             )
         except DbAccessError as exc:
             raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    # o texto inteiro pego agora fica guardado para quando o servidor só tiver o começo
+    texts.save(result["queries"])
+    return result
 
 
 @registry.command("queries.snapshot")
@@ -1876,6 +1946,7 @@ def queries_compare(  # noqa: PLR0913, PLR0917
     limit: int = DEFAULT_LIMIT,
     table: str | None = None,
     password: str | None = None,
+    schema: str | None = None,
 ) -> CompareResult:
     """O que mais pesou entre um snapshot e outro (ou agora, com `to_id` vazio)."""
     if sort not in SORTS:
@@ -1904,7 +1975,16 @@ def queries_compare(  # noqa: PLR0913, PLR0917
             )
         after = live_point(live)
         engine = live["engine"]
-    return compare(engine, before, after, to_now=to_id is None, sort=sort, limit=limit, table=table)
+    return compare(
+        engine,
+        before,
+        after,
+        to_now=to_id is None,
+        sort=sort,
+        limit=limit,
+        table=table,
+        schema=schema,
+    )
 
 
 # --- Acompanhar consulta -------------------------------------------------------
@@ -3723,8 +3803,12 @@ def findings_run(
 EDITOR_SLOT = "editor"
 # com o modo seguro desligado o editor usa outra sessão, que pode escrever
 EDITOR_WRITE_SLOT = "editor-write"
-# o editor roda o que o usuário escreveu: mais tempo que as leituras do diagnóstico (15 s)
+# o editor roda o que o usuário escreveu: mais tempo que as leituras do diagnóstico (15 s).
+# o editor usa o limite de Configurações (editor_timeout_s); este fica para a leitura da
+# estrutura da grade editável e para gravar a edição rápida
 EDITOR_TIMEOUT_MS = 60_000
+#: tempo limite da sessão curta que manda parar o comando do editor
+EDITOR_CANCEL_TIMEOUT_MS = 5_000
 MAX_EDITOR_STATEMENTS = 100
 
 
@@ -3732,6 +3816,8 @@ class EditorRunResult(TypedDict):
     results: list[StatementResult]
     duration_ms: int
     stopped: bool
+    # o usuário apertou Parar
+    cancelled: bool
     read_only: bool
     max_rows: int
 
@@ -3790,8 +3876,9 @@ def editor_run(
             {"statements": [items[i] for i in writes], "indexes": writes},
         )
     slot = EDITOR_SLOT if safe else EDITOR_WRITE_SLOT
+    timeout_ms = editor_timeout_ms(id)
     try:
-        with live.using(slot, read_only=safe, timeout_ms=EDITOR_TIMEOUT_MS) as session:
+        with live.using(slot, read_only=safe, timeout_ms=timeout_ms) as session:
             run = run_statements(
                 cast(CommandSession, session),
                 items,
@@ -3820,6 +3907,61 @@ def editor_run(
             duration_ms=run["duration_ms"],
         )
     return {**run, "read_only": safe, "max_rows": max_rows}
+
+
+def editor_timeout_ms(id: int) -> int:
+    """Tempo limite do editor SQL desta conexão em ms; 0 = o app não impõe limite."""
+    params = [p for p in app_params() if p["id"] == EDITOR_TIMEOUT_S]
+    value = limits_store().effective(params, id)[EDITOR_TIMEOUT_S]["value"]
+    return max(0, int(value * 1000))
+
+
+class EditorCancelResult(TypedDict):
+    #: pedidos de parar enviados ao banco (um por comando rodando no editor)
+    sent: int
+
+
+def _cancel_sql(engine: str, pid: int) -> str:
+    if engine == "postgresql":
+        return f"SELECT pg_cancel_backend({int(pid)})"
+    return f"KILL QUERY {int(pid)}"
+
+
+@registry.command("editor.cancel")
+def editor_cancel(id: int, run_id: str | None = None) -> EditorCancelResult:
+    """Botão Parar do editor SQL: para o comando que está rodando.
+
+    Os comandos seguintes da mesma execução não vão ao banco (`run_id`), e o que está rodando
+    recebe `KILL QUERY` (MySQL) ou `pg_cancel_backend` (PostgreSQL) por uma sessão curta, aberta
+    só para isso: a do editor está ocupada. A sessão do editor continua aberta.
+    """
+    if isinstance(run_id, str) and run_id:
+        progress.cancel(run_id)
+    with _connection_errors():
+        record = connection_store().get(id)
+    live = live_connections().get(id)
+    if live is None:
+        raise BridgeError("not_connected", "Conecte a conexão para usar o editor SQL.", {"id": id})
+    pids = [
+        pid
+        for session in live.busy_sessions((EDITOR_SLOT, EDITOR_WRITE_SLOT))
+        if isinstance(pid := getattr(session, "backend_pid", None), int)
+    ]
+    if not pids:
+        return {"sent": 0}
+    try:
+        killer = live.opener(live.password, True, EDITOR_CANCEL_TIMEOUT_MS)
+    except DbAccessError as exc:
+        raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    try:
+        for pid in pids:
+            killer.query(_cancel_sql(record["engine"], pid))
+    except DbAccessError as exc:
+        raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    finally:
+        killer.close()
+    _logger.info("editor da conexão %s: pedido de parar enviado (%s)", id, len(pids))
+    return {"sent": len(pids)}
 
 
 # --- Edição rápida na grade ------------------------------------------------------------

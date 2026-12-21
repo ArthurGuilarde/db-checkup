@@ -391,6 +391,9 @@ export function createLocksView(client: BridgeClient, deps: LocksDeps): LocksVie
           ? el("p", "diag-empty lock-none", icon(CircleCheck), bindText(el("span"), "locks.none"))
           : bindText(el("p", "diag-empty"), "diagnostics.noRules"),
       );
+    } else if (!tree.length && !holders && result.rules_run > result.errors.length) {
+      // uma regra falhou, mas as outras rodaram; diz o que elas viram sem prometer "tudo limpo"
+      parts.push(el("p", "diag-empty lock-partial", bindText(el("span"), "locks.nonePartial")));
     }
     output.replaceChildren(...parts);
     readTime = at;

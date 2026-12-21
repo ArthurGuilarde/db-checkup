@@ -43,7 +43,7 @@ def _kill(db: SampleDatabase, pid: int) -> None:
         session.close()
 
 
-def test_tabs_use_the_live_connection_and_detect_a_drop(any_db: SampleDatabase) -> None:
+def test_tabs_use_the_live_connection_and_survive_a_drop(any_db: SampleDatabase) -> None:
     api = BridgeApi()
     cid = _create(api, any_db)
     assert api.call("clients.list", {"id": cid})["error"]["code"] == "password_required"
@@ -60,17 +60,17 @@ def test_tabs_use_the_live_connection_and_detect_a_drop(any_db: SampleDatabase) 
     api.call("clients.list", {"id": cid})
     assert live.backend_pid == pid
 
+    # o banco derruba a sessão do app; ela é trocada por outra com a senha em
+    # memória, a tela é avisada para rodar de novo e a conexão segue ligada
     _kill(any_db, pid)
     res = api.call("clients.list", {"id": cid})
     assert res["ok"] is False
-    assert res["error"]["code"] == "connection_lost", res
-    assert api.call("connections.live")["result"]["live"] == []
-    assert api.call("clients.list", {"id": cid})["error"]["code"] == "password_required"
-
-    # conectar de novo volta a funcionar
-    assert api.call("connections.open", {"id": cid, "password": any_db.password})["ok"] is True
+    assert res["error"]["code"] == "reconnected", res
+    assert api.call("connections.live")["result"]["live"] == [cid]
     assert api.call("clients.list", {"id": cid})["ok"] is True
+    assert live.backend_pid not in (None, pid)
     api.call("connections.close", {"id": cid})
+    assert api.call("clients.list", {"id": cid})["error"]["code"] == "password_required"
 
 
 def test_restart_starts_disconnected(any_db: SampleDatabase) -> None:

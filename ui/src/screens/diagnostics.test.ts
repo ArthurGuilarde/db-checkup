@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionRecord } from "../bridge/commands";
 import { createLayout } from "../components/layout";
 import { setLanguage } from "../i18n";
-import { diagnosticsResult, exactRules, finding, tablesIndexesResult } from "../test/fixtures";
+import { clientSession, clientsResult, diagnosticsResult, exactRules, finding, tablesIndexesResult } from "../test/fixtures";
 import { fakeClient, type Handler } from "../test/helpers";
 import { createDiagnosticsScreen, renderResult } from "./diagnostics";
 
@@ -285,5 +285,77 @@ describe("conexão ativa global nas telas", () => {
     layout.main.replaceChildren(document.createElement("p"));
     layout.active.set(2);
     expect(layout.main.querySelector(".diag-card")).toBeNull();
+  });
+});
+
+describe("a Inspeção só muda pela aba visível", () => {
+  /** Sessões com a 4242 mais velha a cada leitura, como no servidor de verdade, e o Inventário. */
+  function setupTabs() {
+    let seconds = 3;
+    const env = setup({
+      "inventory.tables_indexes": () => ({ ok: true, result: tablesIndexesResult() }),
+      "clients.list": () => {
+        const result = clientsResult();
+        result.clients.sessions[0] = clientSession({ query_seconds: seconds++ });
+        return { ok: true, result };
+      },
+    });
+    document.body.append(env.layout.root);
+    env.screen.show(1, "clients");
+    return env;
+  }
+  const tab = (layout: ReturnType<typeof createLayout>, value: string): void =>
+    layout.main.querySelector<HTMLElement>(`[data-tab="${value}"]`)?.click();
+  const clickSession = (layout: ReturnType<typeof createLayout>, pid: string): void =>
+    layout.main.querySelector<HTMLElement>(`tr[data-pid="${pid}"] td:nth-child(2)`)?.click();
+  const clickTable = (layout: ReturnType<typeof createLayout>): void =>
+    layout.main.querySelector<HTMLElement>('.ti-table[data-kind="tables"] tbody tr td')?.click();
+
+  afterEach(() => document.body.replaceChildren());
+
+  it("a atualização de Sessões em segundo plano não troca a Inspeção aberta em outra aba", async () => {
+    const { layout, screen } = setupTabs();
+    await vi.waitFor(() => expect(layout.main.querySelector('tr[data-pid="4242"]')).not.toBeNull());
+    clickSession(layout, "4242");
+    expect(layout.panel.textContent).toContain("4242");
+    tab(layout, "tables-indexes");
+    await vi.waitFor(() => expect(layout.main.querySelector('.ti-table[data-kind="tables"] tbody tr')).not.toBeNull());
+    clickTable(layout);
+    const title = layout.panel.querySelector(".inspection-title")?.textContent ?? "";
+    expect(title).toMatch(/^public\./);
+    // Sessões segue lendo sozinha com a aba escondida
+    await screen.clients()?.refresh({ auto: true });
+    await screen.clients()?.refresh();
+    expect(layout.panel.querySelector(".inspection-title")?.textContent).toBe(title);
+    expect(layout.isPanelOpen()).toBe(true);
+  });
+
+  it("de volta a Sessões sem clicar, a leitura nova não põe a sessão antiga no lugar da Inspeção de outra aba", async () => {
+    const { layout, screen } = setupTabs();
+    await vi.waitFor(() => expect(layout.main.querySelector('tr[data-pid="4242"]')).not.toBeNull());
+    clickSession(layout, "4242");
+    tab(layout, "tables-indexes");
+    await vi.waitFor(() => expect(layout.main.querySelector('.ti-table[data-kind="tables"] tbody tr')).not.toBeNull());
+    clickTable(layout);
+    const title = layout.panel.querySelector(".inspection-title")?.textContent ?? "";
+    tab(layout, "clients");
+    await screen.clients()?.refresh({ auto: true });
+    expect(layout.panel.querySelector(".inspection-title")?.textContent).toBe(title);
+    // o clique na aba visível troca, como sempre
+    clickSession(layout, "4242");
+    expect(layout.panel.textContent).toContain("4242");
+  });
+
+  it("a Inspeção da própria aba visível segue mostrando a leitura mais nova", async () => {
+    const { layout, screen } = setupTabs();
+    await vi.waitFor(() => expect(layout.main.querySelector('tr[data-pid="4242"]')).not.toBeNull());
+    clickSession(layout, "4242");
+    const before = layout.panel.querySelector(".inspection")?.textContent ?? "";
+    layout.setPanelOpen(false);
+    await screen.clients()?.refresh({ auto: true });
+    const after = layout.panel.querySelector(".inspection")?.textContent ?? "";
+    expect(after).toContain("4242");
+    expect(after).not.toBe(before);
+    expect(layout.isPanelOpen()).toBe(false);
   });
 });

@@ -1,8 +1,9 @@
-import type { BridgeClient } from "../bridge/client";
-import type { AccessRole, ClonePlan, CloneWarning, ConnectionRecord, Engine, InterventionParams } from "../bridge/commands";
+import type { BridgeClient, BridgeResult } from "../bridge/client";
+import type { AccessRole, ClonePlan, InterventionPreview, CloneWarning, ConnectionRecord, Engine, InterventionParams } from "../bridge/commands";
 import { t, type MessageKey } from "../i18n";
 import { openDialog } from "./dialog";
 import { el } from "./dom";
+import { showExecution } from "./execution-panel";
 import { createSqlBlock } from "./sql-block";
 import { showToast } from "./toast";
 
@@ -78,26 +79,6 @@ function messageOf(error: { code: string; message: string }): string {
   return known === `interventions.errors.${error.code}` ? error.message : known;
 }
 
-function progressPanel(host: HTMLElement, title: string): { update(n: number, total: number, sql: string): void; close(): void } {
-  const spinner = el("span", "progress-spinner");
-  spinner.setAttribute("aria-hidden", "true");
-  const label = el("p", "am-clone-progress-label");
-  const command = createSqlBlock({ sql: "", expanded: true, className: "intervention-sql execution-command" });
-  const form = el("div", "dialog execution-panel am-clone-progress", el("h2", undefined, title), el("div", "progress-head", spinner, label), command.root);
-  form.setAttribute("role", "dialog");
-  form.setAttribute("aria-modal", "true");
-  form.setAttribute("aria-live", "polite");
-  const overlay = el("div", "overlay", form);
-  host.append(overlay);
-  return {
-    update(n, total, sql) {
-      label.textContent = t("accessMatrix.clone.progress", { n: String(n), total: String(total) });
-      command.setSql(sql);
-    },
-    close: () => overlay.remove(),
-  };
-}
-
 /** Escolha do destino. Devolve o destino, ou null se cancelou (ou não há para quem clonar). */
 async function askTarget(client: BridgeClient, deps: CloneDeps): Promise<CloneTarget | null> {
   const { connection, subject, engine } = deps;
@@ -140,12 +121,41 @@ export async function cloneFlow(client: BridgeClient, deps: CloneDeps): Promise<
   const mysql = engine === "mysql";
   const sourceLabel = mysql ? `${subject.name}@${subject.host ?? ""}` : subject.name;
   const targetLabel = target.label;
-  const res = await client.call("access.clone_plan", {
-    id: connection.id,
-    source: subject.name,
-    target: target.name,
-    ...(mysql ? { source_host: subject.host ?? "", target_host: target.host } : {}),
+  const names = { source: sourceLabel, target: targetLabel };
+  // ler o plano e conferir o modo seguro pode demorar: janela de andamento, minimizável
+  const reading = showExecution(client, t("accessMatrix.clone.readingTitle", names), null, deps.host);
+  let res: BridgeResult<ClonePlan>;
+  let check: BridgeResult<InterventionPreview> | null = null;
+  try {
+    res = await client.call("access.clone_plan", {
+      id: connection.id,
+      source: subject.name,
+      target: target.name,
+      ...(mysql ? { source_host: subject.host ?? "", target_host: target.host } : {}),
+    });
+    // o modo seguro vale para a conexão toda: a prévia do primeiro passo diz se bloqueia
+    const first = res.ok ? res.result.actions[0] : undefined;
+    if (first) check = await client.call("interventions.preview", { id: connection.id, intervention: first.intervention, params: stepParams(first.params) });
+  } catch (error) {
+    reading.stop();
+    throw error;
+  }
+  let next: Promise<void> = Promise.resolve();
+  reading.finish(res.ok && (check === null || check.ok), () => {
+    next = afterPlan(client, deps, target, names, res, check);
   });
+  await next;
+}
+
+async function afterPlan(
+  client: BridgeClient,
+  deps: CloneDeps,
+  target: CloneTarget,
+  names: { source: string; target: string },
+  res: BridgeResult<ClonePlan>,
+  check: BridgeResult<InterventionPreview> | null,
+): Promise<void> {
+  const mysql = deps.engine === "mysql";
   if (!res.ok) {
     const reason = (res.error.details as { reason?: unknown } | undefined)?.reason;
     if (res.error.code === "protected_target" && typeof reason === "string" && ["connection_user", "superuser", "admin", "source_superuser", "source_admin"].includes(reason)) {
@@ -162,7 +172,6 @@ export async function cloneFlow(client: BridgeClient, deps: CloneDeps): Promise<
     return;
   }
   const plan = res.result;
-  const names = { source: sourceLabel, target: targetLabel };
   const warnings = plan.warnings.map((w) => el("li", `am-clone-warning am-clone-warning-${w.code}`, warningText(w)));
   const warningBox = warnings.length ? [el("p", "field-label", t("accessMatrix.clone.warningsTitle")), el("ul", "am-clone-warnings", ...warnings)] : [];
   if (plan.actions.length === 0) {
@@ -175,10 +184,7 @@ export async function cloneFlow(client: BridgeClient, deps: CloneDeps): Promise<
     });
     return;
   }
-  // o modo seguro vale para a conexão toda: a prévia do primeiro passo diz se bloqueia
-  const first = plan.actions[0];
-  if (first) {
-    const check = await client.call("interventions.preview", { id: connection.id, intervention: first.intervention, params: stepParams(first.params) });
+  if (check) {
     if (!check.ok) {
       showToast(messageOf(check.error), { kind: "error", durationMs: 0 });
       return;
@@ -217,13 +223,14 @@ export async function cloneFlow(client: BridgeClient, deps: CloneDeps): Promise<
 
 async function runPlan(client: BridgeClient, deps: CloneDeps, plan: ClonePlan, names: { source: string; target: string }): Promise<void> {
   const total = plan.actions.length;
-  const panel = progressPanel(deps.host ?? document.body, t("accessMatrix.clone.runningTitle", names));
+  // a janela de executando de todo o app, com o passo, o comando e a barra; minimizável
+  const panel = showExecution(client, t("accessMatrix.clone.runningTitle", names), null, deps.host);
   let ran = 0;
   let failure: { step: number; sql: string; message: string } | null = null;
   let password: string | null = null;
   try {
     for (const [index, action] of plan.actions.entries()) {
-      panel.update(index + 1, total, action.summary);
+      panel.setStep(index + 1, total, action.summary);
       const args = { id: deps.connection.id, intervention: action.intervention, params: stepParams(action.params), confirmed: true };
       let out = await client.call("interventions.run", args);
       if (!out.ok && out.error.code === "password_required") {
@@ -240,21 +247,27 @@ async function runPlan(client: BridgeClient, deps: CloneDeps, plan: ClonePlan, n
       }
       ran += 1;
     }
-  } finally {
-    panel.close();
+  } catch (error) {
+    panel.stop();
+    throw error;
   }
   const body = failure
     ? t("accessMatrix.clone.resultFailed", { n: String(ran), total: String(total), step: String(failure.step), message: failure.message })
     : t("accessMatrix.clone.resultOk", { n: String(ran), ...names });
   showToast(body, { kind: failure ? "error" : "success", durationMs: failure ? 0 : 5000 });
-  if (ran > 0) await deps.onChange?.();
-  await openDialog({
-    title: t("accessMatrix.clone.resultTitle", names),
-    body,
-    content: failure
-      ? el("div", "am-clone-result", el("p", "field-label", t("accessMatrix.clone.failedCommand")), createSqlBlock({ sql: failure.sql, expanded: true, className: "intervention-sql" }).root)
-      : undefined,
-    confirm: "interventions.result.close",
-    host: deps.host,
+  const failed = failure;
+  let result: Promise<unknown> = Promise.resolve();
+  panel.finish(failed === null, () => {
+    result = openDialog({
+      title: t("accessMatrix.clone.resultTitle", names),
+      body,
+      content: failed
+        ? el("div", "am-clone-result", el("p", "field-label", t("accessMatrix.clone.failedCommand")), createSqlBlock({ sql: failed.sql, expanded: true, className: "intervention-sql" }).root)
+        : undefined,
+      confirm: "interventions.result.close",
+      host: deps.host,
+    });
   });
+  if (ran > 0) await deps.onChange?.();
+  await result;
 }

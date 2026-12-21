@@ -631,6 +631,40 @@ def test_history_of_the_whole_user_joins_programs_and_origins(store: SampleStore
     assert only["sessions"] == 1
 
 
+def test_whole_user_history_tells_the_origin_of_each_session(store: SampleStore) -> None:
+    """origem (sem porta) por ponto e por leitura."""
+    store.record(
+        1,
+        T0,
+        [
+            session(pid=10, client="10.0.0.5:4001", state="idle"),
+            session(pid=11, application="psql", client="10.0.0.9:5000", state="active"),
+            session(pid=12, client="10.0.0.5:4002", state="idle"),
+        ],
+    )
+    until = T0 + dt.timedelta(minutes=1)
+    whole = ClientKey("app", None, None)
+    (bucket,) = store.history(1, whole, since=T0, until=until)["buckets"]
+    assert bucket["hosts"] == ["10.0.0.5", "10.0.0.9"]
+    assert bucket["worst_pid"] == 11
+    assert bucket["worst_host"] == "10.0.0.9"
+    rows, _ = store.session_samples(1, whole, since=T0, until=until)
+    origins = {r["pid"]: (r["application"], r["client_host"]) for r in rows}
+    assert origins == {
+        10: ("billing", "10.0.0.5"),
+        11: ("psql", "10.0.0.9"),
+        12: ("billing", "10.0.0.5"),
+    }
+
+
+def test_point_without_origin_has_no_hosts(store: SampleStore) -> None:
+    """o banco sem origem informada não inventa uma."""
+    store.record(1, T0, [session(client="")])
+    key = ClientKey("app", None, None)
+    (bucket,) = store.history(1, key, since=T0, until=T0 + dt.timedelta(minutes=1))["buckets"]
+    assert (bucket["hosts"], bucket["worst_host"]) == ([], None)
+
+
 def test_clients_seen_lists_who_was_recorded(store: SampleStore) -> None:
     """Quem aparece no histórico gravado, do visto há menos tempo ao mais antigo."""
     store.record(1, T0, [session(user="etl", application="", client="")])

@@ -1,4 +1,5 @@
 import { createRowAnnouncer } from "./row-announcer";
+import { withoutReveal } from "./reveal";
 
 /**
  * Seleção de linha de uma grade: clique seleciona, setas movem, Esc limpa.
@@ -78,12 +79,13 @@ export function rowSelection(keyOf: (row: HTMLTableRowElement) => string | undef
       if (current === null) return;
       const row = mark();
       if (row) {
-        // a leitura é nova: a Inspeção mostra os dados atuais do mesmo item
-        onSelect(current, row);
+        // a leitura é nova: a Inspeção mostra os dados atuais do mesmo item, sem reabrir
+        const key = current;
+        withoutReveal(() => onSelect(key, row));
       } else {
         // a linha sumiu na nova leitura: a seleção acaba e a Inspeção limpa
         current = null;
-        onSelect(null, null);
+        withoutReveal(() => onSelect(null, null));
       }
     },
     sync() {

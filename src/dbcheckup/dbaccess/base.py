@@ -29,6 +29,10 @@ class ErrorKind:
     QUERY_FAILED = "query_failed"
     # o servidor derrubou a sessão (pg_terminate_backend, KILL, servidor reiniciado)
     CONNECTION_LOST = "connection_lost"
+    # a sessão caiu no meio de um comando e o app já abriu outra: rodar de novo
+    RECONNECTED = "reconnected"
+    # o usuário parou o comando (botão Parar do editor SQL)
+    CANCELLED = "cancelled"
 
 
 # Mensagens simples (PT) para log e para quem chama sem interface. A tela usa o código.
@@ -44,6 +48,9 @@ MESSAGES = {
     ErrorKind.PERMISSION_DENIED: "O usuário não tem permissão para essa consulta.",
     ErrorKind.QUERY_FAILED: "A consulta falhou.",
     ErrorKind.CONNECTION_LOST: "O banco encerrou a conexão do app: conecte de novo.",
+    ErrorKind.RECONNECTED: "A conexão caiu durante o comando e o app já conectou de novo: "
+    "rode outra vez.",
+    ErrorKind.CANCELLED: "Comando parado pelo usuário.",
 }
 
 
@@ -64,6 +71,7 @@ class ConnectionParams:
     password: str = field(repr=False, default="")
     database: str = ""
     connect_timeout: int = CONNECT_TIMEOUT_S
+    # 0 = sem tempo limite (editor SQL com "sem limite" em Configurações)
     statement_timeout_ms: int = STATEMENT_TIMEOUT_MS
     # somente leitura por padrão (ADR-008): só uma intervenção confirmada abre sessão de escrita
     read_only: bool = True

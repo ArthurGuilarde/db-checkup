@@ -151,6 +151,10 @@ class HistoryBucket(TypedDict):
     query_pid: int | None
     # estado da sessão da consulta: parada = a consulta já terminou
     query_state: str
+    # origens (IP ou nome, sem porta) das sessões do ponto e a da sessão do pior estado; servem
+    # ao histórico que junta todos os programas e origens do usuário
+    hosts: list[str]
+    worst_host: str | None
 
 
 class SessionSample(TypedDict):
@@ -158,6 +162,9 @@ class SessionSample(TypedDict):
 
     sampled_at: str
     pid: int
+    # programa e origem (sem porta) da sessão: o histórico do usuário inteiro mistura vários
+    application: str
+    client_host: str
     state: str
     seconds: int | None
     xact_seconds: int | None
@@ -267,12 +274,17 @@ class _Bucket:
     worst_rank: int = len(STATE_ORDER)
     worst_seconds: int = -1
     worst_pid: int | None = None
+    worst_host: str | None = None
+    hosts: set[str] = field(default_factory=set)
 
     def add(self, row: sqlite3.Row, rollback_seconds: int | None = None) -> None:
         counts = self.per_sample.setdefault(row["sampled_at"], dict.fromkeys(STATE_ORDER, 0))
         state = row["state"] if row["state"] in counts else "other"
         counts[state] += 1
         self.pids.add(int(row["pid"]))
+        host = row["client_host"] or ""
+        if host:
+            self.hosts.add(host)
         if rollback_seconds is not None and (
             self.rollback_seconds is None or rollback_seconds > self.rollback_seconds
         ):
@@ -285,6 +297,7 @@ class _Bucket:
         # (empate: a que está há mais tempo nele); `worst_pid` diz qual
         if rank < self.worst_rank or (rank == self.worst_rank and held > self.worst_seconds):
             self.worst_rank, self.worst_seconds, self.worst_pid = rank, held, int(row["pid"])
+            self.worst_host = host or None
             self.max_seconds = None if seconds is None else int(seconds)
             self.max_xact = None if xact is None else int(xact)
             self.query, self.query_pid, self.query_state = query or "", int(row["pid"]), state
@@ -327,6 +340,8 @@ class _Bucket:
             "worst_pid": self.worst_pid,
             "query_pid": self.query_pid,
             "query_state": self.query_state,
+            "hosts": sorted(self.hosts),
+            "worst_host": self.worst_host,
         }
 
 
@@ -566,8 +581,9 @@ class SampleStore:
         """Linha do tempo de um cliente (usuário + programa + origem) entre `since` e `until`."""
         where, key_args = _key_filter(key)
         rows = self.db.query(
-            "SELECT sampled_at, pid, state, seconds, xact_seconds, query, rows_modified, "
-            f"rows_locked, tables_locked FROM client_samples WHERE connection_id = ? AND {where} "
+            "SELECT sampled_at, pid, application, client_host, state, seconds, xact_seconds, "
+            "query, rows_modified, rows_locked, tables_locked FROM client_samples "
+            f"WHERE connection_id = ? AND {where} "
             "AND sampled_at >= ? AND sampled_at <= ? ORDER BY sampled_at, pid LIMIT ?",
             (connection_id, *key_args, _iso(since), _iso(until), MAX_HISTORY_ROWS + 1),
         )
@@ -615,8 +631,9 @@ class SampleStore:
         """
         where, key_args = _key_filter(key)
         sql = (
-            "SELECT sampled_at, pid, state, seconds, xact_seconds, query, rows_modified, "
-            f"rows_locked, tables_locked FROM client_samples WHERE connection_id = ? AND {where} "
+            "SELECT sampled_at, pid, application, client_host, state, seconds, xact_seconds, "
+            "query, rows_modified, rows_locked, tables_locked FROM client_samples "
+            f"WHERE connection_id = ? AND {where} "
             "AND sampled_at >= ? AND sampled_at <= ?"
         )
         args: list[object] = [connection_id, *key_args, _iso(since), _iso(until)]
@@ -630,6 +647,8 @@ class SampleStore:
             {
                 "sampled_at": row["sampled_at"],
                 "pid": int(row["pid"]),
+                "application": row["application"] or "",
+                "client_host": row["client_host"] or "",
                 "state": row["state"],
                 "seconds": None if row["seconds"] is None else int(row["seconds"]),
                 "xact_seconds": None if row["xact_seconds"] is None else int(row["xact_seconds"]),
