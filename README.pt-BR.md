@@ -30,7 +30,7 @@ Baixe a versão mais recente na [página de releases](https://github.com/ArthurG
 - **Acompanhar consulta.** Marque uma consulta, em Consultas ou numa sessão, e o app guarda cada execução dela (duração, linhas lidas e linhas travadas) enquanto está aberto. Quando você muda a consulta, ele compara a versão anterior com a atual: quantas vezes ficou mais rápida ou mais lenta e a variação das linhas lidas e travadas, num gráfico de cada execução com uma cor por versão, mais o trecho do texto que mudou. As execuções que o app não viu uma a uma entram como lote, com a média. Funciona no PostgreSQL e no MySQL, sem instalar nada no servidor.
 - **Logs de acesso.** Quem conectou, de onde, com qual programa, e as tentativas recusadas (PostgreSQL em stderr, csvlog e jsonlog).
 - **Editor SQL.** Rode consultas por conexão, veja há quanto tempo a atual está rodando e pare quando quiser, defina o seu tempo limite (ou nenhum) e edite resultados direto na grade, com prévia do SQL antes de gravar (`Ctrl+S`).
-- **Diagrama ER.** Notação pé de galinha lida do esquema real. Ele abre em branco com a árvore banco > schema > tabela à vista e só lê o banco no Atualizar, com as tabelas que você marcou. Depois busque, filtre, inspecione e siga a linhagem: mude os Saltos ou a Direção e o diagrama se redesenha sozinho com as tabelas a até N saltos de chave estrangeira de qualquer tabela, para os pais, para os filhos ou nos dois sentidos.
+- **Diagrama ER.** Notação pé de galinha lida do esquema real. Ele abre em branco com a árvore banco > schema > tabela à vista e só lê o banco no Atualizar, com as tabelas que você marcou. Depois busque, filtre, inspecione e siga a linhagem: mude os Saltos ou a Direção e o diagrama se redesenha sozinho com as tabelas a até N saltos de chave estrangeira de qualquer tabela, para os pais, para os filhos ou nos dois sentidos. A Inspeção da tabela mostra uma amostra das linhas e deixa mudar tipo, nulo e padrão das colunas ou criar índices: o app monta o SQL, diz se cada comando trava a tabela, copia ou pode perder dados, e confere tudo de novo antes de executar.
 - **Usuários e Acessos.** Uma aba com todas as contas: se cada uma pode entrar, se está em uso, os grupos e a senha, com filtros. Usuários e Grupos em subabas lado a lado, com as permissões de cada usuário e de onde vêm (direta, herdada de um grupo, herança desligada). No painel de inspeção, o que o usuário ou o grupo já tem fica separado da área de conceder e revogar. Crie, inative, reative e remova usuários, um a um ou vários de uma vez, redefina a senha e a validade, crie grupos, conceda ou revogue por banco, schema ou várias tabelas de uma vez (com permissões padrão para objetos novos), reconcilie as permissões de um grupo no PostgreSQL e clone as permissões de um usuário ou grupo para outro, numa prévia única com todos os GRANTs e REVOKEs. Toda mudança é uma ação confirmada com o comando exato; senhas nunca são guardadas.
 - **Escuta de tabelas.** Escolha um conjunto de tabelas e o app grava, enquanto está aberto, quem as usa, quem segura locks e quem espera, com o I/O por tabela, as consultas mais pesadas que as tocam, uma linha do tempo e o relatório do período. Tudo fica no seu computador.
 - **Auditoria.** Prontidão: o quanto cada banco consegue responder quem, quando, de onde, o quê e com qual resultado (as cinco perguntas por trás do art. 37 da LGPD), e o que falta. Implantação guiada: a tabela de trilha e os triggers como ação confirmada, com passo a passo para o que exige reinício do servidor. Rastro: busque quem fez o quê, com o antes e o depois de cada mudança.
@@ -45,7 +45,7 @@ Baixe a versão mais recente na [página de releases](https://github.com/ArthurG
 
 ## Telas
 
-Todos os prints são do DB-Checkup v1.2.0, rodando contra os bancos de teste que acompanham o projeto (PostgreSQL e MySQL 8.0 com os cenários de carga), nunca dados reais. A interface aparece em português; a série em inglês está em [`docs/img/en/`](docs/img/en/) e no [README em inglês](README.md).
+Todos os prints são do DB-Checkup v1.4.0, rodando contra os bancos de teste que acompanham o projeto (PostgreSQL e MySQL 8.0 com os cenários de carga), nunca dados reais. A interface aparece em português; a série em inglês está em [`docs/img/en/`](docs/img/en/) e no [README em inglês](README.md).
 
 ![Achados no MySQL 8.0: um índice duplicado com termo técnico, explicação simples, comando sugerido e a documentação da 8.0](docs/img/pt/achados-mysql.png)
 
@@ -73,15 +73,17 @@ Todos os prints são do DB-Checkup v1.2.0, rodando contra os bancos de teste que
 
 ![Servidor no MySQL 8.0: conexões, pico e timeouts](docs/img/pt/servidor-mysql.png)
 
-![Usuários no PostgreSQL: atividade por conta e conexões que o servidor derrubou](docs/img/pt/usuarios-pg.png)
+![Usuários e Acessos no PostgreSQL: cada conta numa linha, com estado, atividade, grupos, senha e filtros](docs/img/pt/usuarios-pg.png)
 
-![Acessos no PostgreSQL: abas Usuários e Grupos, com as permissões de um usuário e as ações no painel de inspeção](docs/img/pt/acessos-usuario-pg.png)
+![Usuários e Acessos no PostgreSQL: um usuário na Inspeção, com as ações e as permissões herdadas de um grupo](docs/img/pt/acessos-usuario-pg.png)
 
-![Acessos no PostgreSQL: as permissões de um grupo por schema, com a tabela que o grupo não consegue ler](docs/img/pt/acessos-grupo-pg.png)
+![Conceder em várias tabelas de uma vez no PostgreSQL: a árvore de schemas e tabelas, com um schema inteiro e mais quatro tabelas marcadas](docs/img/pt/conceder-tabelas-pg.png)
+
+![Grupos no PostgreSQL: as permissões de um grupo por schema, com a tabela que o grupo não consegue ler](docs/img/pt/acessos-grupo-pg.png)
 
 ![Reconciliar no PostgreSQL: os objetos sem a permissão que o modelo espera, cada um corrigido com um comando confirmado](docs/img/pt/acessos-reconciliar-pg.png)
 
-![Acessos no MySQL 8.0: contas com host, conta inativa e pertencimento a grupos](docs/img/pt/acessos-mysql.png)
+![Vários usuários de uma vez no MySQL 8.0: quatro contas marcadas e as ações que valem para todas](docs/img/pt/usuarios-em-lote-mysql.png)
 
 ![Escuta de tabelas no PostgreSQL: linha do tempo de acessos, locks e esperas, e o que foi gravado do conjunto de tabelas](docs/img/pt/escuta-pg.png)
 
@@ -96,6 +98,12 @@ Todos os prints são do DB-Checkup v1.2.0, rodando contra os bancos de teste que
 ![Diagrama ER em notação pé de galinha, com a árvore banco > schema > tabela para escolher o que carregar](docs/img/pt/diagrama-er.png)
 
 ![Linhagem do Diagrama ER: tabelas a até dois saltos de chave estrangeira de order_items, com a distância em cada tabela](docs/img/pt/diagrama-er-linhagem.png)
+
+![Inspeção do Diagrama ER no PostgreSQL: a aba Dados com uma amostra das linhas da tabela e os botões para alterar a tabela ou criar um índice](docs/img/pt/er-dados-pg.png)
+
+![Alterar tabela pelo Diagrama ER no MySQL 8.0: o tipo novo da coluna, o SQL montado pelo app e o aviso de que trava gravações](docs/img/pt/er-alterar-tabela-mysql.png)
+
+![Criar índice pelo Diagrama ER no PostgreSQL sem travar gravações, com o aviso de índice parecido](docs/img/pt/er-criar-indice-pg.png)
 
 ![Editor SQL no PostgreSQL com o resultado na grade](docs/img/pt/editor-sql-pg.png)
 

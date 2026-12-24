@@ -30,7 +30,7 @@ Grab the latest release from the [releases page](https://github.com/ArthurGuilar
 - **Track a query.** Mark a query, from Heaviest queries or from a session, and the app keeps every run of it (duration, rows read and rows locked) while it is open. When you change the query, it compares the previous version with the current one: how many times faster or slower, and the change in rows read and locked, in a chart of every run with one colour per version, plus the text that changed. Runs the app could not see one by one are counted as a batch, with the average. Works on PostgreSQL and MySQL, with nothing installed on the server.
 - **Access logs.** Who connected, from where, with which program, and the refused attempts (PostgreSQL stderr, csvlog and jsonlog).
 - **SQL editor.** Run queries per connection, see how long the current one has been running and stop it, set your own time limit (or none), and edit results directly in the grid with a SQL preview before saving (`Ctrl+S`).
-- **ER diagram.** Crow's-foot notation read from the live schema. It opens blank with the database > schema > table tree in view and reads the database only on Refresh, with the tables you ticked. Then search, filter, inspect, and follow the lineage: change Hops or Direction and the diagram redraws on its own with the tables within N foreign-key hops of any table, upstream, downstream, or both.
+- **ER diagram.** Crow's-foot notation read from the live schema. It opens blank with the database > schema > table tree in view and reads the database only on Refresh, with the tables you ticked. Then search, filter, inspect, and follow the lineage: change Hops or Direction and the diagram redraws on its own with the tables within N foreign-key hops of any table, upstream, downstream, or both. The table's inspection panel shows a sample of its rows and lets you change column types, nulls and defaults or create indexes: the app writes the SQL, says whether each command locks the table, copies it or can lose data, and checks everything again before it runs.
 - **Users and Access.** One tab for every account: whether it can log in, whether it is in use, its groups and password, with filters. Users and Groups on side-by-side sub-tabs, with each user's permissions and where they come from (direct, inherited from a group, inheritance off). In the inspection panel, what a user or group already has is kept apart from the area to grant and revoke. Create, deactivate, reactivate or remove users, one by one or several at once, reset passwords and their expiry, create groups, grant or revoke by database, schema or many tables at once (with default privileges), reconcile a group's permissions on PostgreSQL, and clone the permissions of one user or group onto another in a single preview with every GRANT and REVOKE. Every change is a confirmed action with the exact command; passwords are never stored.
 - **Table listening.** Choose a set of tables and the app records, while it is open, who uses them, who holds locks and who waits, with I/O per table, the heaviest queries that touch them, a timeline, and a report of the period. Everything stays on your computer.
 - **Audit.** Readiness: how well each database can answer who, when, from where, what and with which result (the five questions behind LGPD art. 37), and what is missing. Guided rollout: the audit trail table and triggers as a confirmed action, with step-by-step instructions for what needs a server restart. Trail: search who did what, with the before and after of each change.
@@ -45,7 +45,7 @@ Grab the latest release from the [releases page](https://github.com/ArthurGuilar
 
 ## Screenshots
 
-All screenshots are from DB-Checkup v1.2.0, running against the bundled test databases (PostgreSQL and MySQL 8.0 with the load scenarios), never real data. The interface is shown in English here; the Portuguese set is in [`docs/img/pt/`](docs/img/pt/) and the [Portuguese README](README.pt-BR.md).
+All screenshots are from DB-Checkup v1.4.0, running against the bundled test databases (PostgreSQL and MySQL 8.0 with the load scenarios), never real data. The interface is shown in English here; the Portuguese set is in [`docs/img/pt/`](docs/img/pt/) and the [Portuguese README](README.pt-BR.md).
 
 ![Findings on MySQL 8.0: a duplicate index with the technical term, plain explanation, suggested command and 8.0 documentation](docs/img/en/achados-mysql.png)
 
@@ -73,15 +73,17 @@ All screenshots are from DB-Checkup v1.2.0, running against the bundled test dat
 
 ![Server on MySQL 8.0: connections, peak, and timeouts](docs/img/en/servidor-mysql.png)
 
-![Users on PostgreSQL: activity per account and connections the server dropped](docs/img/en/usuarios-pg.png)
+![Users and Access on PostgreSQL: every account on one row, with its state, activity, groups, password and filters](docs/img/en/usuarios-pg.png)
 
-![Access on PostgreSQL: Users and Groups tabs, with one user's permissions and the actions in the inspection panel](docs/img/en/acessos-usuario-pg.png)
+![Users and Access on PostgreSQL: one user in the inspection panel, with the actions and the permissions inherited from a group](docs/img/en/acessos-usuario-pg.png)
 
-![Access on PostgreSQL: a group's permissions by schema, with the table the group cannot read](docs/img/en/acessos-grupo-pg.png)
+![Granting on many tables at once on PostgreSQL: the schema and table tree, with a whole schema and four more tables ticked](docs/img/en/conceder-tabelas-pg.png)
+
+![Groups on PostgreSQL: a group's permissions by schema, with the table the group cannot read](docs/img/en/acessos-grupo-pg.png)
 
 ![Reconcile on PostgreSQL: the objects missing the permission the model expects, each fixed with a confirmed command](docs/img/en/acessos-reconciliar-pg.png)
 
-![Access on MySQL 8.0: accounts with host, inactive account and group membership](docs/img/en/acessos-mysql.png)
+![Several users at once on MySQL 8.0: four accounts ticked and the actions that apply to all of them](docs/img/en/usuarios-em-lote-mysql.png)
 
 ![Table listening on PostgreSQL: timeline of accesses, locks and waits, and what was recorded for the table set](docs/img/en/escuta-pg.png)
 
@@ -96,6 +98,12 @@ All screenshots are from DB-Checkup v1.2.0, running against the bundled test dat
 ![ER diagram in crow's-foot notation, with the database > schema > table tree to choose what to load](docs/img/en/diagrama-er.png)
 
 ![ER diagram lineage: tables within two foreign-key hops of order_items, with the distance on each table](docs/img/en/diagrama-er-linhagem.png)
+
+![ER diagram inspection on PostgreSQL: the Data tab with a sample of the table's rows, and the buttons to alter the table or create an index](docs/img/en/er-dados-pg.png)
+
+![Altering a table from the ER diagram on MySQL 8.0: the column's new type, the SQL written by the app and the warning that it blocks writes](docs/img/en/er-alterar-tabela-mysql.png)
+
+![Creating an index from the ER diagram on PostgreSQL without blocking writes, with a warning about a similar index](docs/img/en/er-criar-indice-pg.png)
 
 ![SQL editor on PostgreSQL with the result in the grid](docs/img/en/editor-sql-pg.png)
 
