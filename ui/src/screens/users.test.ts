@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
+  AccessRole,
+  AccessRolesResult,
   ErrorLogResult,
   ObjectsResult,
   UserLimitsInfo,
@@ -15,7 +17,8 @@ import {
   fakeClient,
   type Handler,
 } from "../test/helpers";
-import { abortReasonText, createUsersView, filterUsers } from "./users";
+import { createAccessView } from "./access";
+import { abortReasonText } from "./users";
 
 const record = diagnosticsResult().connection;
 
@@ -94,10 +97,32 @@ const noLog: ErrorLogResult = {
   truncated: false,
 };
 
+/** As contas do servidor que combinam com o uso: na aba única cada uma é uma linha. */
+function rolesOf(usage: UsersInfo): AccessRolesResult {
+  const users = usage.users.flatMap((u) =>
+    (u.account_hosts.length ? u.account_hosts : [""]).map(
+      (host): AccessRole => ({
+        name: u.user, host, kind: "user", can_login: true, inactive: false, superuser: false, system: false,
+        password: { state: "no_expiry", expires_at: null }, groups: [], members: [],
+      }),
+    ),
+  );
+  return { engine: usage.engine, readable: true, groups_available: true, users, groups: [], warnings: [] };
+}
+
+/** Subaba aberta por clique, como faz quem usa. */
+const openTab = (name: string): void => document.querySelector<HTMLButtonElement>(`[role="tab"][data-tab="${name}"]`)?.click();
+
 function setup(handlers: Record<string, Handler>, openHistory?: (user: string) => void) {
-  const { client, calls } = fakeClient(handlers);
+  const { client, calls } = fakeClient({
+    "access.roles": async () => {
+      const res = (await (handlers["users.list"] as unknown as () => unknown)()) as { result: UsersResult };
+      return { ok: true, result: rolesOf(res.result.users) };
+    },
+    ...handlers,
+  });
   const inspected: (InspectionItem | null)[] = [];
-  const view = createUsersView(client, {
+  const view = createAccessView(client, {
     connectionId: () => 1,
     connection: () => record,
     askPassword: vi.fn(),
@@ -113,43 +138,67 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-describe("aba Usuários", () => {
+describe("uso das contas na aba Usuários e Acessos", () => {
   it("lista as contas com estado, interações, avisos e o resumo", async () => {
     const { view, calls } = setup({
       "users.list": () => ({ ok: true, result: result(info()) }),
       "users.error_log": () => ({ ok: true, result: noLog }),
     });
     await view.refresh();
-    expect(calls.map((c) => c[0])).toEqual(["users.list", "users.error_log", "users.objects"]);
+    expect(calls.map((c) => c[0])).toEqual(["access.roles", "users.list", "users.error_log", "users.objects"]);
     const rows = [
       ...view.root.querySelectorAll<HTMLElement>(".users-table tbody tr"),
     ];
-    expect(rows.map((r) => r.dataset.user)).toEqual(["app", "report", "ghost"]);
+    expect(rows.map((r) => r.dataset.name)).toEqual(["app", "report", "ghost"]);
     expect(rows[0]?.textContent).toContain("5.000");
-    expect(rows[2]?.textContent).toContain("Inativo");
+    expect(rows[2]?.textContent).toContain("Sem uso");
     expect(rows[2]?.textContent).toContain("sem uso desde");
     expect(
       view.root.querySelector('[data-warning="pgss_partial"]')?.textContent,
     ).toContain("pg_read_all_stats");
-    expect(view.root.querySelector(".users-summary")?.textContent).toContain(
-      "1 ativos · 1 parados · 1 inativos",
+    expect(view.root.querySelector(".access-about summary")?.textContent).toContain(
+      "1 em uso · 1 parados · 1 sem uso",
     );
   });
 
-  it("filtra por estado e por nome", () => {
-    const users = info().users;
-    expect(filterUsers(users, "inactive", "").map((u) => u.user)).toEqual([
-      "ghost",
-    ]);
-    expect(filterUsers(users, "all", "AP").map((u) => u.user)).toEqual(["app"]);
-    expect(filterUsers(users, "idle", "app")).toEqual([]);
-    expect(filterUsers(users, "all", "").length).toBe(3);
+  it("filtra por atividade e por nome", async () => {
+    const { view } = setup({
+      "users.list": () => ({ ok: true, result: result(info()) }),
+      "users.error_log": () => ({ ok: true, result: noLog }),
+    });
+    await view.refresh();
+    const names = () => [...view.root.querySelectorAll<HTMLElement>(".users-table tbody tr[data-name]")].map((r) => r.dataset.name);
+    const pick = (value: string) => {
+      const select = view.root.querySelector<HTMLSelectElement>('[name="access-filter-usage"]') as HTMLSelectElement;
+      select.value = value;
+      select.dispatchEvent(new Event("change"));
+    };
+    const search = (value: string) => {
+      const input = view.root.querySelector<HTMLInputElement>('input[type="search"]') as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event("input"));
+    };
+    pick("inactive");
+    expect(names()).toEqual(["ghost"]);
+    pick("");
+    search("AP");
+    expect(names()).toEqual(["app"]);
+    pick("idle");
+    search("app");
+    expect(names()).toEqual([]);
+    pick("");
+    search("");
+    expect(names()).toHaveLength(3);
   });
 
-  it("O seletor de estado mostra rótulos traduzidos, não o código", () => {
-    const { view } = setup({});
-    const select = view.root.querySelector<HTMLSelectElement>(".users-filter") as HTMLSelectElement;
-    expect([...select.options].map((o) => o.textContent)).toEqual(["Todos", "Ativos", "Parados", "Inativos", "Sem dados"]);
+  it("o seletor de atividade mostra rótulos traduzidos, não o código", async () => {
+    const { view } = setup({
+      "users.list": () => ({ ok: true, result: result(info()) }),
+      "users.error_log": () => ({ ok: true, result: noLog }),
+    });
+    await view.refresh();
+    const select = view.root.querySelector<HTMLSelectElement>('[name="access-filter-usage"]') as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(["Atividade: todas", "Em uso", "Parado", "Sem uso", "Dados insuficientes"]);
   });
 
   it("No MySQL, Origem e Conexões feitas começam escondidas", async () => {
@@ -165,29 +214,13 @@ describe("aba Usuários", () => {
     expect(heads).not.toContain("connections");
   });
 
-  it("filtra a grade pelo seletor de estado", async () => {
-    const { view } = setup({
-      "users.list": () => ({ ok: true, result: result(info()) }),
-      "users.error_log": () => ({ ok: true, result: noLog }),
-    });
-    await view.refresh();
-    const select = view.root.querySelector<HTMLSelectElement>(".users-filter") as HTMLSelectElement;
-    select.value = "inactive";
-    select.dispatchEvent(new Event("change"));
-    expect(
-      [...view.root.querySelectorAll<HTMLElement>(".users-table tbody tr")].map(
-        (r) => r.dataset.user,
-      ),
-    ).toEqual(["ghost"]);
-  });
-
   it("clicar numa linha abre os detalhes na Inspeção", async () => {
     const { view, inspected } = setup({
       "users.list": () => ({ ok: true, result: result(info()) }),
       "users.error_log": () => ({ ok: true, result: noLog }),
     });
     await view.refresh();
-    (view.root.querySelector('tr[data-user="app"] td') as HTMLElement).click();
+    (view.root.querySelector('tr[data-name="app"] td') as HTMLElement).click();
     expect(inspected.at(-1)?.title).toBe("app");
     expect(
       inspected
@@ -207,7 +240,7 @@ describe("aba Usuários", () => {
       openHistory,
     );
     await view.refresh();
-    (view.root.querySelector('tr[data-user="app"] td') as HTMLElement).click();
+    (view.root.querySelector('tr[data-name="app"] td') as HTMLElement).click();
     const button = inspected.at(-1)?.actions?.querySelector<HTMLButtonElement>('[data-action="open-user-history"]');
     expect(button?.textContent).toBe("Ver histórico de sessões");
     button?.click();
@@ -220,7 +253,7 @@ describe("aba Usuários", () => {
       "users.error_log": () => ({ ok: true, result: noLog }),
     });
     await view.refresh();
-    (view.root.querySelector('tr[data-user="app"] td') as HTMLElement).click();
+    (view.root.querySelector('tr[data-name="app"] td') as HTMLElement).click();
     expect(inspected.at(-1)?.actions?.querySelector('[data-action="open-user-history"]') ?? null).toBeNull();
   });
 
@@ -258,12 +291,12 @@ describe("aba Usuários", () => {
       "users.error_log": () => ({ ok: true, result: log }),
     });
     await view.refresh();
+    // as interações somem do texto para o "1" ser mesmo o das quedas
+    expect(view.root.querySelector('.users-table tr[data-name="app"]')?.textContent?.replace("5.000", "")).toContain("1");
+    openTab("aborted");
     const row = view.root.querySelector<HTMLElement>(".users-aborted tbody tr");
     expect(row?.textContent).toContain("4242");
     expect(row?.textContent).toContain("A rede falhou ao enviar");
-    expect(
-      view.root.querySelector('.users-table tr[data-user="app"]')?.textContent,
-    ).toContain("1");
   });
 
   it("sem permissão ou sem a tabela, a seção avisa em vez de falhar", async () => {
@@ -275,6 +308,7 @@ describe("aba Usuários", () => {
       }),
     });
     await view.refresh();
+    openTab("aborted");
     expect(
       view.root.querySelector(".users-aborted-unavailable")?.textContent,
     ).toContain("não pode ler o log de erros");
@@ -325,10 +359,11 @@ describe("aba Usuários", () => {
       "users.objects": () => ({ ok: true, result: objects }),
     });
     await view.refresh();
-    (view.root.querySelector('tr[data-user="app"] td') as HTMLElement).click();
+    (view.root.querySelector('tr[data-name="app"] td') as HTMLElement).click();
     const text = inspected.at(-1)?.fields.map((f) => f.value).join(" | ") ?? "";
     expect(text).toContain("shop (50, exato)");
     expect(text).toContain("public.orders (50, aproximado)");
+    openTab("objects");
     expect(view.root.querySelector(".users-objects-section")?.textContent).toContain("a");
   });
 
@@ -349,6 +384,7 @@ describe("aba Usuários", () => {
       "users.objects": () => ({ ok: true, result: objects }),
     });
     await view.refresh();
+    openTab("objects");
     expect(view.root.querySelector('[data-reason="consumer_off"]')?.textContent).toContain("histórico longo");
     expect(view.root.querySelector('[data-action="enable-history-long"]')).not.toBeNull();
     expect(view.root.querySelector(".users-shared tr")?.textContent).toContain("shop");
@@ -363,6 +399,7 @@ describe("aba Usuários", () => {
       "users.objects": () => ({ ok: true, result: objects }),
     });
     await view.refresh();
+    openTab("objects");
     expect(view.root.querySelector('[data-reason="pgss_missing"]')?.textContent).toContain("pg_stat_statements");
     expect(view.root.querySelector(".users-shared")).toBeNull();
     expect(view.root.querySelector('[data-action="enable-history-long"]')).toBeNull();
@@ -387,7 +424,7 @@ describe("aba Usuários", () => {
       "interventions.preview": () => ({ ok: false, error: { code: "intervention_not_found", message: "x" } }),
     });
     await view.refresh();
-    (view.root.querySelector('tr[data-user="app"] td') as HTMLElement).click();
+    (view.root.querySelector('tr[data-name="app"] td') as HTMLElement).click();
     const actions = inspected.at(-1)?.actions as HTMLElement;
     await vi.waitFor(() => expect(actions.querySelectorAll(".user-limit").length).toBe(2));
     expect(calls.find((c) => c[0] === "users.limits")?.[1]).toEqual({ id: 1, user: "app", host: "" });
@@ -405,7 +442,7 @@ describe("aba Usuários", () => {
     });
   });
 
-  it("MySQL: um bloco por conta (usuário@host) e aviso sem permissão", async () => {
+  it("MySQL: cada conta (usuário@host) tem os próprios limites e o aviso sem permissão", async () => {
     const denied: UserLimitsInfo = { engine: "mysql", user: "app", host: "%", readable: false, found: false, limits: [] };
     const { view, calls, inspected } = setup({
       "users.list": () => ({ ok: true, result: result(info({ engine: "mysql", users: [user({ user: "app", account_hosts: ["%", "10.%"] })] })) }),
@@ -413,12 +450,16 @@ describe("aba Usuários", () => {
       "users.limits": () => ({ ok: true, result: denied }),
     });
     await view.refresh();
-    (view.root.querySelector('tr[data-user="app"] td') as HTMLElement).click();
-    const actions = inspected.at(-1)?.actions as HTMLElement;
-    await vi.waitFor(() => expect(actions.querySelectorAll(".rules-warning").length).toBe(2));
+    const rows = [...view.root.querySelectorAll<HTMLElement>('tr[data-name="app"]')];
+    expect(rows).toHaveLength(2);
+    for (const [index, account] of ["app@%", "app@10.%"].entries()) {
+      (rows[index]?.querySelector("td:last-child") as HTMLElement).click();
+      const limits = inspected.at(-1)?.actions?.querySelector(".user-limits") as HTMLElement;
+      await vi.waitFor(() => expect(limits.querySelectorAll(".rules-warning").length).toBe(1));
+      expect(limits.textContent).toContain(account);
+      expect(limits.textContent).toContain("mysql.user");
+    }
     expect(calls.filter((c) => c[0] === "users.limits").map((c) => (c[1] as { host: string }).host)).toEqual(["%", "10.%"]);
-    expect(actions.textContent).toContain("app@10.%");
-    expect(actions.textContent).toContain("mysql.user");
   });
 
   it("troca de idioma sem sobrar texto do outro", async () => {
@@ -439,10 +480,10 @@ describe("Grade única", () => {
       "users.error_log": () => ({ ok: true, result: noLog }),
     });
     await view.refresh();
-    expect(view.root.querySelector('[data-grid="users"] .dg-toolbar')).not.toBeNull();
+    expect(view.root.querySelector('[data-grid="access-users"] .dg-toolbar')).not.toBeNull();
     // ordenar, mover, redimensionar, escolher colunas e paginar: tudo do componente único
-    expect(view.root.querySelector('[data-grid="users"] [data-action="choose-columns"]')).not.toBeNull();
-    expect(view.root.querySelector('[data-grid="users"] [data-action="page-size"]')).not.toBeNull();
+    expect(view.root.querySelector('[data-grid="access-users"] [data-action="choose-columns"]')).not.toBeNull();
+    expect(view.root.querySelector('[data-grid="access-users"] [data-action="page-size"]')).not.toBeNull();
   });
 });
 
@@ -459,8 +500,8 @@ describe("Carregamento padrão", () => {
     const pending = view.refresh();
     const area = view.root.querySelector(".loading-area");
     expect(area?.getAttribute("data-state")).toBe("loading");
-    expect(area?.querySelector(".loading-step")?.textContent).toBe("Lendo as contas e o uso");
-    expect(view.root.querySelector('[data-action="refresh-users"]')?.textContent).toBe("Atualizar");
+    expect(area?.querySelector(".loading-step")?.textContent).toBe("Lendo usuários e grupos");
+    expect(view.root.querySelector('[data-action="refresh-access"]')?.textContent).toBe("Atualizar");
     release();
     await pending;
     expect(area?.getAttribute("data-state")).toBe("idle");

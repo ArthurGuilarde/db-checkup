@@ -17,6 +17,7 @@ import type {
 } from "../bridge/commands";
 import { bind, bindText, t, type MessageKey } from "../i18n";
 import { cloneFlow } from "./access-clone";
+import { createTablePicker, MAX_GRANT_TABLES, type TablePair } from "./access-table-picker";
 import { openDialog } from "./dialog";
 import { el } from "./dom";
 import { diagnosticsModule, saveTable } from "./table-export";
@@ -25,7 +26,7 @@ import type { InspectionItem } from "./inspection";
 import { runIntervention, type InterventionOutcome } from "./intervention";
 import { createLoadingArea, runLoading } from "./loading";
 import { showToast } from "./toast";
-import { blockReason, gateControl } from "./privileges";
+import { blockReason, gateControl, privilegeState } from "./privileges";
 
 /**
  * Visão de permissões: a matriz objeto x permissão de um usuário ou grupo, com a
@@ -34,9 +35,9 @@ import { blockReason, gateControl } from "./privileges";
  * Só lê pela ponte; toda mudança passa pelo fluxo de intervenção (prévia, confirmação, registro).
  */
 
-export type PermissionModelId = "read" | "read_write" | "all";
-export type PermissionTarget = "database" | "schema" | "table" | "sequence";
-export type GrantLevel = "database" | "schema" | "table" | "all_tables";
+export type PermissionModelId = "read" | "read_write" | "all" | "admin";
+export type PermissionTarget = "database" | "schema" | "table" | "sequence" | "global";
+export type GrantLevel = "database" | "schema" | "table" | "all_tables" | "global";
 export type AccessMatrixView = "permissions" | "members";
 
 /**
@@ -62,18 +63,33 @@ export const PERMISSION_MODELS: Record<PermissionModelId, Record<Engine, Partial
   },
   all: {
     postgresql: { database: ["ALL"], schema: ["ALL"], table: ["ALL"], sequence: ["ALL"] },
-    mysql: { database: ["ALL PRIVILEGES"], table: ["ALL PRIVILEGES"] },
+    mysql: { database: ["ALL PRIVILEGES"], table: ["ALL PRIVILEGES"], global: ["ALL PRIVILEGES"] },
   },
+  // só no nível global do MySQL, quando quem concede e quem recebe são administradores
+  admin: { postgresql: {}, mysql: { global: ["SUPER"] } },
 };
 export const MODEL_IDS: PermissionModelId[] = ["read", "read_write", "all"];
+/** Modelos do nível global (MySQL, só entre administradores). */
+export const GLOBAL_MODEL_IDS: PermissionModelId[] = ["all", "admin"];
+
+/**
+ * Entre administradores o diálogo oferece mais: o direito de repassar (GRANT OPTION) e,
+ * no MySQL, o nível global com ALL PRIVILEGES ou SUPER. Vale quando a conexão e o usuário
+ * ou grupo escolhido são administradores (superusuário no PostgreSQL; SUPER no MySQL).
+ */
+export function adminOptions(connectionChecks: Record<string, boolean | null> | undefined, subjectIsAdmin: boolean, engine: Engine): boolean {
+  if (!connectionChecks || !subjectIsAdmin) return false;
+  return (engine === "postgresql" ? connectionChecks.superuser : connectionChecks.super) === true;
+}
 
 /** Permissões que o modelo inclui naquele tipo de objeto (lista vazia se o motor não tem o tipo). */
 export function modelPrivileges(engine: Engine, model: PermissionModelId, target: PermissionTarget): string[] {
   return [...(PERMISSION_MODELS[model][engine][target] ?? [])];
 }
 
-export function levelsFor(engine: Engine): GrantLevel[] {
-  return engine === "postgresql" ? ["database", "schema", "table", "all_tables"] : ["database", "table"];
+export function levelsFor(engine: Engine, admin = false): GrantLevel[] {
+  if (engine === "postgresql") return ["database", "schema", "table", "all_tables"];
+  return admin ? ["global", "database", "table"] : ["database", "table"];
 }
 
 /** Parâmetros do alvo de uma intervenção de conceder ou revogar, do lado do usuário ou grupo. */
@@ -95,10 +111,28 @@ export interface GrantRequest {
   database?: string;
   schema?: string;
   table?: string;
+  /** Nível tabela: as marcadas na árvore, num lote só; vale mais que `schema` e `table`. */
+  tables?: TablePair[];
+  /** PostgreSQL, com `tables`: conceder também USAGE nos schemas delas. */
+  usage?: boolean;
   /** PostgreSQL: também mexer em ALTER DEFAULT PRIVILEGES (níveis schema e todas as tabelas). */
   defaults?: boolean;
   /** Donos dos objetos novos: uma execução de `*_default` por dono. */
   owners?: string[];
+  /**
+   * conceder com o direito de repassar (GRANT OPTION) ou, ao revogar, tirar só esse
+   * direito. Só entre administradores.
+   */
+  option?: boolean;
+  /** MySQL, nível global: a lista exata de permissões a revogar (uma a uma), no lugar do modelo. */
+  globalPrivs?: string[];
+}
+
+/** Acrescenta a opção do direito de repassar aos parâmetros de um passo. */
+function withOption(req: GrantRequest, params: InterventionParams): InterventionParams {
+  if (!req.option) return params;
+  if (req.action === "grant") return { ...params, with_option: true };
+  return req.engine === "mysql" ? { ...params, privs: "GRANT OPTION" } : { ...params, option_only: true };
 }
 
 /** As execuções, em ordem, que o diálogo de conceder/revogar roda (a principal e uma por dono). */
@@ -106,25 +140,34 @@ export function grantSteps(req: GrantRequest): GrantStep[] {
   const prefix = `${req.engine}.access.${req.action}`;
   const who = granteeParams(req.engine, req.subject);
   const privs = (target: PermissionTarget): string => modelPrivileges(req.engine, req.model, target).join(",");
+  if (req.level === "table" && req.tables?.length) {
+    const params: InterventionParams = { tables: req.tables, privs: privs("table"), ...who };
+    if (req.engine === "postgresql" && req.action === "grant" && req.usage) params.with_usage = true;
+    return [{ intervention: `${prefix}_tables`, params: withOption(req, params) }];
+  }
+  if (req.engine === "mysql" && req.level === "global") {
+    const list = req.globalPrivs?.length ? req.globalPrivs.join(",") : privs("global");
+    return [{ intervention: `${prefix}_global`, params: withOption(req, { privs: list, ...who }) }];
+  }
   if (req.engine === "mysql") {
     const base: InterventionParams = { database: req.database ?? "", privs: privs(req.level === "table" ? "table" : "database"), ...who };
     if (req.level === "table") base.table = req.table ?? "";
-    return [{ intervention: `${prefix}_${req.level === "table" ? "table" : "database"}`, params: base }];
+    return [{ intervention: `${prefix}_${req.level === "table" ? "table" : "database"}`, params: withOption(req, base) }];
   }
   const steps: GrantStep[] = [];
-  if (req.level === "database") steps.push({ intervention: `${prefix}_database`, params: { database: req.database ?? "", privs: privs("database"), ...who } });
-  else if (req.level === "schema") steps.push({ intervention: `${prefix}_schema`, params: { schema: req.schema ?? "", privs: privs("schema"), ...who } });
-  else if (req.level === "table") steps.push({ intervention: `${prefix}_table`, params: { schema: req.schema ?? "", table: req.table ?? "", privs: privs("table"), ...who } });
+  if (req.level === "database") steps.push({ intervention: `${prefix}_database`, params: withOption(req, { database: req.database ?? "", privs: privs("database"), ...who }) });
+  else if (req.level === "schema") steps.push({ intervention: `${prefix}_schema`, params: withOption(req, { schema: req.schema ?? "", privs: privs("schema"), ...who }) });
+  else if (req.level === "table") steps.push({ intervention: `${prefix}_table`, params: withOption(req, { schema: req.schema ?? "", table: req.table ?? "", privs: privs("table"), ...who }) });
   else
     steps.push({
       intervention: `${prefix}_all_tables`,
-      params: { schema: req.schema ?? "", privs: privs("table"), seq_privs: privs("sequence"), ...who },
+      params: withOption(req, { schema: req.schema ?? "", privs: privs("table"), seq_privs: privs("sequence"), ...who }),
     });
   if (req.defaults && (req.level === "schema" || req.level === "all_tables"))
     for (const owner of req.owners ?? [])
       steps.push({
         intervention: `${prefix}_default`,
-        params: { owner, schema: req.schema ?? "", privs: privs("table"), seq_privs: privs("sequence"), ...who },
+        params: withOption(req, { owner, schema: req.schema ?? "", privs: privs("table"), seq_privs: privs("sequence"), ...who }),
       });
   return steps;
 }
@@ -172,7 +215,7 @@ export function permissionColumns(objects: GrantObject[]): string[] {
   return [...seen].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
-export type CellOrigin = "direct" | "inherited" | "inactive" | "public" | "superuser" | "other";
+export type CellOrigin = "direct" | "inherited" | "inactive" | "public" | "superuser" | "other" | "covered";
 
 export interface Cell {
   origin: CellOrigin;
@@ -181,10 +224,18 @@ export interface Cell {
 }
 
 /** Origem mostrada na célula: a direta vale mais que a herdada; herança desligada fica à parte. */
-export function cellOf(privilege: GrantPrivilege | undefined): Cell | null {
+export function cellOf(privilege: GrantPrivilege | undefined, objectKind?: string): Cell | null {
   if (!privilege || privilege.sources.length === 0) return null;
+  // MySQL: a permissão guardada no nível global (ou no banco) vale nos objetos de baixo, mas não
+  // está guardada neles: a célula diz de onde vem e não se confunde com uma permissão do objeto
+  const covers = (s: GrantSource): boolean => objectKind !== undefined && (s.level === "global" || s.level === "database") && s.level !== objectKind;
+  const own = privilege.sources.filter((s) => !covers(s));
+  if (own.length === 0) {
+    const from = privilege.sources.find((s) => s.active);
+    if (from) return { origin: "covered", via: [from.level] };
+  }
   const pick = (origin: GrantSource["origin"]): GrantSource | undefined =>
-    privilege.sources.find((s) => s.origin === origin && s.active);
+    (own.length ? own : privilege.sources).find((s) => s.origin === origin && s.active);
   const direct = pick("direct");
   if (direct) return { origin: "direct", via: [] };
   const inherited = pick("inherited");
@@ -217,8 +268,16 @@ export function objectLabel(o: GrantObject): string {
 /** "herdada de A > B": a cadeia, ou o nome da origem se não houver. */
 function originText(cell: Cell): string {
   if (cell.origin === "inherited") return t("accessMatrix.origin.inheritedFrom", { chain: cell.via.join(" > ") });
+  if (cell.origin === "covered") return t("accessMatrix.origin.covered", { level: t(`accessMatrix.level.${cell.via[0] === "global" ? "global" : "database"}` as MessageKey) });
   if (cell.origin === "inactive") return t("accessMatrix.origin.inactiveFrom", { chain: cell.via.join(" > ") });
   return t(`accessMatrix.origin.${cell.origin}` as MessageKey);
+}
+
+/** As permissões do objeto que o usuário pode repassar (GRANT OPTION), só as guardadas nele. */
+export function grantablePrivileges(object: GrantObject): string[] {
+  return object.privileges
+    .filter((p) => p.sources.some((s) => s.active && s.grantable && !((s.level === "global" || s.level === "database") && s.level !== object.kind)))
+    .map((p) => p.privilege);
 }
 
 /** Linhas do CSV/xlsx: o que a matriz mostra, com a origem por extenso. */
@@ -230,6 +289,7 @@ export function exportTable(objects: GrantObject[], columns: string[]): { header
     t("accessMatrix.col.object"),
     t("accessMatrix.col.owner"),
     ...columns,
+    t("accessMatrix.col.grantOption"),
   ];
   const rows = objects.map((o) => [
     o.kind,
@@ -238,9 +298,10 @@ export function exportTable(objects: GrantObject[], columns: string[]): { header
     o.name,
     o.owner,
     ...columns.map((c) => {
-      const cell = cellOf(o.privileges.find((p) => p.privilege === c));
+      const cell = cellOf(o.privileges.find((p) => p.privilege === c), o.kind);
       return cell ? originText(cell) : "";
     }),
+    grantablePrivileges(o).join(", "),
   ]);
   return { headers, rows };
 }
@@ -376,7 +437,7 @@ export function createAccessMatrix(client: BridgeClient, deps: AccessMatrixDeps)
   }
 
   function glyph(cell: Cell): string {
-    return cell.origin === "direct" ? "●" : cell.origin === "inherited" ? "↳" : cell.origin === "inactive" ? "○" : "◆";
+    return cell.origin === "direct" ? "●" : cell.origin === "inherited" ? "↳" : cell.origin === "inactive" ? "○" : cell.origin === "covered" ? "·" : "◆";
   }
 
   function renderMatrix(): void {
@@ -386,7 +447,7 @@ export function createAccessMatrix(client: BridgeClient, deps: AccessMatrixDeps)
       body.replaceChildren(el("p", "muted am-empty", t(result?.objects.length ? "accessMatrix.noMatch" : "accessMatrix.empty")));
       return;
     }
-    const head = el("tr", undefined, ...[t("accessMatrix.col.kind"), t("accessMatrix.col.object"), ...columns].map((h) => el("th", undefined, h)));
+    const head = el("tr", undefined, ...[t("accessMatrix.col.kind"), t("accessMatrix.col.object"), ...columns, t("accessMatrix.col.grantOption")].map((h) => el("th", undefined, h)));
     const rows = objects.map((o) => {
       const tr = el("tr", "am-row");
       tr.dataset.key = objectKey(o);
@@ -394,7 +455,7 @@ export function createAccessMatrix(client: BridgeClient, deps: AccessMatrixDeps)
       tr.append(el("td", "am-kind", o.kind), el("td", "am-object", objectLabel(o)));
       for (const c of columns) {
         const p = o.privileges.find((x) => x.privilege === c);
-        const cell = cellOf(p);
+        const cell = cellOf(p, o.kind);
         const td = el("td", "am-cell");
         if (cell) {
           td.classList.add(`am-${cell.origin}`);
@@ -405,6 +466,14 @@ export function createAccessMatrix(client: BridgeClient, deps: AccessMatrixDeps)
         }
         tr.append(td);
       }
+      const grantable = grantablePrivileges(o);
+      const optionCell = el("td", "am-cell am-grant-option");
+      if (grantable.length) {
+        optionCell.title = grantable.join(", ");
+        optionCell.setAttribute("aria-label", `${t("accessMatrix.col.grantOption")}: ${grantable.join(", ")}`);
+        optionCell.append(el("span", "am-mark", "●"));
+      }
+      tr.append(optionCell);
       tr.addEventListener("click", () => {
         selected = objectKey(o);
         for (const row of body.querySelectorAll(".am-row")) row.classList.toggle("row-selected", row === tr);
@@ -415,7 +484,7 @@ export function createAccessMatrix(client: BridgeClient, deps: AccessMatrixDeps)
     const legend = el(
       "p",
       "muted am-legend",
-      `● ${t("accessMatrix.origin.direct")} · ↳ ${t("accessMatrix.legend.inherited")} · ○ ${t("accessMatrix.legend.inactive")}`,
+      `● ${t("accessMatrix.origin.direct")} · ↳ ${t("accessMatrix.legend.inherited")} · ○ ${t("accessMatrix.legend.inactive")} · · ${t("accessMatrix.legend.covered")}`,
     );
     const table = el("table", "am-table", el("thead", undefined, head), el("tbody", undefined, ...rows));
     body.replaceChildren(legend, el("div", "am-scroll", table));
@@ -547,27 +616,59 @@ export function createAccessMatrix(client: BridgeClient, deps: AccessMatrixDeps)
 
   async function askGrant(action: "grant" | "revoke"): Promise<void> {
     const objects = result?.objects ?? [];
-    const levels = levelsFor(engine);
+    // entre administradores, também o direito de repassar e (MySQL) o nível global
+    const admin = adminOptions(privilegeState(connection.id)?.report.checks, result?.subject.superuser ?? false, engine);
+    // Revogar: o nível global aparece sempre que o usuário tem permissão global guardada, mesmo
+    // comum (ex.: depois de tirar o SUPER), para tirá-las uma a uma
+    const globalHeld = (result?.objects ?? [])
+      .filter((o) => o.kind === "global")
+      .flatMap((o) => o.privileges.filter((p) => p.sources.some((x) => x.origin === "direct" && x.level === "global")).map((p) => p.privilege));
+    const levels = levelsFor(engine, admin || (action === "revoke" && globalHeld.length > 0));
     const levelSelect = el("select", "field-input am-level");
     levelSelect.name = "am-level";
     for (const l of levels) levelSelect.append(Object.assign(el("option", undefined, t(`accessMatrix.level.${l}` as MessageKey)), { value: l }));
     const modelSelect = el("select", "field-input am-model");
     modelSelect.name = "am-model";
-    for (const m of MODEL_IDS) modelSelect.append(Object.assign(el("option", undefined, t(`accessMatrix.model.${m}` as MessageKey)), { value: m }));
-    const field = (name: string, label: MessageKey, values: string[], initial: string): [HTMLElement, HTMLInputElement] => {
+    const fillModels = (ids: PermissionModelId[]): void => {
+      const keep = modelSelect.value;
+      modelSelect.replaceChildren(...ids.map((m) => Object.assign(el("option", undefined, t(`accessMatrix.model.${m}` as MessageKey)), { value: m })));
+      if (ids.includes(keep as PermissionModelId)) modelSelect.value = keep;
+    };
+    fillModels(MODEL_IDS);
+    const globalBoxes = new Map<string, HTMLInputElement>();
+    const globalRow = el("div", "am-global-privs", el("span", "field-label", t("accessMatrix.dialog.globalPrivs")));
+    for (const priv of globalHeld) {
+      const box = el("input");
+      box.type = "checkbox";
+      box.value = priv;
+      globalBoxes.set(priv, box);
+      globalRow.append(el("label", "am-owner", box, " ", priv));
+    }
+    const optionBox = el("input");
+    optionBox.type = "checkbox";
+    optionBox.name = "am-option";
+    const optionRow = el(
+      "div",
+      "am-option",
+      el("label", undefined, optionBox, " ", t(action === "grant" ? "accessMatrix.dialog.option" : "accessMatrix.dialog.revokeOption")),
+      el("p", "muted", t(action === "grant" ? "accessMatrix.dialog.optionHelp" : "accessMatrix.dialog.revokeOptionHelp")),
+    );
+    optionRow.hidden = !admin;
+    const fillList = (list: HTMLElement, values: string[]): void => list.replaceChildren(...values.map((v) => Object.assign(el("option"), { value: v })));
+    const field = (name: string, label: MessageKey, values: string[], initial: string): [HTMLElement, HTMLInputElement, HTMLElement] => {
       const input = el("input", "field-input");
       input.name = name;
       input.value = initial;
       input.setAttribute("list", `am-list-${name}`);
       const list = el("datalist");
       list.id = `am-list-${name}`;
-      for (const v of values) list.append(Object.assign(el("option"), { value: v }));
-      return [el("label", "field am-field", el("span", "field-label", t(label)), input, list), input];
+      fillList(list, values);
+      return [el("label", "field am-field", el("span", "field-label", t(label)), input, list), input, list];
     };
     const picked = objects.find((o) => objectKey(o) === selected);
-    const [databaseRow, databaseInput] = field("am-db", engine === "mysql" ? "accessMatrix.dialog.databaseMysql" : "accessMatrix.dialog.database", distinct(objects.map((o) => o.database)), picked?.database || filters.database || connection.database);
+    const [databaseRow, databaseInput, databaseList] = field("am-db", engine === "mysql" ? "accessMatrix.dialog.databaseMysql" : "accessMatrix.dialog.database", distinct(objects.map((o) => o.database)), picked?.database || filters.database || connection.database);
     if (engine === "mysql") databaseRow.insertBefore(el("small", "muted am-field-hint", t("accessMatrix.dialog.databaseMysqlHelp")), databaseRow.querySelector("input"));
-    const [schemaRow, schemaInput] = field("am-sch", "accessMatrix.dialog.schema", distinct(objects.map((o) => o.schema)), picked?.schema || filters.schema);
+    const [schemaRow, schemaInput, schemaList] = field("am-sch", "accessMatrix.dialog.schema", distinct(objects.map((o) => o.schema)), picked?.schema || filters.schema);
     const [tableRow, tableInput2] = field("am-tbl", "accessMatrix.dialog.table", distinct(objects.filter((o) => o.kind === "table").map((o) => o.name)), picked?.kind === "table" ? picked.name : "");
     const defaultsBox = el("input");
     defaultsBox.type = "checkbox";
@@ -591,36 +692,89 @@ export function createAccessMatrix(client: BridgeClient, deps: AccessMatrixDeps)
         }),
       );
     };
+    // no nível tabela, a árvore marca várias de uma vez; digitar o nome fica recolhido
+    const usageBox = el("input");
+    usageBox.type = "checkbox";
+    usageBox.name = "am-usage";
+    usageBox.checked = true;
+    const usageRow = el("div", "am-usage", el("label", undefined, usageBox, " ", t("accessMatrix.dialog.usage")), el("p", "muted", t("accessMatrix.dialog.usageHelp")));
+    const manual = el("details", "am-manual", bindText(el("summary"), "accessMatrix.dialog.typeName"));
+    const typed = (): boolean => tableInput2.value.trim() !== "";
+    const picker = createTablePicker({
+      client,
+      connection,
+      action,
+      grants: result,
+      subject,
+      askPassword,
+      ...(picked?.kind === "table" ? { picked: [picked.schema || picked.database, picked.name] as TablePair } : {}),
+      onChange: () => syncTables(),
+      onNames: (names) => {
+        // a tabela que veio da matriz já está marcada: sem isso, desmarcá-la não a tiraria do pedido
+        if (picker.selected().length) tableInput2.value = "";
+        if (action !== "grant") return;
+        const schemas = names.schemas.map((s) => s.name);
+        if (engine === "mysql") fillList(databaseList, distinct([...schemas, ...objects.map((o) => o.database)]));
+        else fillList(schemaList, distinct([...schemas, ...objects.map((o) => o.schema)]));
+      },
+    });
+    /** Sem tabela marcada nem digitada, ou com tabelas demais, o diálogo não segue. */
+    const syncTables = (): void => {
+      const count = picker.selected().length;
+      const level = levelSelect.value as GrantLevel;
+      usageRow.hidden = !(engine === "postgresql" && action === "grant" && level === "table" && count > 0);
+      if (picker.failed()) manual.open = true;
+      const none = count === 0 && !typed() && !picker.failed();
+      const problem = none ? t("accessMatrix.dialog.noTables") : count > MAX_GRANT_TABLES ? t("accessMatrix.dialog.tooMany", { max: String(MAX_GRANT_TABLES) }) : "";
+      picker.setProblem(level === "table" ? problem : "");
+    };
+    tableInput2.addEventListener("input", () => syncTables());
     const preview = el("p", "muted am-model-preview");
     const syncLevel = (): void => {
       const level = levelSelect.value as GrantLevel;
-      databaseRow.hidden = !(level === "database" || engine === "mysql");
+      fillModels(level === "global" ? GLOBAL_MODEL_IDS : MODEL_IDS);
+      const listed = action === "revoke" && engine === "mysql" && level === "global";
+      globalRow.hidden = !listed;
+      modelSelect.closest("label")?.toggleAttribute("hidden", listed);
+      preview.hidden = listed;
+      databaseRow.hidden = level === "global" || !(level === "database" || engine === "mysql");
       schemaRow.hidden = engine === "mysql" || level === "database";
       tableRow.hidden = level !== "table";
+      picker.root.hidden = manual.hidden = level !== "table";
+      // no nível tabela, banco e schema digitados só servem para o nome digitado
+      if (level === "table") manual.append(databaseRow, schemaRow, tableRow);
+      else manual.after(databaseRow, schemaRow, tableRow);
+      syncTables();
       defaultsRow.hidden = !(engine === "postgresql" && (level === "schema" || level === "all_tables"));
       const target: PermissionTarget = level === "all_tables" ? "table" : level;
       const model = modelSelect.value as PermissionModelId;
       preview.textContent = t("accessMatrix.dialog.includes", { privs: modelPrivileges(engine, model, level === "database" && engine === "mysql" ? "database" : target).join(", ") });
       syncOwners();
     };
-    levelSelect.value = picked && levels.includes(picked.kind as GrantLevel) ? (picked.kind as GrantLevel) : levels[levels.length - 1] ?? "table";
+    levelSelect.value = picked && levels.includes(picked.kind as GrantLevel) ? (picked.kind as GrantLevel) : "table";
     if (!levels.includes(levelSelect.value as GrantLevel)) levelSelect.value = levels[0] ?? "database";
     levelSelect.addEventListener("change", syncLevel);
     modelSelect.addEventListener("change", syncLevel);
     schemaInput.addEventListener("input", syncOwners);
-    syncLevel();
     const label = (key: MessageKey, node: HTMLElement): HTMLElement => el("label", "field am-field", el("span", "field-label", t(key)), node);
     const content = el(
       "div",
       "am-dialog",
       label("accessMatrix.dialog.level", levelSelect),
+      picker.root,
+      manual,
       databaseRow,
       schemaRow,
       tableRow,
       label("accessMatrix.dialog.model", modelSelect),
       preview,
+      globalRow,
+      usageRow,
+      optionRow,
       defaultsRow,
     );
+    syncLevel();
+    void picker.load();
     const answer = await openDialog({
       title: t(action === "grant" ? "accessMatrix.dialog.grantTitle" : "accessMatrix.dialog.revokeTitle", { name: subject.name }),
       body: t("accessMatrix.dialog.body"),
@@ -640,9 +794,14 @@ export function createAccessMatrix(client: BridgeClient, deps: AccessMatrixDeps)
       database: databaseInput.value.trim() || connection.database,
       schema: schemaInput.value.trim(),
       table: tableInput2.value.trim(),
+      tables: level === "table" ? picker.selected() : [],
+      usage: usageBox.checked,
       defaults: engine === "postgresql" && defaultsBox.checked,
       owners: [...ownerBoxes].filter(([, box]) => box.checked).map(([owner]) => owner),
+      option: admin && optionBox.checked,
+      ...(action === "revoke" && engine === "mysql" && level === "global" ? { globalPrivs: [...globalBoxes].filter(([, b]) => b.checked).map(([p]) => p) } : {}),
     });
+    if (action === "revoke" && engine === "mysql" && level === "global" && [...globalBoxes.values()].every((b) => !b.checked) && !optionBox.checked) return;
     await runSteps(steps);
   }
 
@@ -753,7 +912,7 @@ export function createAccessMatrix(client: BridgeClient, deps: AccessMatrixDeps)
     const objects = visibleObjects();
     const { headers, rows } = exportTable(objects, permissionColumns(objects));
     const origin = {
-      module: diagnosticsModule("access"),
+      module: diagnosticsModule("users"),
       table: t("tableExport.tables.permissions"),
       connection: connection.name,
       filters: [{ label: `${t("tableExport.origin.subject")}: ${subject.name}`, slug: subject.name }],

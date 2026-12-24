@@ -1412,7 +1412,7 @@ th[aria-sort] .ti-sort {
   margin: 0;
 }
 
-/* aba Usuários */
+/* aba Usuários e Acessos */
 .users-body {
   display: flex;
   flex-direction: column;
@@ -1452,11 +1452,6 @@ th[aria-sort] .ti-sort {
 /* data e origem do último uso numa linha só, em vez de quatro */
 .users-last {
   white-space: nowrap;
-}
-.users-view .users-filter,
-.users-view .users-search {
-  width: auto;
-  flex: 0 1 14rem;
 }
 
 /* Aba Consultas */
@@ -2094,6 +2089,63 @@ th[aria-sort] .ti-sort {
 /* Acessos: subabas Usuários e Grupos logo acima da grade */
 .access-view .access-tabs {
   margin-top: 0;
+  border-bottom: 0;
+}
+
+/* o filtro de estado divide a linha com as subabas, para não tirar altura da grade */
+.access-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* busca e filtros numa linha; o texto de apresentação fica recolhido, para a grade não perder altura */
+.access-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.access-filters[hidden] {
+  display: none;
+}
+
+.access-filters .users-search {
+  flex: 0 1 14rem;
+  width: auto;
+}
+
+.access-filters .access-filter {
+  width: auto;
+  max-width: 15rem;
+}
+
+.access-about {
+  font-size: 0.9em;
+}
+
+.access-about > summary {
+  width: fit-content;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.access-about > p {
+  max-width: 100ch;
+  margin: 6px 0;
+}
+
+.access-about-warning {
+  margin-left: 10px;
+  color: var(--warning);
+}
+
+.access-states {
+  margin: 4px 0;
 }
 
 .access-view .ti-table-wrap {
@@ -2108,7 +2160,7 @@ th[aria-sort] .ti-sort {
 
 /* Sem rolagem da página: 15 linhas cabem em 1600x900; acima disso rola só a grade */
 .access-view .ti-table-wrap > .data-grid .dg-scroll {
-  max-height: max(280px, calc(100vh - 405px));
+  max-height: max(280px, calc(100vh - 415px));
 }
 
 /* estados como botões (um ou mais) e a barra das ações em lote */
@@ -2170,6 +2222,15 @@ th[aria-sort] .ti-sort {
   background: var(--success);
 }
 
+.client-state-chip[data-state="inactive"]::before {
+  background: var(--danger);
+  border-radius: 2px;
+}
+
+.client-state-chip[data-state="superuser"]::before {
+  background: var(--accent);
+}
+
 .client-state-chip[data-state="idle_in_transaction"]::before {
   background: var(--warning);
 }
@@ -2219,6 +2280,33 @@ th[aria-sort] .ti-sort {
 
 .dg-table tr.row-marked td {
   background: color-mix(in srgb, var(--danger) 7%, transparent);
+}
+
+/* a barra fica abaixo da grade, para a lista não pular ao marcar o primeiro */
+.access-bulk {
+  margin: 8px 0 0;
+}
+
+.client-state-chip[hidden],
+.access-filters [hidden],
+.access-bulk[hidden],
+.access-bulk [hidden] {
+  display: none;
+}
+
+/* a caixa não aumenta a linha: 15 contas seguem cabendo sem rolar */
+.access-table .client-mark {
+  display: block;
+  margin: 0 auto;
+}
+
+.access-view .ti-table-wrap:has(+ .access-bulk:not([hidden])) > .data-grid .dg-scroll {
+  max-height: max(240px, calc(100vh - 465px));
+}
+
+.intervention-account-impact ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
 }
 
 .client-bulk-list ul {

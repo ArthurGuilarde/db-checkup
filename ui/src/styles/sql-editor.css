@@ -196,6 +196,17 @@
   border: 1px solid var(--accent);
 }
 /* comando rodando, com tempo, comando atual e Parar */
+.sql-background {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+}
+.sql-background p {
+  margin: 0;
+}
 .sql-running {
   display: flex;
   flex-direction: column;

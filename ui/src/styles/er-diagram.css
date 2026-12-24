@@ -329,10 +329,27 @@
   display: flex;
   flex: none;
   flex-direction: column;
-  width: 260px;
+  position: relative;
+  width: var(--side-width, 260px);
   min-height: 0;
   background: var(--surface-panel);
   border-right: 1px solid var(--border-subtle);
+}
+
+/* Alça da borda direita da coluna */
+.side-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  z-index: 5;
+  width: 6px;
+  cursor: col-resize;
+}
+
+.side-resizer:hover {
+  background: var(--accent);
+  opacity: 0.5;
 }
 
 .er-side {
@@ -603,7 +620,8 @@
 
 .er-insp-tabs {
   display: flex;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 2px;
   border-bottom: 1px solid var(--border-subtle);
 }
 

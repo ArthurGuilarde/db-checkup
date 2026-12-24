@@ -1,6 +1,6 @@
 import { Play, Plug, Square, SquareTerminal } from "lucide";
 import type { BridgeClient, BridgeError, BridgeResult } from "../bridge/client";
-import type { ConnectionRecord, EditApplied, EditChanges, EditInfo, EditorConfirmation, EditorRunResult, StatementResult } from "../bridge/commands";
+import type { BackgroundJob, BackgroundNotice, ConnectionRecord, EditApplied, EditChanges, EditInfo, EditorConfirmation, EditorRunResult, StatementResult } from "../bridge/commands";
 import { openDialog } from "../components/dialog";
 import { el } from "../components/dom";
 import { setupTabs, type TabsHandle } from "../components/tabs";
@@ -34,12 +34,23 @@ export interface SqlEditorScreen {
   /** Roda a seleção ou o comando sob o cursor. */
   run(): Promise<EditorRunResult | null>;
   code(): SqlCode | null;
+  /** Abre o editor da conexão e acrescenta `sql` ao fim do texto, sem apagar o que havia. */
+  append(connectionId: number, sql: string): Promise<boolean>;
   /** Grava já o texto pendente (troca de conexão, fechar a tela). */
   flush(): Promise<void>;
 }
 
 /** Espera antes de mostrar a barra de "rodando" (ms): comando rápido não pisca. */
 const RUNNING_BAR_DELAY_MS = 400;
+
+/** De quanto em quanto tempo consultar o comando em segundo plano (ms). */
+const BACKGROUND_POLL_MS = 2000;
+
+const BACKGROUND_END: Record<"done" | "failed" | "stopped", MessageKey> = {
+  done: "sqlEditor.background.done",
+  failed: "sqlEditor.background.failed",
+  stopped: "sqlEditor.background.stopped",
+};
 
 /** Erros de comando com texto próprio no editor. */
 const KNOWN_ERRORS: Partial<Record<string, MessageKey>> = {
@@ -217,12 +228,45 @@ function resultBlock(
   return block;
 }
 
+/** Aviso do comando que passou do tempo limite e segue no servidor. */
+function backgroundNotice(background: BackgroundNotice): HTMLElement {
+  const title = bind(el("p", "sql-background-title"), (node) => {
+    node.textContent = t("sqlEditor.background.title", { limit: formatNumber(background.limit_s) });
+  });
+  const parts: HTMLElement[] = [title, createSqlBlock({ sql: background.sql, className: "intervention-sql" }).root];
+  if (background.skipped > 0) {
+    parts.push(
+      bind(el("p", "sql-background-skipped"), (node) => {
+        node.textContent = t("sqlEditor.background.skipped", { count: formatNumber(background.skipped) });
+      }),
+    );
+  }
+  parts.push(bindText(el("p", "muted"), "sqlEditor.background.howToStop"), bindText(el("p", "muted"), "sqlEditor.background.closeNote"));
+  const notice = el("div", "sql-background rules-warning", ...parts);
+  notice.setAttribute("role", "status");
+  notice.dataset.job = background.job_id;
+  notice.dataset.state = "running";
+  return notice;
+}
+
+/** O resultado real de um comando que terminou em segundo plano. */
+function backgroundResult(job: BackgroundJob): HTMLElement {
+  const state = job.state === "running" ? "done" : job.state;
+  const parts: HTMLElement[] = [bindText(el("p", "sql-background-title"), BACKGROUND_END[state])];
+  if (job.result) {
+    parts.push(statementSummary(job.result));
+    if (!job.result.error && job.result.columns.length) parts.push(resultBlock(job.result));
+  }
+  return el("div", "sql-background-result", ...parts);
+}
+
 export function renderRun(run: EditorRunResult, editing?: GridEditingContext): HTMLElement {
   const parts: HTMLElement[] = [];
   const total = bind(el("p", "muted sql-total"), (node) => {
     node.textContent = t("sqlEditor.total", { count: formatNumber(run.results.length), ms: formatNumber(run.duration_ms) });
   });
   parts.push(total, ...run.results.map(statementSummary));
+  if (run.background) parts.push(backgroundNotice(run.background));
   if (run.cancelled) parts.push(bindText(el("p", "rules-warning"), "sqlEditor.cancelledRun"));
   else if (run.stopped) parts.push(bindText(el("p", "rules-warning"), "sqlEditor.stopped"));
   // uma aba por comando que devolveu colunas; abre na do último
@@ -282,6 +326,8 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
   const saveDelay = deps.saveDelayMs ?? 600;
   let current: number | null = null;
   let code: SqlCode | null = null;
+  // a leitura do texto guardado em andamento: false = falhou (acrescentar gravaria por cima)
+  let loading: Promise<boolean> = Promise.resolve(true);
   let pending: { id: number; text: string } | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   // conexões com o editor rodando agora (cada conexão roda uma execução por vez)
@@ -353,7 +399,7 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
     modeNote.textContent = t(safe ? "sqlEditor.readOnly" : "sqlEditor.writable");
   }
 
-  async function load(id: number, noticeHost: HTMLElement): Promise<void> {
+  async function load(id: number, noticeHost: HTMLElement): Promise<boolean> {
     current = id;
     const item = record(id);
     if (code && item) code.setDialect(item.engine);
@@ -361,10 +407,11 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
     showMode(id);
     const res = await client.call("editor.get_text", { id });
     // trocou de conexão enquanto lia: ignora
-    if (current !== id || !code) return;
+    if (current !== id || !code) return false;
     pending = null;
     code.setText(res.ok ? res.result.text : "");
     pending = null;
+    return res.ok;
   }
 
   const editingContext: GridEditingContext = {
@@ -393,6 +440,20 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
   const screen: SqlEditorScreen = {
     code: () => code,
     flush,
+    async append(connectionId, sql) {
+      layout.setActiveNav("sql-editor");
+      screen.show(connectionId);
+      const loaded = await loading;
+      if (!loaded || current !== connectionId || !code) {
+        showToast(t("sqlEditor.appendFailed"), { kind: "error" });
+        return false;
+      }
+      const text = code.getText().replace(/\s+$/, "");
+      code.setText(text ? `${text}\n\n${sql}\n` : `${sql}\n`);
+      scheduleSave(connectionId, code.getText());
+      code.focus();
+      return true;
+    },
     show(connectionId) {
       void flush();
       if (current !== null && currentCard && code && output && status && runButton && modeNote) {
@@ -491,7 +552,7 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
       card.dataset.connection = String(startId);
       layout.main.replaceChildren(card);
       currentCard = { card, noticeHost };
-      void load(startId, noticeHost);
+      loading = load(startId, noticeHost);
     },
     async run() {
       if (!code || current === null || !output || !status || !runButton || !currentCard) return null;
@@ -536,6 +597,8 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
         return null;
       }
       out.replaceChildren(renderRun(res.result, editingContext));
+      const notice = out.querySelector<HTMLElement>(".sql-background");
+      if (res.result.background && notice) followBackground(id, res.result.background, notice);
       return res.result;
     },
   };
@@ -544,6 +607,67 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
   function openEditor(id: number): void {
     layout.setActiveNav("sql-editor");
     screen.show(id);
+  }
+
+  /**
+   * o comando em segundo plano fica na bandeja, com o tempo e Parar, até o banco responder.
+   * No fim o aviso no editor mostra o resultado, que também abre pelo Ver resultado.
+   */
+  function followBackground(id: number, background: BackgroundNotice, notice: HTMLElement): void {
+    const jobId = background.job_id;
+    let polling = false;
+    const item = addToDock(
+      {
+        title: t("sqlEditor.dockTitle", { name: record(id)?.name ?? "" }),
+        detail: t("sqlEditor.background.dockDetail"),
+        percent: null,
+        startedAt: performance.now() - background.limit_s * 1000,
+      },
+      () => openEditor(id),
+      {
+        keepOnRestore: true,
+        stop: async () => {
+          const res = await client.call("editor.background_cancel", { job_id: jobId });
+          if (!res.ok) showToast(t("sqlEditor.stopFailed", { message: res.error.message }), { kind: "error" });
+          return res.ok && res.result.sent > 0;
+        },
+        onDismiss: () => void client.call("editor.background_dismiss", { job_id: jobId }),
+      },
+    );
+    const timer = setInterval(() => {
+      if (polling) return;
+      polling = true;
+      void client.call("editor.background_get", { job_id: jobId }).then((res) => {
+        polling = false;
+        if (!res.ok) {
+          // outro erro de ponte é passageiro: tenta de novo na próxima volta
+          if (res.error.code !== "unknown_job") return;
+          clearInterval(timer);
+          notice.dataset.state = "lost";
+          notice.replaceChildren(bindText(el("p"), "sqlEditor.background.lost"));
+          item.finish("failed");
+          return;
+        }
+        const job = res.result;
+        if (job.state === "running") {
+          item.update({ detail: t("sqlEditor.background.dockDetail") });
+          return;
+        }
+        clearInterval(timer);
+        notice.dataset.state = job.state;
+        notice.classList.toggle("rules-warning", job.state !== "done");
+        notice.replaceChildren(backgroundResult(job));
+        item.finish(job.state, () => {
+          openEditor(id);
+          void openDialog({
+            title: t("sqlEditor.background.resultTitle"),
+            body: "",
+            content: el("div", undefined, createSqlBlock({ sql: job.sql, className: "intervention-sql" }).root, backgroundResult(job)),
+            confirm: "sqlEditor.edit.close",
+          });
+        });
+      });
+    }, BACKGROUND_POLL_MS);
   }
 
   /**
@@ -632,7 +756,9 @@ export function createSqlEditorScreen(layout: Layout, client: BridgeClient, deps
       clearInterval(timer);
       bar.remove();
     }
-    if (dockItem) {
+    // o que foi para segundo plano tem o próprio item na bandeja
+    if (dockItem && res.ok && res.result.background) (dockItem as DockItem).remove();
+    else if (dockItem) {
       const item: DockItem = dockItem;
       const ok = res.ok && res.result.results.every((r) => r.error === null);
       item.finish(ok ? "done" : "failed", () => openEditor(id));

@@ -1283,6 +1283,8 @@ export interface AccessRole {
   superuser: boolean;
   /** Papel de sistema do PostgreSQL (pg_*). */
   system: boolean;
+  /** A conta desta conexão: não pode ser removida nem marcada para ações em lote. */
+  own?: boolean;
   password: AccessPassword;
   /** Grupos de que participa. */
   groups: string[];
@@ -1394,6 +1396,8 @@ export interface CloneItem {
   /** PostgreSQL: dono das permissões padrão. */
   owner: string;
   privileges: string[];
+  /** o item mexe só no direito de repassar (GRANT OPTION). */
+  option?: boolean;
   /** Posição da ação que executa o item em `actions`. */
   action: number;
 }
@@ -1440,7 +1444,7 @@ export interface InterventionInfo {
   description: Record<"pt" | "en", string>;
   effect: Record<"pt" | "en", string>;
   sql_template: string;
-  params: { name: string; kind: "int" | "ident" | "text" | "secret" | "privs" | "ints"; minimum?: number; maximum?: number }[];
+  params: { name: string; kind: "int" | "ident" | "text" | "secret" | "privs" | "ints" | "flag" | "tables" | "switch" | "accounts"; minimum?: number; maximum?: number }[];
   docs: { url: string; title: string }[];
   /** Parâmetro com o id de uma sessão do servidor: o app recusa as próprias. */
   session_param: string | null;
@@ -1481,10 +1485,33 @@ export interface EditorRunResult {
   cancelled: boolean;
   read_only: boolean;
   max_rows: number;
+  /** comando de escrita do MySQL que passou do limite e segue no servidor. */
+  background?: BackgroundNotice | null;
+}
+
+export interface BackgroundNotice {
+  job_id: string;
+  sql: string;
+  /** Posição do comando no lote (a partir de 0). */
+  index: number;
+  started_at: string;
+  /** Quantos comandos seguintes não vão rodar. */
+  skipped: number;
+  limit_s: number;
+}
+
+export interface BackgroundJob extends BackgroundNotice {
+  connection_id: number;
+  connection_name: string;
+  state: "running" | "done" | "failed" | "stopped";
+  elapsed_ms: number;
+  duration_ms: number | null;
+  result: StatementResult | null;
+  stop_requested: boolean;
 }
 
 /** Valores dos parâmetros; lista de inteiros só nas intervenções em lote. */
-export type InterventionParams = Record<string, string | number | number[]>;
+export type InterventionParams = Record<string, string | number | number[] | [string, string][] | boolean>;
 
 export interface InterventionPreview {
   connection: ConnectionRecord;
@@ -1501,6 +1528,20 @@ export interface InterventionPreview {
    * oferece encerrá-las com as intervenções de sessão (`pid`). null se não deu para ler.
    */
   open_sessions?: { pid: number; detail: string }[] | null;
+  /** Remover ou inativar contas em lote: o que existe em volta de cada uma. */
+  account_impact?: AccountImpact[] | null;
+}
+
+export interface AccountImpact {
+  name: string;
+  host: string;
+  /** null = não deu para ler. */
+  sessions: number | null;
+  /** PostgreSQL: objetos do papel e permissões que ele tem. */
+  owned_objects: number | null;
+  privileges: number | null;
+  /** MySQL: views, rotinas, triggers e eventos com a conta como DEFINER. */
+  definers: number | null;
 }
 
 /** O que existe em volta de um grupo e se o servidor tem grupos. */
@@ -1841,7 +1882,114 @@ export interface TrackingExported {
   rows: number;
 }
 
+/**
+ * Alterar tabela pelo Diagrama ER: contrato fixo com o Python.
+ * Mensagens chegam como código + parâmetros; a tela traduz em `erTable.msg.<code>`.
+ */
+export interface DesignMsg {
+  code: string;
+  params: Record<string, string | number>;
+}
+
+export interface DesignColumn {
+  name: string;
+  type: string;
+  nullable: boolean;
+  /** Expressão SQL pronta ('new', 0, now()); null = sem padrão. */
+  default: string | null;
+  comment: string | null;
+  is_primary: boolean;
+  is_foreign: boolean;
+  referenced: boolean;
+  generated: boolean;
+  auto_increment: boolean;
+  /** Motivo de não poder mudar o tipo. */
+  type_locked: DesignMsg | null;
+  /** Motivo de não poder mudar nada. */
+  locked: DesignMsg | null;
+}
+
+export interface TableDesign {
+  engine: Engine;
+  version: string;
+  schema: string;
+  table: string;
+  rows_estimate: number | null;
+  bytes: number | null;
+  safe_mode: boolean;
+  columns: DesignColumn[];
+  indexes: { name: string; columns: string[]; is_unique: boolean; is_primary: boolean }[];
+  type_suggestions: string[];
+  blocked: DesignMsg | null;
+}
+
+export interface DesignChanges {
+  columns: { name: string; type?: string; nullable?: boolean; default?: string | null }[];
+  indexes: { name: string; columns: { name: string; desc: boolean }[]; unique: boolean; concurrently: boolean }[];
+  lock_wait_s: number;
+}
+
+export interface DesignStatement {
+  sql: string;
+  kind: "session" | "alter" | "index";
+  lock: "none" | "writes" | "all";
+  rewrite: "none" | "copy" | "rebuild" | "scan";
+  subject: string;
+  notes: DesignMsg[];
+}
+
+export interface DesignPlan {
+  statements: DesignStatement[];
+  problems: DesignMsg[];
+  warnings: DesignMsg[];
+  lossy: boolean;
+  needs_name: boolean;
+}
+
+export interface DesignCheck {
+  items: { level: "ok" | "warn" | "error"; msg: DesignMsg }[];
+  sessions: { pid: number; user: string; seconds: number }[];
+}
+
+export interface DesignRun {
+  status: "ok" | "error" | "cancelled";
+  steps: { sql: string; result: string; duration_ms: number; error: string | null }[];
+  failed_index: number | null;
+  leftover_index: { name: string; drop_sql: string } | null;
+  msg: DesignMsg | null;
+  duration_ms: number;
+  entry: unknown;
+}
+
+/** Amostra de linhas. Em binário, `text` é o tamanho em bytes. */
+export type SampleCell = null | { text: string; cut: boolean; binary: boolean };
+
+export interface TableSample {
+  columns: { name: string; type: string }[];
+  rows: SampleCell[][];
+  limit: number;
+  read_at: string;
+}
+
 export interface Commands {
+  "table.design_read": { params: { id: number; schema: string; table: string }; result: TableDesign };
+  "table.design_plan": { params: { id: number; schema: string; table: string; changes: DesignChanges }; result: DesignPlan };
+  "table.design_check": { params: { id: number; schema: string; table: string; changes: DesignChanges }; result: DesignCheck };
+  /** Erros: safe_mode_on, confirmation_required, name_mismatch, plan_changed, plan_blocked, not_connected. */
+  "table.design_run": {
+    params: {
+      id: number;
+      schema: string;
+      table: string;
+      changes: DesignChanges;
+      statements: string[];
+      confirmed: true;
+      typed_name: string | null;
+      run_id: string;
+    };
+    result: DesignRun;
+  };
+  "schema.sample": { params: { id: number; schema: string; table: string }; result: TableSample };
   "app.info": { params: Record<string, never>; result: AppInfo };
   "app.ping": { params: { message?: string }; result: { message: string } };
   "settings.get": { params: Record<string, never>; result: Settings };
@@ -2103,6 +2251,13 @@ export interface Commands {
   };
   /** Botão Parar do editor: cancela o comando em curso e os seguintes da execução. */
   "editor.cancel": { params: { id: number; run_id?: string }; result: { sent: number } };
+  /** Comandos em segundo plano. Erro de `get`: unknown_job. */
+  "editor.background_list": { params: { id?: number }; result: BackgroundJob[] };
+  "editor.background_get": { params: { job_id: string }; result: BackgroundJob };
+  "editor.background_cancel": { params: { job_id: string }; result: { sent: number } };
+  "editor.background_dismiss": { params: { job_id: string }; result: boolean };
+  /** Parar uma execução acompanhada por `run_id`. */
+  "commands.cancel": { params: { run_id: string }; result: { sent: number } };
   /** Esta grade dá para editar? Erros: not_connected, connection_lost. */
   "editor.edit_info": { params: { id: number; sql: string; columns: string[] }; result: EditInfo };
   /** Os UPDATE/INSERT/DELETE exatos. Erros: safe_mode_on, invalid_key, invalid_column, readonly_column, no_changes… */

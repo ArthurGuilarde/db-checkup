@@ -107,7 +107,7 @@ export async function saveTable(
   return res.result.path;
 }
 
-type DiagnosticsTab = "tables-indexes" | "locks" | "clients" | "access-log" | "server" | "users" | "access" | "queries" | "audit" | "listen" | "tracking" | "overview";
+type DiagnosticsTab = "tables-indexes" | "locks" | "clients" | "access-log" | "server" | "users" | "queries" | "audit" | "listen" | "tracking" | "overview";
 
 /** Nome do módulo de uma aba do Diagnóstico: "Diagnóstico › Clientes". */
 export function diagnosticsModule(tab: DiagnosticsTab): string {

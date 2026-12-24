@@ -45,6 +45,7 @@ MYSQL_CHECKS = (
     "system_variables_admin",
     "create_user",
     "grant_option",
+    "role_admin",
     "insert",
     "index",
     "performance_schema_select",
@@ -152,6 +153,7 @@ _GRANT = re.compile(
 )
 _PART = r"(\*|`(?:[^`]|``)*`|[\w$]+)"
 _OBJECT = re.compile(rf"^{_PART}\.{_PART}$")
+_ADMIN_OPTION = re.compile(r"WITH\s+ADMIN\s+OPTION\s*$", re.IGNORECASE)
 _PRIV_SPLIT = re.compile(r",\s*(?![^()]*\))")
 _ROLE_NAME = re.compile(r"`(?:[^`]|``)*`@`(?:[^`]|``)*`")
 _SYSTEM_SCHEMAS = ("performance_schema", "sys", "mysql", "information_schema")
@@ -242,7 +244,16 @@ def _mysql_checks(session: Session, version: ServerVersion) -> dict[str, bool | 
     glob: _Scope | None = None
     schemas: dict[str, _Scope] = {}
     try:
-        glob, schemas = parse_grants(_read_grants(session, version))
+        lines = _read_grants(session, version)
+        glob, schemas = parse_grants(lines)
+        # roles só existem no MySQL 8.0+: fora dele fica desconhecida e não bloqueia nada
+        if version.product == "mysql" and version.major >= 8:  # noqa: PLR2004
+            # WITH ADMIN OPTION numa role deixa dar aquela role, mesmo sem ROLE_ADMIN
+            checks["role_admin"] = (
+                glob.has("role_admin")
+                or glob.has("super")
+                or any(_ADMIN_OPTION.search(line) for line in lines)
+            )
     except DbAccessError as exc:
         if exc.kind == ErrorKind.CONNECTION_LOST:
             raise

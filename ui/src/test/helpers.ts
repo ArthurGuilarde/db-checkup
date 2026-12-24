@@ -36,8 +36,11 @@ export function expectOnlyLanguageTexts(root: Element): void {
     const texts = ownTexts(root);
     for (const [key, value] of leaves(other)) {
       if (key === "appName" || value === t(key as never)) continue;
+      // a expressão regular é cara: só para quem contém o texto em algum lugar
+      const suspects = texts.filter((text) => text.includes(value));
+      if (suspects.length === 0) continue;
       const pattern = new RegExp(`(^|[^\\p{L}])${escapeRegExp(value)}($|[^\\p{L}])`, "u");
-      for (const text of texts) expect(text, `${language}: ${key}`).not.toMatch(pattern);
+      for (const text of suspects) expect(text, `${language}: ${key}`).not.toMatch(pattern);
     }
   }
 }

@@ -566,3 +566,55 @@ describe("conexão ativa global no diagrama", () => {
     expect(warning).toContain("Marque na árvore");
   });
 });
+
+describe("depois de alterar a tabela", () => {
+  it("relê só a tabela e mantém posição, zoom e seleção", async () => {
+    const fresh = schemaResult();
+    const orders = fresh.schema.tables.find((tb) => tb.name === "orders");
+    const first = orders?.columns[0];
+    if (first) first.type = "numeric(30)";
+    // lida sozinha, a tabela vem sem a marca de chave estrangeira
+    for (const column of orders?.columns ?? []) column.is_foreign = false;
+    let altered = false;
+    const { screen, calls } = setup({
+      handlers: {
+        "schema.read": () => ({ ok: true, result: altered ? fresh : schemaResult() }),
+        "table.design_read": () => ({
+          ok: true,
+          result: {
+            engine: "postgresql", version: "16", schema: "public", table: "orders", rows_estimate: null, bytes: null, safe_mode: false,
+            columns: [{ name: "id", type: "bigint", nullable: false, default: null, comment: null, is_primary: true, is_foreign: false, referenced: false, generated: false, auto_increment: false, type_locked: null, locked: null }],
+            indexes: [], type_suggestions: [], blocked: null,
+          },
+        }),
+        "table.design_plan": () => ({ ok: true, result: { statements: [{ sql: "ALTER", kind: "alter", lock: "none", rewrite: "none", subject: "id", notes: [] }], problems: [], warnings: [], lossy: false, needs_name: false } }),
+        "table.design_check": () => ({ ok: true, result: { items: [], sessions: [] } }),
+        "table.design_run": () => {
+          altered = true;
+          return { ok: true, result: { status: "ok", steps: [], failed_index: null, leftover_index: null, msg: null, duration_ms: 1, entry: {} } };
+        },
+      },
+    });
+    await load(screen, 1);
+    screen.selectTable("public.orders");
+    const canvas = screen.canvas() as NonNullable<ReturnType<typeof screen.canvas>>;
+    canvas.setView({ x: 33, y: 44, k: 0.7 });
+    const position = canvas.positions()["public.orders"];
+    (screen.inspector()?.root.querySelector('[data-action="edit-column"]') as HTMLElement).click();
+    await tick();
+    const input = document.querySelector('.te-table [name="type"]') as HTMLInputElement;
+    input.value = "numeric(30)";
+    input.dispatchEvent(new Event("input"));
+    await new Promise((resolve) => setTimeout(resolve, 330));
+    (document.querySelector('[data-action="verify-design"]') as HTMLElement).click();
+    await tick();
+    (document.querySelector('[data-action="run-design"]') as HTMLElement).click();
+    for (let i = 0; i < 4; i += 1) await tick();
+    expect(calls.filter(([c]) => c === "schema.read").at(-1)?.[1]).toEqual({ id: 1, tables: ["public.orders"] });
+    expect(canvas.view()).toEqual({ x: 33, y: 44, k: 0.7 });
+    expect(canvas.positions()["public.orders"]).toEqual(position);
+    expect(canvas.selected()).toBe("public.orders");
+    expect(screen.inspector()?.root.textContent).toContain("numeric(30)");
+    expect(screen.inspector()?.root.querySelector('.er-insp-flag[data-kind="fk"]')?.textContent).toBe("FK");
+  });
+});

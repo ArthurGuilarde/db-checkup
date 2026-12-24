@@ -22,7 +22,6 @@ import { createReportExport } from "../components/report-export";
 import { createRulesPackagePanel } from "./rules-package";
 import { createAccessLogView, type AccessLogView } from "./access-log";
 import { createServerView } from "./server";
-import { createUsersView } from "./users";
 import { createAccessView } from "./access";
 import { createQueriesView } from "./queries";
 import { createAuditView } from "./audit";
@@ -34,8 +33,8 @@ import { createTablesIndexesView, type TablesIndexesView } from "./tables-indexe
 import { createScreenCache } from "../components/screen-cache";
 
 /** Abas da tela de diagnóstico: visão geral (todas as regras) e as telas de cada área. */
-export type DiagnosticsTab = "overview" | "tables-indexes" | "locks" | "clients" | "access-log" | "server" | "users" | "access" | "queries" | "audit" | "listen" | "tracking";
-export const TABS: DiagnosticsTab[] = ["tables-indexes", "clients", "access-log", "locks", "server", "users", "access", "queries", "audit", "listen", "tracking", "overview"];
+export type DiagnosticsTab = "overview" | "tables-indexes" | "locks" | "clients" | "access-log" | "server" | "users" | "queries" | "audit" | "listen" | "tracking";
+export const TABS: DiagnosticsTab[] = ["tables-indexes", "clients", "access-log", "locks", "server", "users", "queries", "audit", "listen", "tracking", "overview"];
 
 export const AREAS: DiagnosticArea[] = [
   "indexes",
@@ -335,25 +334,12 @@ export function createDiagnosticsScreen(
         askPassword,
       });
 
-      // Usuários: atividade das contas e conexões derrubadas
-      const usersTab = createUsersView(client, {
-        connectionId: () => selected(),
-        connection: (id) => connections().find((r) => r.id === id),
-        askPassword,
-        inspect: inspectFrom("users"),
-        // leva para Sessões com o histórico deste usuário aberto
-        openHistory: (user) => {
-          selectTab("clients");
-          void clientsTab.openUserHistory(user);
-        },
-      });
-
-      // Acessos: usuários, grupos e as ações pelo fluxo de intervenção
+      // Usuários e Acessos: contas, uso, grupos e as ações pelo fluxo de intervenção
       const accessPanel = createAccessView(client, {
         connectionId: () => selected(),
         connection: (id) => connections().find((r) => r.id === id),
         askPassword,
-        inspect: inspectFrom("access"),
+        inspect: inspectFrom("users"),
         // leva para Sessões com o histórico deste usuário aberto
         openHistory: (user) => {
           selectTab("clients");
@@ -414,8 +400,7 @@ export function createDiagnosticsScreen(
         clients: el("div", "diag-panel", clientsTab.root),
         "access-log": el("div", "diag-panel", accessTab.root),
         server: el("div", "diag-panel", serverTab.root),
-        users: el("div", "diag-panel", usersTab.root),
-        access: el("div", "diag-panel", accessPanel.root),
+        users: el("div", "diag-panel", accessPanel.root),
         queries: el("div", "diag-panel", queriesTab.root),
         audit: el("div", "diag-panel", auditTab.root),
         listen: el("div", "diag-panel", listenTab.root),
@@ -460,8 +445,7 @@ export function createDiagnosticsScreen(
         if (value === "access-log" && !again) void accessTab.refresh();
         // limites e conexões também mudam: relê ao abrir a aba
         if (value === "server" && !again) void serverTab.refresh();
-        if (value === "users" && !again) void usersTab.refresh();
-        if (value === "access" && !again) void accessPanel.refresh();
+        if (value === "users" && !again) void accessPanel.refresh();
         if (value === "queries" && !queriesTab.result()) void queriesTab.refresh();
         if (value === "audit" && !auditTab.result()) void auditTab.refresh();
         // a escuta grava sozinha: relê os conjuntos ao abrir a aba
@@ -469,8 +453,8 @@ export function createDiagnosticsScreen(
         // as execuções chegam sozinhas junto da amostragem: relê ao abrir a aba
         if (value === "tracking" && !again) void trackingTab.refresh();
         // o relatório por aba ainda não cobre as consultas pesadas
-        reportExport.root.hidden = value === "queries" || value === "audit" || value === "listen" || value === "tracking" || value === "access";
-        // O pacote de regras é assunto dos achados: nas outras abas só atrapalha
+        reportExport.root.hidden = value === "queries" || value === "audit" || value === "listen" || value === "tracking";
+        // o pacote de regras é assunto dos achados: nas outras abas só atrapalha
         rulesPanel.root.hidden = value !== "overview";
         if (value === "locks") {
           if (!locks.result()) void locks.refresh();
@@ -511,8 +495,7 @@ export function createDiagnosticsScreen(
           if (entryTab === "clients") void clientsTab.refresh();
           if (entryTab === "access-log") void accessTab.refresh();
           if (entryTab === "server") void serverTab.refresh();
-          if (entryTab === "users") void usersTab.refresh();
-          if (entryTab === "access") void accessPanel.refresh();
+          if (entryTab === "users") void accessPanel.refresh();
           if (entryTab === "queries") void queriesTab.refresh();
           if (entryTab === "audit") void auditTab.refresh();
           if (entryTab === "listen") void listenTab.refresh();

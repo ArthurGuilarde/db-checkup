@@ -15,15 +15,14 @@ import { fillTemplate, techName } from "./tech";
 /** Abaixo desta largura (px) o layout fica estreito: menu em ícones e Inspeção sobreposta. */
 export const NARROW_PX = 1100;
 
-/** Largura padrão, mínima e máxima da Inspeção; a grade sempre guarda pelo menos GRID_MIN_PX. */
+/** Largura padrão e mínima da Inspeção; o máximo é a tela quase toda, sobrando GRID_MIN_PX para a grade. */
 export const PANEL_DEFAULT_PX = 384;
 export const PANEL_MIN_PX = 280;
-export const PANEL_MAX_PX = 800;
-const GRID_MIN_PX = 480;
+export const GRID_MIN_PX = 96;
 
 /** Limita a largura da Inspeção entre o mínimo e um máximo que não esconda a grade. */
 export function clampPanelWidth(width: number, workspaceWidth: number): number {
-  const max = Math.max(PANEL_MIN_PX, Math.min(PANEL_MAX_PX, workspaceWidth - GRID_MIN_PX));
+  const max = Math.max(PANEL_MIN_PX, workspaceWidth - GRID_MIN_PX);
   return Math.round(Math.min(max, Math.max(PANEL_MIN_PX, width)));
 }
 
@@ -271,9 +270,18 @@ export function createLayout(options: LayoutOptions = {}): Layout {
     if (width === null) panel.style.removeProperty("--panel-width");
     else panel.style.setProperty("--panel-width", `${width}px`);
   };
-  const workspaceWidth = (): number => panel.parentElement?.getBoundingClientRect().width || window.innerWidth;
+  // largura que sobra ao lado do menu: o teto da Inspeção parte daqui, senão ela cobriria o menu
+  const workspaceWidth = (): number => {
+    const total = panel.parentElement?.getBoundingClientRect().width || window.innerWidth;
+    return total - (sidebar.getBoundingClientRect().width || 0);
+  };
   const savedWidth = Number(loadPref("panel-width"));
   if (savedWidth > 0) applyPanelWidth(clampPanelWidth(savedWidth, workspaceWidth()));
+  // janela menor com largura já guardada: refaz o limite para a grade não sumir
+  window.addEventListener("resize", () => {
+    const current = panel.style.getPropertyValue("--panel-width");
+    if (current) applyPanelWidth(clampPanelWidth(parseFloat(current), workspaceWidth()));
+  });
   resizer.addEventListener("mousedown", (event) => {
     event.preventDefault();
     const startX = event.clientX;

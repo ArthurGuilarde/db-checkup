@@ -159,6 +159,9 @@
 .am-inherited .am-mark {
   opacity: 0.75;
 }
+.am-covered .am-mark {
+  opacity: 0.5;
+}
 .am-inactive .am-mark {
   opacity: 0.45;
 }
@@ -220,4 +223,51 @@
 }
 .dialog:has(.am-clone-preview) {
   width: min(760px, 94vw);
+}
+
+/* Várias tabelas de uma vez: a árvore rola dentro do diálogo */
+.am-table-picker[hidden],
+.am-manual[hidden],
+.am-usage[hidden],
+.am-tree[hidden] {
+  display: none;
+}
+.am-table-picker {
+  margin-bottom: 0.5rem;
+}
+.am-table-picker > .field-label {
+  display: block;
+  margin-bottom: 4px;
+}
+.am-tree {
+  padding: 0 10px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+}
+.am-tree .table-tree > .table-tree-list {
+  height: 34vh;
+  overflow: auto;
+}
+.am-whole-hint,
+.am-usage p {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.am-manual {
+  margin-bottom: 0.75rem;
+}
+.am-manual summary {
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+.dialog:has(.am-table-picker) {
+  width: min(620px, 94vw);
+}
+.intervention-ok-steps {
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+.intervention-ok-steps summary {
+  cursor: pointer;
 }

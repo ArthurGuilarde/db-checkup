@@ -15,6 +15,8 @@ Desenho (o mais simples que cabe no `render_sql` e no `_PLACEHOLDER` do catálog
   dono escolhido. O catálogo não tem parâmetro de lista de identificadores, e um comando por
   dono deixa o histórico e o antes/depois claros.
 - MySQL: `GRANT ... ON banco.*` já vale para tabelas novas; não há nível de schema (= banco).
+- várias tabelas: `*.access.grant_tables` / `revoke_tables` rodam em lote, um
+  comando por tabela, com uma só confirmação e, no PostgreSQL, `USAGE` nos schemas se pedido.
 O app lê as permissões do alvo antes e depois (`Intervention.grants`, ver `server/grantstate.py`).
 """
 
@@ -26,7 +28,7 @@ from typing import Literal
 from dbcheckup.interventions.catalog import Intervention, Param, register
 
 Engine = Literal["postgresql", "mysql"]
-Target = Literal["database", "schema", "table", "sequence"]
+Target = Literal["database", "schema", "table", "sequence", "global"]
 
 PG_TABLE_PRIVS = (
     "SELECT",
@@ -138,6 +140,17 @@ MYSQL_GLOBAL_DYNAMIC_PRIVS = (
     "TELEMETRY_LOG_ADMIN",
     "AUTHENTICATION_POLICY_ADMIN",
     "FIREWALL_EXEMPT",
+    # as que o ALL PRIVILEGES do MySQL 8.0.46 dá e a lista não tinha (lidas de um servidor
+    # real), mais as que só existem em outras versões ou edições; uma que o servidor não conhece
+    # nunca aparece na origem, então nunca vira comando
+    "AUDIT_ABORT_EXEMPT",
+    "GROUP_REPLICATION_STREAM",
+    "INNODB_REDO_LOG_ENABLE",
+    "ALLOW_NONEXISTENT_DEFINER",
+    "FIREWALL_ADMIN",
+    "FIREWALL_USER",
+    "OPTIMIZE_LOCAL_TEMPORARY_TABLE",
+    "TRANSACTION_GTID_TAG",
 )
 MYSQL_GLOBAL_PRIVS = (
     *MYSQL_GLOBAL_STATIC_PRIVS,
@@ -197,8 +210,18 @@ PERMISSION_MODELS: tuple[PermissionModel, ...] = (
                 "table": ("ALL",),
                 "sequence": ("ALL",),
             },
-            "mysql": {"database": ("ALL PRIVILEGES",), "table": ("ALL PRIVILEGES",)},
+            "mysql": {
+                "database": ("ALL PRIVILEGES",),
+                "table": ("ALL PRIVILEGES",),
+                "global": ("ALL PRIVILEGES",),
+            },
         },
+    ),
+    # só no nível global do MySQL e só quando quem concede e quem recebe são administradores
+    PermissionModel(
+        "admin",
+        {"pt": "Administração (SUPER)", "en": "Administration (SUPER)"},
+        {"mysql": {"global": ("SUPER",)}},
     ),
 )
 
@@ -241,12 +264,24 @@ MYSQL_APPLIES = {
     "It is saved and survives a restart.",
 }
 
-_NO_OPTION_PT = " Não concede GRANT OPTION (o direito de repassar a permissão)."
-_NO_OPTION_EN = " It does not grant GRANT OPTION (the right to pass the permission on)."
+_NO_OPTION_PT = (
+    " Só concede GRANT OPTION (o direito de repassar a permissão) se a opção for marcada."
+)
+_NO_OPTION_EN = (
+    " It only grants GRANT OPTION (the right to pass the permission on) when that option is set."
+)
+#: conceder com o direito de repassar (`WITH GRANT OPTION`); revogar só esse direito no
+#: PostgreSQL (`REVOKE GRANT OPTION FOR`). Ambos opcionais: ausente = desligado.
+WITH_OPTION = Param("with_option", "flag", choices=(" WITH GRANT OPTION",))
+OPTION_ONLY = Param("option_only", "flag", choices=("GRANT OPTION FOR ",))
 
 
 def _both(pt: str, en: str) -> dict[str, str]:
     return {"pt": pt, "en": en}
+
+
+#: no MySQL, tirar só o direito de repassar é a palavra `GRANT OPTION` na lista do REVOKE
+MYSQL_REVOKE_OPTION = "GRANT OPTION"
 
 
 def _privs(name: str, choices: tuple[str, ...]) -> Param:
@@ -320,10 +355,12 @@ _PG_LEVELS = (
 def _register_pg_level(level: _Level, action: str) -> None:
     grant = action == "grant"
     verb, link = ("GRANT", "TO") if grant else ("REVOKE", "FROM")
-    sql = f"{verb} {{privs:privs}} ON {level.pg_target} {link} {{grantee:ident}}"
+    head = "" if grant else "{option_only:flag}"
+    tail = "{with_option:flag}" if grant else ""
+    sql = f"{verb} {head}{{privs:privs}} ON {level.pg_target} {link} {{grantee:ident}}{tail}"
     if level.pg_seq:
         seq_target = level.pg_target.replace("ALL TABLES", "ALL SEQUENCES")
-        sql += f";\n{verb} {{seq_privs:privs}} ON {seq_target} {link} {{grantee:ident}}"
+        sql += f";\n{verb} {head}{{seq_privs:privs}} ON {seq_target} {link} {{grantee:ident}}{tail}"
     action_pt, action_en = ("Conceder", "Grant") if grant else ("Revogar", "Revoke")
     to_pt, to_en = ("a", "to") if grant else ("de", "from")
     new_objects = level.key in ("schema", "all_tables")
@@ -347,7 +384,11 @@ def _register_pg_level(level: _Level, action: str) -> None:
                 "The target's permission list, read before and after, shows what changed.",
             ),
             sql=sql,
-            params=(*level.pg_params, Param("grantee", "ident")),
+            params=(
+                *level.pg_params,
+                Param("grantee", "ident"),
+                WITH_OPTION if grant else OPTION_ONLY,
+            ),
             docs=PG_DOCS,
             applies=PG_APPLIES,
             grants=level.key,
@@ -359,9 +400,11 @@ def _register_pg_default(action: str) -> None:
     grant = action == "grant"
     verb, link = ("GRANT", "TO") if grant else ("REVOKE", "FROM")
     head = "ALTER DEFAULT PRIVILEGES FOR ROLE {owner:ident} IN SCHEMA {schema:ident}"
+    first = "" if grant else "{option_only:flag}"
+    tail = "{with_option:flag}" if grant else ""
     sql = (
-        f"{head} {verb} {{privs:privs}} ON TABLES {link} {{grantee:ident}};\n"
-        f"{head} {verb} {{seq_privs:privs}} ON SEQUENCES {link} {{grantee:ident}}"
+        f"{head} {verb} {first}{{privs:privs}} ON TABLES {link} {{grantee:ident}}{tail};\n"
+        f"{head} {verb} {first}{{seq_privs:privs}} ON SEQUENCES {link} {{grantee:ident}}{tail}"
     )
     what_pt = "Define" if grant else "Tira"
     register(
@@ -398,6 +441,7 @@ def _register_pg_default(action: str) -> None:
                 _privs("privs", PG_TABLE_PRIVS),
                 _privs("seq_privs", PG_SEQUENCE_PRIVS),
                 Param("grantee", "ident"),
+                WITH_OPTION if grant else OPTION_ONLY,
             ),
             docs=PG_DOCS,
             applies=PG_APPLIES,
@@ -411,9 +455,11 @@ def _register_pg_default_one(action: str, what: Literal["tables", "sequences"]) 
     grant = action == "grant"
     verb, link = ("GRANT", "TO") if grant else ("REVOKE", "FROM")
     tables = what == "tables"
+    first = "" if grant else "{option_only:flag}"
+    tail = "{with_option:flag}" if grant else ""
     sql = (
         "ALTER DEFAULT PRIVILEGES FOR ROLE {owner:ident} IN SCHEMA {schema:ident} "
-        f"{verb} {{privs:privs}} ON {what.upper()} {link} {{grantee:ident}}"
+        f"{verb} {first}{{privs:privs}} ON {what.upper()} {link} {{grantee:ident}}{tail}"
     )
     what_pt, what_en = ("tabelas", "tables") if tables else ("sequências", "sequences")
     register(
@@ -442,6 +488,7 @@ def _register_pg_default_one(action: str, what: Literal["tables", "sequences"]) 
                 Param("schema", "ident"),
                 _privs("privs", PG_TABLE_LEVEL_PRIVS if tables else PG_SEQUENCE_PRIVS),
                 Param("grantee", "ident"),
+                WITH_OPTION if grant else OPTION_ONLY,
             ),
             docs=PG_DOCS,
             applies=PG_APPLIES,
@@ -456,7 +503,8 @@ def _register_mysql(level: Literal["global", "database", "table"], action: str) 
     db = level == "database"
     glob = level == "global"
     target = "*.*" if glob else "{database:ident}.*" if db else "{database:ident}.{table:ident}"
-    sql = f"{verb} {{privs:privs}} ON {target} {link} {{user:text}}@{{host:text}}"
+    tail = "{with_option:flag}" if grant else ""
+    sql = f"{verb} {{privs:privs}} ON {target} {link} {{user:text}}@{{host:text}}{tail}"
     action_pt, action_en = ("Conceder", "Grant") if grant else ("Revogar", "Revoke")
     if glob:
         where_pt, where_en = "todo o servidor (nível global)", "the whole server (global level)"
@@ -475,6 +523,8 @@ def _register_mysql(level: Literal["global", "database", "table"], action: str) 
         cover_pt = " Vale só para esta tabela."
         cover_en = " It covers only this table."
     choices = MYSQL_GLOBAL_PRIVS if glob else MYSQL_DATABASE_PRIVS if db else MYSQL_OBJECT_PRIVS
+    if not grant:
+        choices = (*choices, MYSQL_REVOKE_OPTION)
     register(
         Intervention(
             id=f"mysql.access.{action}_{level}",
@@ -503,6 +553,7 @@ def _register_mysql(level: Literal["global", "database", "table"], action: str) 
                 _privs("privs", choices),
                 Param("user", "text"),
                 Param("host", "text"),
+                *((WITH_OPTION,) if grant else ()),
             ),
             docs=MYSQL_DOCS,
             applies=MYSQL_APPLIES,
@@ -511,7 +562,83 @@ def _register_mysql(level: Literal["global", "database", "table"], action: str) 
     )
 
 
+_BATCH_PT = (
+    " Roda um comando por tabela, na ordem da lista; se uma tabela der erro, ele fica no passo "
+    "dela e as outras seguem."
+)
+_BATCH_EN = (
+    " Runs one command per table, in list order; if a table fails, the error stays on its step and "
+    "the others go on."
+)
+#: no PostgreSQL, sem USAGE no schema a permissão da tabela não serve para nada
+WITH_USAGE = Param("with_usage", "switch")
+
+
+def _register_tables(engine: Engine, action: str) -> None:
+    """Várias tabelas, de um ou mais schemas, com uma só confirmação."""
+    grant = action == "grant"
+    postgres = engine == "postgresql"
+    verb, link = ("GRANT", "TO") if grant else ("REVOKE", "FROM")
+    action_pt, action_en = ("Conceder", "Grant") if grant else ("Revogar", "Revoke")
+    who_params = (
+        (Param("grantee", "ident"),) if postgres else (Param("user", "text"), Param("host", "text"))
+    )
+    who = "{grantee:ident}" if postgres else "{user:text}@{host:text}"
+    head = "{option_only:flag}" if postgres and not grant else ""
+    tail = "{with_option:flag}" if grant else ""
+    choices = PG_TABLE_LEVEL_PRIVS if postgres else MYSQL_OBJECT_PRIVS
+    if not postgres and not grant:
+        choices = (*choices, MYSQL_REVOKE_OPTION)
+    options: tuple[Param, ...] = (WITH_OPTION,) if grant else (OPTION_ONLY,) if postgres else ()
+    usage = postgres and grant
+    pt = (
+        f"{action_pt} as permissões escolhidas em cada tabela marcada, "
+        f"{'a' if grant else 'de'} um só usuário ou grupo. Só vale para as tabelas da lista, não "
+        "para as que forem criadas depois."
+    )
+    en = (
+        f"{action_en}s the chosen permissions on each selected table, {'to' if grant else 'from'} "
+        "a single user or group. It only covers the listed tables, not the ones created later."
+    )
+    register(
+        Intervention(
+            id=f"{engine}.access.{action}_tables",
+            engine=engine,
+            title=_both(
+                f"{action_pt} permissões em várias tabelas",
+                f"{action_en} permissions on several tables",
+            ),
+            description=_both(
+                pt + _BATCH_PT + (_NO_OPTION_PT if grant else ""),
+                en + _BATCH_EN + (_NO_OPTION_EN if grant else ""),
+            ),
+            effect=_both(
+                "O resultado diz, tabela por tabela, o que rodou e o que o banco recusou.",
+                "The result says, table by table, what ran and what the database refused.",
+            ),
+            sql=f"{verb} {head}{{privs:privs}} ON {'TABLE ' if postgres else ''}"
+            f"{{tables:table}} {link} {who}{tail}",
+            params=(
+                Param("tables", "tables"),
+                _privs("privs", choices),
+                *who_params,
+                *options,
+                *((WITH_USAGE,) if usage else ()),
+            ),
+            docs=PG_DOCS if postgres else MYSQL_DOCS,
+            applies=PG_APPLIES if postgres else MYSQL_APPLIES,
+            repeat_param="tables",
+            repeat_before=("with_usage", "GRANT USAGE ON SCHEMA {schema:ident} TO {grantee:ident}")
+            if usage
+            else None,
+            keep_going=True,
+        )
+    )
+
+
 for _action in ("grant", "revoke"):
+    _register_tables("postgresql", _action)
+    _register_tables("mysql", _action)
     for _level in _PG_LEVELS:
         _register_pg_level(_level, _action)
     _register_pg_default(_action)

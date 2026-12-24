@@ -17,6 +17,9 @@ import {
   createAccessMatrix,
   exportTable,
   grantSteps,
+  levelsFor,
+  adminOptions,
+  grantablePrivileges,
   modelPrivileges,
   permissionColumns,
   selectedActions,
@@ -181,7 +184,7 @@ describe("Matriz objeto x permissão com a origem", () => {
     const { matrix } = setup();
     await matrix.refresh();
     const columns = [...document.querySelectorAll(".am-table thead th")].map((th) => th.textContent);
-    expect(columns).toEqual(["Tipo", "Objeto", "SELECT", "INSERT"]);
+    expect(columns).toEqual(["Tipo", "Objeto", "SELECT", "INSERT", "GRANT OPTION"]);
     const row = (name: string) => [...document.querySelectorAll<HTMLElement>(".am-row")].find((r) => r.querySelector(".am-object")?.textContent?.endsWith(name)) ?? document.body;
     const orders = row("orders").querySelectorAll<HTMLElement>(".am-cell");
     expect(orders[0]?.dataset.origin).toBe("inherited");
@@ -411,14 +414,14 @@ describe("Membros do grupo e exportação", () => {
     await flush();
     const saves = calls.filter(([c]) => c === "report.save_table").map(([, p]) => p as { format: string; headers: string[]; rows: string[][]; filename: string });
     expect(saves.map((s) => s.format)).toEqual(["csv", "xlsx"]);
-    expect(saves[0]?.headers).toEqual(["Tipo", "Banco", "Schema", "Objeto", "Dono", "SELECT", "INSERT"]);
-    expect(saves[0]?.rows[0]).toEqual(["table", "shop", "public", "orders", "postgres", "Herdada de leitores", "Direta"]);
+    expect(saves[0]?.headers).toEqual(["Tipo", "Banco", "Schema", "Objeto", "Dono", "SELECT", "INSERT", "GRANT OPTION"]);
+    expect(saves[0]?.rows[0]).toEqual(["table", "shop", "public", "orders", "postgres", "Herdada de leitores", "Direta", ""]);
     expect(saves[0]?.filename).toMatch(/_permissoes_ana_\d{4}-\d{2}-\d{2}$/);
   });
 
   it("exportTable deixa vazio o que o objeto não tem", () => {
     const { rows } = exportTable(grants().objects, ["SELECT", "INSERT"]);
-    expect(rows[1]).toEqual(["table", "shop", "public", "items", "postgres", "Direta", ""]);
+    expect(rows[1]).toEqual(["table", "shop", "public", "items", "postgres", "Direta", "", ""]);
   });
 });
 
@@ -516,5 +519,162 @@ describe("Estado preservado e textos em PT e EN", () => {
     press('[data-action="am-tab-members"]');
     expect(matrix.root.textContent).toContain("Members (2)");
     expectOnlyLanguageTexts(matrix.root);
+  });
+});
+
+describe("GRANT OPTION e SUPER entre administradores", () => {
+  const mysqlSubject = { name: "ana", host: "%", kind: "user" } as const;
+
+  it("só oferece as opções quando a conexão e o escolhido são administradores", () => {
+    expect(adminOptions({ superuser: true }, true, "postgresql")).toBe(true);
+    expect(adminOptions({ superuser: true }, false, "postgresql")).toBe(false);
+    expect(adminOptions({ superuser: false }, true, "postgresql")).toBe(false);
+    expect(adminOptions({ super: true }, true, "mysql")).toBe(true);
+    expect(adminOptions(undefined, true, "mysql")).toBe(false);
+  });
+
+  it("conceder com a opção liga with_option; revogar só a opção usa option_only (PG) ou GRANT OPTION (MySQL)", () => {
+    const grant = grantSteps({ engine: "postgresql", action: "grant", level: "schema", model: "read", subject, schema: "s", option: true });
+    expect(grant[0]?.params).toMatchObject({ with_option: true });
+    const revoke = grantSteps({ engine: "postgresql", action: "revoke", level: "schema", model: "read", subject, schema: "s", option: true });
+    expect(revoke[0]?.params).toMatchObject({ option_only: true, privs: "USAGE" });
+    const my = grantSteps({ engine: "mysql", action: "revoke", level: "database", model: "read", subject: mysqlSubject, database: "d", option: true });
+    expect(my[0]?.params).toMatchObject({ privs: "GRANT OPTION" });
+    const off = grantSteps({ engine: "postgresql", action: "grant", level: "schema", model: "read", subject, schema: "s" });
+    expect(off[0]?.params).not.toHaveProperty("with_option");
+  });
+
+  it("o nível global do MySQL só existe para administradores e leva SUPER", () => {
+    expect(levelsFor("mysql")).toEqual(["database", "table"]);
+    expect(levelsFor("mysql", true)).toEqual(["global", "database", "table"]);
+    expect(levelsFor("postgresql", true)).toEqual(["database", "schema", "table", "all_tables"]);
+    const steps = grantSteps({ engine: "mysql", action: "grant", level: "global", model: "admin", subject: mysqlSubject, option: true });
+    expect(steps).toEqual([{ intervention: "mysql.access.grant_global", params: { privs: "SUPER", user: "ana", host: "%", with_option: true } }]);
+  });
+});
+
+describe("revogar o nível global e a origem das células", () => {
+  it("revoga uma a uma as permissões globais escolhidas, para usuário comum também", () => {
+    const steps = grantSteps({ engine: "mysql", action: "revoke", level: "global", model: "all", subject: { name: "zabbix", host: "%", kind: "user" }, globalPrivs: ["SELECT", "PROCESS"] });
+    expect(steps).toEqual([{ intervention: "mysql.access.revoke_global", params: { privs: "SELECT,PROCESS", user: "zabbix", host: "%" } }]);
+    expect(levelsFor("mysql", true)).toContain("global");
+  });
+
+  it("permissão guardada no global aparece nos bancos como 'coberta', não como direta do objeto", () => {
+    const fromGlobal = { privilege: "PROCESS", effective: true, sources: [{ origin: "direct" as const, via: [], grantable: false, grantor: "", active: true, level: "global" }] };
+    expect(cellOf(fromGlobal, "database")?.origin).toBe("covered");
+    expect(cellOf(fromGlobal, "global")?.origin).toBe("direct");
+    const both = { ...fromGlobal, sources: [...fromGlobal.sources, { origin: "direct" as const, via: [], grantable: false, grantor: "", active: true, level: "database" }] };
+    expect(cellOf(both, "database")?.origin).toBe("direct");
+  });
+});
+
+describe("GRANT OPTION na tabela", () => {
+  it("lista as permissões que o objeto pode repassar e ignora as de nível acima", () => {
+    const src = (level: string, grantable: boolean) => ({ origin: "direct" as const, via: [], grantable, grantor: "", active: true, level });
+    const obj = {
+      kind: "database", database: "d", schema: "d", name: "d", owner: "", relkind: "", columns: [],
+      privileges: [
+        { privilege: "SELECT", effective: true, sources: [src("database", true)] },
+        { privilege: "INSERT", effective: true, sources: [src("database", false)] },
+        { privilege: "PROCESS", effective: true, sources: [src("global", true)] },
+      ],
+    } as unknown as GrantObject;
+    expect(grantablePrivileges(obj)).toEqual(["SELECT"]);
+  });
+});
+
+describe("várias tabelas de uma vez", () => {
+  const names = { database: "shop", schemas: [{ name: "public", tables: ["items", "orders", "users"] }, { name: "rh", tables: ["folha"] }] };
+  const namesOk = () => ({ ok: true, result: { connection: record, read_at: "", names } });
+  const boxOf = (key: string) => pick<HTMLInputElement>(`[data-key="${key}"]`);
+  const openTree = (schema: string) => press(`[data-node="s:${schema}"]`);
+  const runParams = (calls: [string, unknown][]) => calls.filter(([c]) => c === "interventions.run").map(([, p]) => p as { intervention: string; params: Record<string, unknown> });
+
+  it("a árvore mostra todos os schemas, e a caixa do schema marca as tabelas dele", async () => {
+    const { matrix, calls } = setup({ "schema.names": namesOk });
+    await matrix.refresh();
+    press('[data-action="am-grant"]');
+    await flush();
+    expect(pick<HTMLSelectElement>('[name="am-level"]').value).toBe("table");
+    // o usuário não tem nada em `rh`, e mesmo assim o schema aparece
+    expect([...document.querySelectorAll('.am-tree [data-node^="s:"]')].map((n) => (n as HTMLElement).dataset.node)).toEqual(["s:public", "s:rh"]);
+    pick<HTMLInputElement>('.am-tree [aria-label="Marcar tudo em public"]').click();
+    expect(pick<HTMLElement>(".am-whole-hint").textContent).toContain("public");
+    openTree("rh");
+    boxOf("rh.folha").click();
+    press('.dialog [data-action="confirm"]');
+    for (let i = 0; i < 6; i++) {
+      await flush();
+      press('.dialog [data-action="confirm"]');
+    }
+    const ran = runParams(calls as never);
+    expect(ran).toHaveLength(1);
+    expect(ran[0]?.intervention).toBe("postgresql.access.grant_tables");
+    expect(ran[0]?.params).toEqual({
+      tables: [["public", "items"], ["public", "orders"], ["public", "users"], ["rh", "folha"]],
+      privs: "SELECT",
+      with_usage: true,
+      grantee: "ana",
+    });
+  });
+
+  it("sem nada marcado nem digitado o diálogo não segue; Enter na busca não envia", async () => {
+    const { matrix, calls } = setup({ "schema.names": namesOk });
+    await matrix.refresh();
+    press('[data-action="am-grant"]');
+    await flush();
+    press('.dialog [data-action="confirm"]');
+    await flush();
+    expect(document.querySelector(".am-table-picker")).not.toBeNull();
+    const enter = new KeyboardEvent("keydown", { key: "Enter", cancelable: true });
+    pick<HTMLInputElement>(".table-tree-search").dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+    expect(calls.some(([c]) => c === "interventions.preview")).toBe(false);
+  });
+
+  it("a tabela escolhida na matriz começa marcada, e desmarcá-la a tira do pedido", async () => {
+    const { matrix, calls } = setup({ "schema.names": namesOk });
+    await matrix.refresh();
+    press(".am-row");
+    press('[data-action="am-grant"]');
+    await flush();
+    openTree("public");
+    expect(boxOf("public.orders").checked).toBe(true);
+    boxOf("public.orders").click();
+    press('.dialog [data-action="confirm"]');
+    await flush();
+    expect(calls.some(([c]) => c === "interventions.preview")).toBe(false);
+  });
+
+  it("revogar só oferece as tabelas com permissão guardada nelas", async () => {
+    const { matrix } = setup({ "schema.names": namesOk });
+    await matrix.refresh();
+    press('[data-action="am-revoke"]');
+    await flush();
+    openTree("public");
+    // orders tem INSERT direto e items SELECT direto; audit.logs é só herdada
+    expect([...document.querySelectorAll<HTMLElement>(".am-tree [data-key]")].map((n) => n.dataset.key)).toEqual(["public.items", "public.orders"]);
+    expect(document.querySelector('[data-node="s:audit"]')).toBeNull();
+    expect(pick<HTMLElement>(".am-usage").hidden).toBe(true);
+  });
+
+  it("se os nomes não puderem ser lidos, dá para digitar", async () => {
+    const { matrix, calls } = setup({ "schema.names": () => ({ ok: false, error: { code: "x", message: "sem rede" } }) });
+    await matrix.refresh();
+    press('[data-action="am-grant"]');
+    await flush();
+    expect(pick<HTMLElement>(".am-tree-error").textContent).toContain("sem rede");
+    expect(pick<HTMLDetailsElement>(".am-manual").open).toBe(true);
+    pick<HTMLInputElement>('[name="am-sch"]').value = "public";
+    pick<HTMLInputElement>('[name="am-tbl"]').value = "v_total";
+    press('.dialog [data-action="confirm"]');
+    await flush();
+    expect((calls.find(([c]) => c === "interventions.preview")?.[1] as { intervention: string }).intervention).toBe("postgresql.access.grant_table");
+  });
+
+  it("MySQL manda banco e tabela, sem USAGE", () => {
+    const steps = grantSteps({ engine: "mysql", action: "grant", level: "table", model: "read", subject: { name: "ana", host: "%", kind: "user" }, tables: [["shop", "orders"], ["crm", "leads"]], usage: true });
+    expect(steps).toEqual([{ intervention: "mysql.access.grant_tables", params: { tables: [["shop", "orders"], ["crm", "leads"]], privs: "SELECT,SHOW VIEW", user: "ana", host: "%" } }]);
   });
 });

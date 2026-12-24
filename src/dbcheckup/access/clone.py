@@ -37,6 +37,7 @@ from dbcheckup.interventions.access_grants import (
     MYSQL_DATABASE_PRIVS,
     MYSQL_GLOBAL_PRIVS,
     MYSQL_OBJECT_PRIVS,
+    MYSQL_REVOKE_OPTION,
     PG_DATABASE_PRIVS,
     PG_SCHEMA_PRIVS,
     PG_SEQUENCE_PRIVS,
@@ -56,7 +57,7 @@ _PHASES: tuple[CloneKind, ...] = ("join", "grant", "revoke", "leave")
 class CloneWarning:
     ATTRIBUTES_NOT_CLONED = "attributes_not_cloned"  # LOGIN, SUPERUSER, senha... (sempre)
     OWNED_OBJECTS = "owned_objects"  # PostgreSQL: dono não é permissão
-    GRANT_OPTION = "grant_option"  # o app nunca concede GRANT OPTION
+    GRANT_OPTION = "grant_option"  # ADMIN OPTION de grupos não é clonado (GRANT OPTION é)
     COLUMN_PRIVILEGES = "column_privileges"
     ROUTINE_PRIVILEGES = "routine_privileges"
     OTHER_DATABASE = "other_database"  # PostgreSQL: só lê o banco da conexão
@@ -87,6 +88,9 @@ class CloneItem(TypedDict):
     owner: str
     #: permissões a conceder ou revogar (vazio em join/leave)
     privileges: list[str]
+    #: o item mexe só no direito de repassar (GRANT OPTION): `grant` = conceder com ele,
+    #: `revoke` = tirar só ele
+    option: bool
     #: posição da ação do plano que executa o item
     action: int
 
@@ -135,6 +139,7 @@ class _Builder:
         params: dict[str, Any],
         privileges: list[str],
         owner: str = "",
+        option: bool = False,
     ) -> None:
         item: CloneItem = {
             "kind": kind,
@@ -142,6 +147,7 @@ class _Builder:
             "object": label,
             "owner": owner,
             "privileges": privileges,
+            "option": option,
             "action": -1,
         }
         statements = render_statements(get_intervention(intervention), params)
@@ -189,20 +195,35 @@ def _diff(  # noqa: PLR0913, PLR0917
     target: set[str],
     choices: tuple[str, ...],
     unknown: set[str],
-    make: Callable[[str, list[str]], tuple[str, dict[str, Any]]],
+    make: Callable[[str, list[str], bool], tuple[str, dict[str, Any]]],
     owner: str = "",
+    source_option: set[str] | None = None,
+    target_option: set[str] | None = None,
 ) -> None:
-    """Uma ação de conceder (origem − destino) e uma de revogar (destino − origem) no objeto."""
+    """Conceder (origem − destino), revogar (destino − origem) e o GRANT OPTION.
+
+    `source_option`/`target_option`: as permissões que cada lado tem com direito de repassar.
+    Conceder com GRANT OPTION: o que a origem tem com ele e o destino não. Revogar só o direito:
+    o que o destino tem com ele e a origem não, mas as duas têm a permissão.
+    """
     allowed = {c.upper() for c in choices if not c.upper().startswith("ALL")}
     unknown.update(f"{key_label}: {p}" for p in (source | target) if p.upper() not in allowed)
     source = {p for p in source if p.upper() in allowed}
     target = {p for p in target if p.upper() in allowed}
-    for kind, privs in (("grant", source - target), ("revoke", target - source)):
+    s_opt = {p for p in (source_option or set()) if p in source}
+    t_opt = {p for p in (target_option or set()) if p in target}
+    plans: tuple[tuple[str, bool, set[str]], ...] = (
+        ("grant", False, (source - target) - s_opt),
+        ("grant", True, {p for p in s_opt if p not in t_opt}),
+        ("revoke", False, target - source),
+        ("revoke", True, {p for p in (source & t_opt) if p not in s_opt}),
+    )
+    for kind, option, privs in plans:
         if not privs:
             continue
         listed = _ordered(privs, choices)
-        intervention, params = make(kind, listed)
-        builder.add(kind, type_, key_label, intervention, params, listed, owner)  # type: ignore[arg-type]
+        intervention, params = make(kind, listed, option)
+        builder.add(kind, type_, key_label, intervention, params, listed, owner, option)  # type: ignore[arg-type]
 
 
 def _unknown_warning(unknown: set[str]) -> list[CloneWarningInfo]:
@@ -299,17 +320,27 @@ _PG_DEFAULT_TYPES = {"r": "tables", "S": "sequences"}
 
 def _pg_make(
     kind: str, schema: str, name: str, target: str
-) -> Callable[[str, list[str]], tuple[str, dict[str, Any]]]:
-    def make(action: str, privs: list[str]) -> tuple[str, dict[str, Any]]:
+) -> Callable[[str, list[str], bool], tuple[str, dict[str, Any]]]:
+    def make(action: str, privs: list[str], option: bool) -> tuple[str, dict[str, Any]]:
         prefix = f"postgresql.access.{action}_{kind}"
+        params: dict[str, Any]
         if kind == "database":
-            return prefix, {"database": name, "privs": privs, "grantee": target}
-        if kind == "schema":
-            return prefix, {"schema": name, "privs": privs, "grantee": target}
-        key = "sequence" if kind == "sequence" else "table"
-        return prefix, {"schema": schema, "privs": privs, key: name, "grantee": target}
+            params = {"database": name, "privs": privs, "grantee": target}
+        elif kind == "schema":
+            params = {"schema": name, "privs": privs, "grantee": target}
+        else:
+            key = "sequence" if kind == "sequence" else "table"
+            params = {"schema": schema, "privs": privs, key: name, "grantee": target}
+        return prefix, _with_option(action, params, option)
 
     return make
+
+
+def _with_option(action: str, params: dict[str, Any], option: bool) -> dict[str, Any]:
+    """`with_option` ao conceder, `option_only` ao tirar só o direito de repassar."""
+    if option:
+        params["with_option" if action == "grant" else "option_only"] = True
+    return params
 
 
 def _pg_objects(  # noqa: PLR0913, PLR0917
@@ -323,14 +354,15 @@ def _pg_objects(  # noqa: PLR0913, PLR0917
     excluded = {source, target}
     rows = session.fetch_all(_PG_ACLS, (names, names, names))
     held: dict[tuple[str, str, str], dict[str, set[str]]] = {}
-    option = {source: 0, target: 0}
+    opts: dict[tuple[str, str, str], dict[str, set[str]]] = {}
     for kind, schema, name, owner, who, priv, grantable in rows:
         if str(owner) in excluded:
             continue
-        sides = held.setdefault((str(kind), str(schema), str(name)), {source: set(), target: set()})
+        key = (str(kind), str(schema), str(name))
+        sides = held.setdefault(key, {source: set(), target: set()})
         sides[str(who)].add(str(priv))
         if grantable:
-            option[str(who)] += 1
+            opts.setdefault(key, {source: set(), target: set()})[str(who)].add(str(priv))
     unknown: set[str] = set()
     order = {"database": 0, "schema": 1, "table": 2, "sequence": 3}
     for (kind, schema, name), sides in sorted(held.items(), key=lambda e: (order[e[0][0]], e[0])):
@@ -344,12 +376,10 @@ def _pg_objects(  # noqa: PLR0913, PLR0917
             _PG_OBJECT_CHOICES[kind],
             unknown,
             _pg_make(kind, schema, name, target),
+            source_option=opts.get((kind, schema, name), {}).get(source),
+            target_option=opts.get((kind, schema, name), {}).get(target),
         )
     warnings.extend(_unknown_warning(unknown))
-    # GRANT OPTION de cada lado (também no ADMIN OPTION dos grupos, somado depois)
-    warnings.append(
-        _warn(CloneWarning.GRANT_OPTION, 0, source=option[source], target=option[target])
-    )
 
 
 def _pg_defaults(  # noqa: PLR0913, PLR0917
@@ -362,7 +392,7 @@ def _pg_defaults(  # noqa: PLR0913, PLR0917
 ) -> None:
     held: dict[tuple[str, str, str], dict[str, set[str]]] = {}
     other = 0
-    option = {source: 0, target: 0}
+    opts: dict[tuple[str, str, str], dict[str, set[str]]] = {}
     for raw_owner, raw_schema, raw_type, raw_who, priv, grantable in session.fetch_all(
         _PG_DEFAULTS, (names,)
     ):
@@ -375,7 +405,9 @@ def _pg_defaults(  # noqa: PLR0913, PLR0917
         sides = held.setdefault((owner, schema, objtype), {source: set(), target: set()})
         sides[who].add(str(priv))
         if grantable:
-            option[who] += 1
+            opts.setdefault((owner, schema, objtype), {source: set(), target: set()})[who].add(
+                str(priv)
+            )
     unknown: set[str] = set()
     for (owner, schema, objtype), sides in sorted(
         held.items(), key=lambda e: (e[0][0], e[0][1], e[0][2] != "r")
@@ -383,19 +415,19 @@ def _pg_defaults(  # noqa: PLR0913, PLR0917
         what = _PG_DEFAULT_TYPES[objtype]
         choices = PG_TABLE_LEVEL_PRIVS if what == "tables" else PG_SEQUENCE_PRIVS
 
-        def make(
+        def make(  # noqa: PLR0913, PLR0917
             action: str,
             privs: list[str],
+            option: bool,
             owner: str = owner,
             schema: str = schema,
             what: str = what,
         ) -> tuple[str, dict[str, Any]]:
-            return f"postgresql.access.{action}_default_{what}", {
-                "owner": owner,
-                "schema": schema,
-                "privs": privs,
-                "grantee": target,
-            }
+            return f"postgresql.access.{action}_default_{what}", _with_option(
+                action,
+                {"owner": owner, "schema": schema, "privs": privs, "grantee": target},
+                option,
+            )
 
         _diff(
             builder,
@@ -407,14 +439,12 @@ def _pg_defaults(  # noqa: PLR0913, PLR0917
             unknown,
             make,
             owner,
+            source_option=opts.get((owner, schema, objtype), {}).get(source),
+            target_option=opts.get((owner, schema, objtype), {}).get(target),
         )
     warnings.extend(_unknown_warning(unknown))
     if other:
         warnings.append(_warn(CloneWarning.GLOBAL_DEFAULTS, other))
-    for entry in warnings:
-        if entry["code"] == CloneWarning.GRANT_OPTION:
-            entry["details"]["source"] += option[source]
-            entry["details"]["target"] += option[target]
 
 
 def _pg_groups(  # noqa: PLR0913, PLR0917
@@ -451,9 +481,7 @@ def _pg_groups(  # noqa: PLR0913, PLR0917
     if skipped:
         warnings.append(_warn(CloneWarning.SELF_MEMBERSHIP, skipped))
     if option:
-        for entry in warnings:
-            if entry["code"] == CloneWarning.GRANT_OPTION:
-                entry["details"]["admin_option"] = option
+        warnings.append(_warn(CloneWarning.GRANT_OPTION, option))
 
 
 def _pg_extra_warnings(  # noqa: PLR0913, PLR0917
@@ -550,16 +578,12 @@ def _plan_postgres(session: Session, source: str, target: str) -> ClonePlan:
 
 
 def _finish_option(warnings: list[CloneWarningInfo]) -> list[CloneWarningInfo]:
-    """Fecha o aviso de GRANT OPTION: soma os dois lados e some se ninguém tem."""
-    result: list[CloneWarningInfo] = []
-    for entry in warnings:
-        if entry["code"] == CloneWarning.GRANT_OPTION:
-            total = entry["details"]["source"] + entry["details"]["target"]
-            total += entry["details"].get("admin_option", 0)
-            if total == 0:
-                continue
-            entry["count"] = total
-        result.append(entry)
+    """Soma o ADMIN OPTION de grupos dos dois lados num só aviso (o GRANT OPTION das permissões é
+    clonado; o de grupos não, porque tornaria o destino administrador do grupo)."""
+    total = sum(w["count"] for w in warnings if w["code"] == CloneWarning.GRANT_OPTION)
+    result = [w for w in warnings if w["code"] != CloneWarning.GRANT_OPTION]
+    if total:
+        result.append(_warn(CloneWarning.GRANT_OPTION, total))
     return result
 
 
@@ -606,7 +630,10 @@ class _MyHeld:
         self.global_: dict[Account, set[str]] = {a: set() for a in accounts}
         self.database: dict[tuple[str, str], dict[Account, set[str]]] = {}
         self.table: dict[tuple[str, str, str], dict[Account, set[str]]] = {}
-        self.option = {a: 0 for a in accounts}
+        # o que cada conta tem com direito de repassar (GRANT OPTION), por nível
+        self.global_opt: dict[Account, set[str]] = {a: set() for a in accounts}
+        self.database_opt: dict[tuple[str, str], dict[Account, set[str]]] = {}
+        self.table_opt: dict[tuple[str, str, str], dict[Account, set[str]]] = {}
         self.columns = {a: 0 for a in accounts}
         self.routines = {a: 0 for a in accounts}
 
@@ -614,37 +641,43 @@ class _MyHeld:
         return store.setdefault(key, {a: set() for a in self.accounts})
 
 
-def _my_load(session: Session, held: _MyHeld, *, has_roles: bool) -> None:  # noqa: PLR0912
+def _my_flags(row: dict[str, Any]) -> set[str]:
+    return {
+        my_priv_name(column)
+        for column, value in row.items()
+        if column.endswith("_priv") and column != "grant_priv" and _text(value) == "Y"
+    }
+
+
+def _my_load(session: Session, held: _MyHeld, *, has_roles: bool) -> None:
     flat = tuple(part for account in held.accounts for part in account)
     for row in session.query(_MY_USER, flat).dicts():
         account = (_text(row["user"]), _text(row["host"]))
+        privs = _my_flags(row)
+        held.global_[account] |= privs
         if _text(row.get("grant_priv")) == "Y":
-            held.option[account] += 1
-        for column, value in row.items():
-            if column.endswith("_priv") and column != "grant_priv" and _text(value) == "Y":
-                held.global_[account].add(my_priv_name(column))
+            held.global_opt[account] |= privs  # o Grant do nível global vale para as estáticas
     if has_roles:
         for row in session.query(_MY_GLOBAL, flat).dicts():
             account = (_text(row["user"]), _text(row["host"]))
             held.global_[account].add(_text(row["priv"]))
             if _text(row["with_grant_option"]) == "Y":
-                held.option[account] += 1
+                held.global_opt[account].add(_text(row["priv"]))
     for row in session.query(_MY_DB, flat).dicts():
         account = (_text(row["user"]), _text(row["host"]))
+        key = (_text(row["db"]), "")
+        privs = _my_flags(row)
+        held.slot(held.database, key)[account] |= privs
         if _text(row.get("grant_priv")) == "Y":
-            held.option[account] += 1
-        slot = held.slot(held.database, (_text(row["db"]), ""))
-        for column, value in row.items():
-            if column.endswith("_priv") and column != "grant_priv" and _text(value) == "Y":
-                slot[account].add(my_priv_name(column))
+            held.slot(held.database_opt, key)[account] |= privs
     for row in session.query(_MY_TABLES, flat).dicts():
         account = (_text(row["user"]), _text(row["host"]))
-        slot = held.slot(held.table, (_text(row["db"]), _text(row["table_name"]), ""))
-        for priv in (p for p in _text(row["table_priv"]).split(",") if p):
-            if priv == "Grant":
-                held.option[account] += 1
-            else:
-                slot[account].add(priv.upper())
+        key3 = (_text(row["db"]), _text(row["table_name"]), "")
+        parts = [p for p in _text(row["table_priv"]).split(",") if p]
+        found = {p.upper() for p in parts if p != "Grant"}
+        held.slot(held.table, key3)[account] |= found
+        if "Grant" in parts:
+            held.slot(held.table_opt, key3)[account] |= found
     for sql, store in ((_MY_COLUMNS, held.columns), (_MY_ROUTINES, held.routines)):
         for user, host, count in session.fetch_all(sql, flat):
             store[(_text(user), _text(host))] = int(count)
@@ -652,19 +685,27 @@ def _my_load(session: Session, held: _MyHeld, *, has_roles: bool) -> None:  # no
 
 def _my_make(
     level: str, db: str, table: str, user: str, host: str
-) -> Callable[[str, list[str]], tuple[str, dict[str, Any]]]:
-    def make(action: str, privs: list[str]) -> tuple[str, dict[str, Any]]:
-        params: dict[str, Any] = {"privs": privs, "user": user, "host": host}
+) -> Callable[[str, list[str], bool], tuple[str, dict[str, Any]]]:
+    def make(action: str, privs: list[str], option: bool) -> tuple[str, dict[str, Any]]:
+        # revogar só o direito de repassar: no MySQL é a palavra GRANT OPTION no REVOKE
+        revoke_option = option and action == "revoke"
+        params: dict[str, Any] = {
+            "privs": [MYSQL_REVOKE_OPTION] if revoke_option else privs,
+            "user": user,
+            "host": host,
+        }
         if level != "global":
             params["database"] = db
         if level == "table":
             params["table"] = table
+        if option and action == "grant":
+            params["with_option"] = True
         return f"mysql.access.{action}_{level}", params
 
     return make
 
 
-def _my_roles(  # noqa: PLR0912
+def _my_roles(
     builder: _Builder,
     session: Session,
     source: Account,
@@ -711,9 +752,7 @@ def _my_roles(  # noqa: PLR0912
     if skipped:
         warnings.append(_warn(CloneWarning.SELF_MEMBERSHIP, skipped))
     if option:
-        for entry in warnings:
-            if entry["code"] == CloneWarning.GRANT_OPTION:
-                entry["details"]["admin_option"] = option
+        warnings.append(_warn(CloneWarning.GRANT_OPTION, option))
 
 
 def _protect_mysql_target(
@@ -771,21 +810,23 @@ def _plan_mysql(
     _diff(
         builder, "*.*", "global", held.global_[source], held.global_[target],
         MYSQL_GLOBAL_PRIVS, unknown, _my_make("global", "", "", user, host),
+        source_option=held.global_opt[source], target_option=held.global_opt[target],
     )  # fmt: skip
     for (db, _), sides in sorted(held.database.items()):
         _diff(
             builder, f"{db}.*", "database", sides[source], sides[target],
             MYSQL_DATABASE_PRIVS, unknown, _my_make("database", db, "", user, host),
+            source_option=held.database_opt.get((db, ""), {}).get(source),
+            target_option=held.database_opt.get((db, ""), {}).get(target),
         )  # fmt: skip
     for (db, table, _), sides in sorted(held.table.items()):
         _diff(
             builder, f"{db}.{table}", "table", sides[source], sides[target],
             MYSQL_OBJECT_PRIVS, unknown, _my_make("table", db, table, user, host),
+            source_option=held.table_opt.get((db, table, ""), {}).get(source),
+            target_option=held.table_opt.get((db, table, ""), {}).get(target),
         )  # fmt: skip
     warnings.extend(_unknown_warning(unknown))
-    warnings.append(
-        _warn(CloneWarning.GRANT_OPTION, 0, source=held.option[source], target=held.option[target])
-    )
     for code, store in (
         (CloneWarning.COLUMN_PRIVILEGES, held.columns),
         (CloneWarning.ROUTINE_PRIVILEGES, held.routines),

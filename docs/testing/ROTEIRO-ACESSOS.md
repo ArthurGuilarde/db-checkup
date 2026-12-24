@@ -1,4 +1,4 @@
-# Roteiro de teste manual: aba Acessos
+# Roteiro de teste manual: aba Usuários e Acessos
 
 Cobre o módulo Acessos em PostgreSQL e MySQL 8, com um cenário pronto.
 Rode uma vez em cada banco. Tempo estimado: 30 minutos. O teste automático equivalente é
@@ -28,7 +28,7 @@ O que ele cria (senha de todas as contas: `acc_senha`):
 | Estado inconsistente | o grupo lê `pedidos`, mas **não** lê `itens`, nem `produtos`, e não há permissões padrão | o grupo lê só `acc_vendas.pedidos` |
 
 Crie uma conexão com administrador no app (PostgreSQL: `dbcheckup`/`dbcheckup`, banco `shop`; MySQL:
-`root`/`dbcheckup`), **desligue o modo seguro** dela e abra o Diagnóstico > **Acessos**.
+`root`/`dbcheckup`), **desligue o modo seguro** dela e abra o Diagnóstico > **Usuários e Acessos**.
 
 ## Roteiro
 
@@ -36,7 +36,7 @@ Marque **OK** ou **Falhou** e anote o que viu. Falha que não seja só de texto 
 
 | # | O que fazer | Esperado | Resultado |
 | --- | --- | --- | --- |
-| 1 | Abra a aba Acessos. | Lista usuários e grupos: `acc_ana`, `acc_bia`, `acc_dono`, `acc_leitura`, `acc_equipe`. `acc_equipe` mostra `acc_ana` como membro e `acc_leitura` mostra `acc_equipe` (grupo dentro de grupo). | |
+| 1 | Abra a aba Usuários e Acessos. | Lista usuários e grupos: `acc_ana`, `acc_bia`, `acc_dono`, `acc_leitura`, `acc_equipe`. `acc_equipe` mostra `acc_ana` como membro e `acc_leitura` mostra `acc_equipe` (grupo dentro de grupo). | |
 | 2 | Abra `acc_ana` e veja a matriz de permissões do schema/banco `acc_vendas`. | `pedidos` com SELECT herdado (via `acc_equipe` > `acc_leitura`). `itens` sem permissão. A origem de cada permissão é legível. | |
 | 3 | **Criar grupo**: nome `acc_time`. | A prévia mostra o comando; confirmar cria; o grupo aparece vazio na lista. | |
 | 4 | **Criar usuário** `acc_joana` com uma senha (ex.: `Troca-Me-9`). | O campo de senha é escondido; a prévia mostra `'***'` no lugar da senha; o usuário aparece ativo. Entrar no banco com ele funciona. | |

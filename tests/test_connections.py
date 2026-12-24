@@ -40,7 +40,8 @@ def test_create_list_get(store: ConnectionStore, memory_keyring: MemoryKeyring) 
     assert created["name"] == "Local PG"
     assert created["safe_mode"] is True
     assert created["password_saved"] is True
-    assert memory_keyring.passwords == {(SERVICE, f"connection-{created['id']}"): PASSWORD}
+    key = f"connection-{created['id']}"
+    assert memory_keyring.passwords == {(f"{SERVICE}/{key}", key): PASSWORD}
     assert store.all() == [created]
     assert store.get(created["id"]) == created
     assert store.password(created["id"]) == PASSWORD
@@ -173,3 +174,29 @@ def test_vault_status() -> None:
     res = BridgeApi().call("vault.status")["result"]
     assert res["available"] is True
     assert res["backend"].endswith("MemoryKeyring")
+
+
+def test_edit_password_replaces_vault_entry(
+    store: ConnectionStore, memory_keyring: MemoryKeyring
+) -> None:
+    """editar a senha troca a entrada do cofre, sem deixar a velha para trás."""
+    first = store.create(FORM, PASSWORD)
+    other = store.create({**FORM, "name": "Outra"}, "outra")
+    store.update(first["id"], FORM, "nova-senha")
+    store.update(first["id"], FORM, "mais-nova")
+    assert store.password(first["id"]) == "mais-nova"
+    assert store.password(other["id"]) == "outra"
+    assert sorted(memory_keyring.passwords.values()) == ["mais-nova", "outra"]
+
+
+def test_legacy_vault_entry_is_migrated(
+    store: ConnectionStore, memory_keyring: MemoryKeyring
+) -> None:
+    """senha guardada no formato antigo (serviço único) continua valendo e é migrada."""
+    created = store.create(FORM, None)
+    key = f"connection-{created['id']}"
+    memory_keyring.passwords[(SERVICE, key)] = "antiga"
+    assert store.password(created["id"]) == "antiga"
+    assert memory_keyring.passwords == {(f"{SERVICE}/{key}", key): "antiga"}
+    store.delete(created["id"])
+    assert memory_keyring.passwords == {}

@@ -3,7 +3,7 @@ import type { InterventionPreview, InterventionRun } from "../bridge/commands";
 import { setLanguage } from "../i18n";
 import { diagnosticsResult } from "../test/fixtures";
 import { fakeClient, type Handler } from "../test/helpers";
-import { doneReport, interventionDetails, runIntervention } from "./intervention";
+import { doneReport, failureReport, interventionDetails, runIntervention } from "./intervention";
 
 const record = diagnosticsResult().connection;
 const SQL = "SELECT pg_cancel_backend(91)";
@@ -325,5 +325,34 @@ describe("Lote com passo que falhou", () => {
     expect(steps.map((s) => s.dataset.status)).toEqual(["ok", "error"]);
     expect(steps[1]?.textContent).toContain("Erro");
     expect(steps[1]?.textContent).toContain("Unknown thread id: 13");
+  });
+});
+
+describe("resultado de um lote grande", () => {
+  it("mostra os erros à vista e recolhe os que deram certo até abrir", () => {
+    const steps = Array.from({ length: 12 }, (_, i) => ({ sql: `GRANT ${i}`, result: "ok", duration_ms: 1, ...(i === 5 ? { error: "negado" } : {}) }));
+    const run = { status: "ok", result: "", entry: {}, steps, duration_ms: 2, maintenance: null, change: null } as unknown as InterventionRun;
+    const report = doneReport(preview(), run);
+    expect([...report.querySelectorAll<HTMLElement>(".intervention-step")].map((n) => n.dataset.status)).toEqual(["error"]);
+    const more = report.querySelector("details");
+    expect(more?.textContent).toContain("Ver os 11 comandos que deram certo");
+    more?.dispatchEvent(new Event("toggle"));
+    expect(report.querySelectorAll(".intervention-step")).toHaveLength(12);
+  });
+});
+
+describe("recusa por falta de ROLE_ADMIN", () => {
+  const error = { code: "permission_denied", message: "negado", details: { detail: "1227 Access denied; you need (at least one of) the WITH ADMIN, ROLE_ADMIN, SUPER privilege(s)" } };
+  const mysql = { ...record, engine: "mysql" as const, username: "dba" };
+
+  it("mostra o comando que um administrador precisa rodar", () => {
+    const report = failureReport(error, mysql, { group: "lei'tura", user: "ana", host: "%" });
+    expect(report.textContent).toContain("Como resolver");
+    expect(report.textContent).toContain("GRANT 'lei''tura' TO 'dba'@'%' WITH ADMIN OPTION;");
+  });
+
+  it("não aparece em outros erros nem no PostgreSQL", () => {
+    expect(failureReport({ ...error, details: { detail: "outro" } }, mysql, { group: "g" }).textContent).not.toContain("Como resolver");
+    expect(failureReport(error, record, { group: "g" }).textContent).not.toContain("Como resolver");
   });
 });

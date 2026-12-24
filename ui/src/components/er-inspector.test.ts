@@ -50,13 +50,13 @@ describe("painel de inspeção da tabela", () => {
     expect(inspector.root.hidden).toBe(true);
   });
 
-  it("tem as abas Colunas, Relações, Índices e DDL, nos dois idiomas", () => {
+  it("tem as abas Colunas, Relações, Índices, DDL e Dados, nos dois idiomas", () => {
     const inspector = setup();
     const labels = () => [...inspector.root.querySelectorAll(".er-insp-tab")].map((b) => b.textContent);
-    expect(INSPECTOR_TABS).toEqual(["columns", "relations", "indexes", "ddl"]);
-    expect(labels()).toEqual(["Colunas", "Relações", "Índices", "DDL"]);
+    expect(INSPECTOR_TABS).toEqual(["columns", "relations", "indexes", "ddl", "data"]);
+    expect(labels()).toEqual(["Colunas", "Relações", "Índices", "DDL", "Dados"]);
     setLanguage("en");
-    expect(labels()).toEqual(["Columns", "Relations", "Indexes", "DDL"]);
+    expect(labels()).toEqual(["Columns", "Relations", "Indexes", "DDL", "Data"]);
   });
 
   it("Colunas: nome, tipo, chave e se aceita nulo", () => {
@@ -173,5 +173,99 @@ describe("painel de inspeção da tabela", () => {
     tab(inspector, "indexes");
     await tick();
     expect(inspector.root.textContent).toContain("rows read");
+  });
+});
+
+describe("alterar tabela pela Inspeção", () => {
+  it("tem Alterar tabela, Criar índice e um lápis por coluna com o nome dela", () => {
+    const onEditTable = vi.fn();
+    const onCreateIndex = vi.fn();
+    const inspector = setup({ onEditTable, onCreateIndex });
+    (inspector.root.querySelector('[data-action="edit-table"]') as HTMLElement).click();
+    (inspector.root.querySelector('[data-action="create-index"]') as HTMLElement).click();
+    const pens = inspector.root.querySelectorAll<HTMLElement>('[data-action="edit-column"]');
+    expect(pens).toHaveLength(orders.columns.length);
+    expect(pens[1]?.getAttribute("aria-label")).toBe(`Alterar a coluna ${orders.columns[1]?.name}`);
+    pens[1]?.click();
+    expect(onEditTable).toHaveBeenNthCalledWith(1, orders);
+    expect(onEditTable).toHaveBeenNthCalledWith(2, orders, orders.columns[1]?.name);
+    expect(onCreateIndex).toHaveBeenCalledWith(orders);
+  });
+});
+
+describe("aba Dados", () => {
+  const sample = (extra = {}) => ({
+    ok: true as const,
+    result: {
+      columns: [{ name: "id", type: "bigint" }, { name: "note", type: "text" }],
+      rows: [
+        [{ text: "1", cut: false, binary: false }, null],
+        [{ text: "2", cut: false, binary: false }, { text: "", cut: false, binary: false }],
+        [{ text: "2048", cut: false, binary: true }, { text: "longo", cut: true, binary: false }],
+      ],
+      limit: 20,
+      read_at: "2026-12-22T10:00:00+00:00",
+      ...extra,
+    },
+  });
+  const cells = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>(".er-insp-data td")].map((td) => td.dataset.cell);
+
+  it("só lê ao abrir a aba, e Atualizar lê de novo", async () => {
+    const loadSample = vi.fn(() => Promise.resolve(sample()));
+    const inspector = setup({ loadSample });
+    expect(loadSample).not.toHaveBeenCalled();
+    tab(inspector, "data");
+    await tick();
+    inspector.show(orders, relations);
+    expect(loadSample).toHaveBeenCalledTimes(1);
+    (inspector.root.querySelector('[data-action="refresh-sample"]') as HTMLElement).click();
+    await tick();
+    expect(loadSample).toHaveBeenCalledTimes(2);
+    expect(inspector.root.querySelectorAll(".er-insp-data tbody tr")).toHaveLength(3);
+  });
+
+  it("nulo, texto vazio, binário e valor cortado aparecem diferentes", async () => {
+    const inspector = setup({ loadSample: () => Promise.resolve(sample()) });
+    tab(inspector, "data");
+    await tick();
+    expect(cells(inspector.root)).toEqual(["text", "null", "text", "empty", "binary", "cut"]);
+    const text = inspector.root.textContent ?? "";
+    expect(text).toContain("NULL");
+    expect(text).toContain("texto vazio");
+    expect(text).toContain("binário, ");
+    expect(text).toContain("longo…");
+    expect(text).toContain("cortado");
+    expectOnlyLanguageTexts(inspector.root);
+  });
+
+  it.each([
+    ["permission_denied", "Sem permissão"],
+    ["timeout", "tempo limite de 5 s"],
+    ["not_connected", "Ligue a conexão"],
+  ])("erro %s tem mensagem própria", async (code, message) => {
+    const inspector = setup({ loadSample: () => Promise.resolve({ ok: false as const, error: { code, message: "x" } }) });
+    tab(inspector, "data");
+    await tick();
+    expect(inspector.root.textContent).toContain(message);
+  });
+
+  it("tabela vazia tem mensagem própria", async () => {
+    const inspector = setup({ loadSample: () => Promise.resolve(sample({ rows: [] })) });
+    tab(inspector, "data");
+    await tick();
+    expect(inspector.root.textContent).toContain("Esta tabela não tem linhas.");
+  });
+
+  it("trocar de tabela durante a leitura não mostra os dados da anterior", async () => {
+    const waiting: ((value: ReturnType<typeof sample>) => void)[] = [];
+    const inspector = setup({ loadSample: () => new Promise<ReturnType<typeof sample>>((resolve) => waiting.push(resolve)) });
+    tab(inspector, "data");
+    inspector.show(must(tables[0]), relations);
+    waiting[0]?.(sample());
+    await tick();
+    expect(inspector.root.querySelector(".er-insp-data table")).toBeNull();
+    waiting[1]?.(sample({ rows: [] }));
+    await tick();
+    expect(inspector.root.textContent).toContain("Esta tabela não tem linhas.");
   });
 });

@@ -199,12 +199,12 @@ APP_PARAMS: tuple[ParamDef, ...] = (
         },
         "explanation": {
             "pt": (
-                "Na aba Usuários, uma conta sem nenhuma atividade há mais que isso aparece "
-                "como inativa. O padrão é 2 meses (60 dias)."
+                "Na aba Usuários e Acessos, uma conta sem nenhuma atividade há mais que "
+                "isso aparece como sem uso. O padrão é 2 meses (60 dias)."
             ),
             "en": (
-                "On the Users tab, an account with no activity for longer than this shows "
-                "as inactive. The default is 2 months (60 days)."
+                "On the Users and Access tab, an account with no activity for longer than "
+                "this shows as unused. The default is 2 months (60 days)."
             ),
         },
         "unit": "days",

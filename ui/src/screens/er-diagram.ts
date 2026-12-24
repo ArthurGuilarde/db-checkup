@@ -1,11 +1,14 @@
 import { Network, RefreshCw, RotateCcw } from "lucide";
 import type { BridgeClient } from "../bridge/client";
-import type { ConnectionRecord, SchemaEdge, SchemaNamesResult, SchemaResult, TablesIndexesResult } from "../bridge/commands";
+import type { ConnectionRecord, SchemaEdge, SchemaNamesResult, SchemaResult, SchemaTable, TablesIndexesResult } from "../bridge/commands";
 import { createErCanvas, type ErCanvas, type Positions } from "../components/er-canvas";
 import { el } from "../components/dom";
 import { isLargeSchema, mostConnected, neighborhood } from "../components/er-scope";
 import { clampDepth, lineage, LINEAGE_DIRECTIONS, MAX_LINEAGE_DEPTH, MIN_LINEAGE_DEPTH, type LineageDirection } from "../components/er-lineage";
 import { createErInspector, type ErInspector } from "../components/er-inspector";
+import { attachSideResizer } from "../components/side-resizer";
+import { openTableEditor } from "../components/table-editor";
+import { showToast } from "../components/toast";
 import { createErSidebar, type ErSidebar } from "../components/er-sidebar";
 import { createLoadingArea, errorMessage, type LoadingArea } from "../components/loading";
 import { createTableTree, treeKey, type TableTree, type TableTreeNames } from "../components/table-tree";
@@ -26,6 +29,10 @@ export interface ErDiagramDeps {
   askPassword?: (record: ConnectionRecord) => Promise<string | null>;
   /** Abre a tela de índices do Diagnóstico filtrada nesta tabela. */
   openIndexes?: (connectionId: number, schema: string, table: string) => void;
+  /** Leva o SQL do editor de tabela ao Editor SQL da conexão. */
+  openSql?: (connectionId: number, sql: string) => void;
+  /** Liga a conexão que o editor de tabela precisa. */
+  connect?: (connectionId: number) => Promise<boolean>;
   /** Espera antes de gravar as posições (ms). */
   saveDelayMs?: number;
 }
@@ -115,6 +122,8 @@ export function createErDiagramScreen(layout: Layout, client: BridgeClient, deps
     edgeCache: Map<string, SchemaEdge[]>;
     linDepth: number;
     linDirection: LineageDirection;
+    /** A tabela foi alterada com este diagrama guardado: redesenhar ao voltar. */
+    stale?: boolean;
   }
   const cache = createScreenCache<ErSnapshot>();
   let screenRootEl: HTMLElement | null = null;
@@ -612,6 +621,73 @@ export function createErDiagramScreen(layout: Layout, client: BridgeClient, deps
     return usage;
   }
 
+  /** depois de alterar, relê só esta tabela e redesenha sem mexer em posição, zoom e seleção. */
+  async function reloadTable(id: number, schema: string, name: string): Promise<void> {
+    const item = record(id);
+    const snap = currentId === id ? null : cache.get(id);
+    const before = snap ? snap.result : currentId === id ? result : null;
+    if (!item || !before) return;
+    const typed = { value: snap ? snap.password : password };
+    const key = treeKey(schema, name);
+    const res = await callAsking(item, "schema.read", { tables: [key] }, typed);
+    const read = res?.ok
+      ? (res.result as SchemaResult).schema.tables.find((tb) => tb.schema === schema && tb.name === name)
+      : undefined;
+    if (!read) {
+      showToast(t("erTable.reloadFailed"), { kind: "warning" });
+      return;
+    }
+    // lida sozinha, a tabela vem sem as chaves que ligam às outras: vale a marca que já estava na tela
+    const old = before.schema.tables.find((tb) => tb.schema === schema && tb.name === name);
+    const foreign = new Set(old?.columns.filter((c) => c.is_foreign).map((c) => c.name));
+    const fresh: SchemaTable = { ...read, columns: read.columns.map((c) => ({ ...c, is_foreign: c.is_foreign || foreign.has(c.name) })) };
+    const swap = (tables: SchemaTable[]): SchemaTable[] => tables.map((tb) => (tb.schema === schema && tb.name === name ? fresh : tb));
+    // a conexão na tela pode ter mudado enquanto lia
+    const stored = currentId === id ? null : cache.get(id);
+    if (stored) {
+      stored.result = { ...stored.result, schema: { ...stored.result.schema, tables: swap(stored.result.schema.tables) } };
+      if (stored.linData) stored.linData = { ...stored.linData, tables: swap(stored.linData.tables) };
+      stored.usage = null;
+      stored.stale = true;
+      return;
+    }
+    if (currentId !== id || !result) return;
+    result = { ...result, schema: { ...result.schema, tables: swap(result.schema.tables) } };
+    if (linData) linData = { ...linData, tables: swap(linData.tables) };
+    usage = null;
+    redraw();
+  }
+
+  function redraw(): void {
+    if (!canvas || !result) return;
+    const view = canvas.view();
+    allPositions = { ...allPositions, ...canvas.positions() };
+    applyScope();
+    if (!lin) sidebar?.setSchema(result.schema.tables, result.schema.relations);
+    canvas.setView(view);
+    canvas.select(picked);
+    sidebar?.setSelected(picked);
+    const data = graph();
+    const table = data?.tables.find((tb) => treeKey(tb.schema, tb.name) === picked);
+    if (table && data) inspector?.show(table, data.relations);
+  }
+
+  function editTable(table: SchemaTable, start: { column?: string; newIndex?: boolean }): void {
+    const id = currentId;
+    const item = record(id);
+    if (id === null || !item) return;
+    const connect = deps.connect;
+    openTableEditor(client, {
+      connection: item,
+      schema: table.schema,
+      table: table.name,
+      ...start,
+      ...(deps.openSql ? { openSql: (sql: string) => deps.openSql?.(id, sql) } : {}),
+      ...(connect ? { connect: () => connect(id) } : {}),
+      onChanged: () => void reloadTable(id, table.schema, table.name),
+    });
+  }
+
   function selectTable(key: string | null, options: { focus?: boolean } = {}): void {
     picked = key;
     renderLineageBar();
@@ -671,6 +747,7 @@ export function createErDiagramScreen(layout: Layout, client: BridgeClient, deps
         layout.main.replaceChildren(snap.root);
         layout.setActiveNav("er-diagram");
         layout.setPanelContent(null);
+        if (snap.stale) redraw();
         if (picked !== null) selectTable(picked);
         return;
       }
@@ -750,6 +827,10 @@ export function createErDiagramScreen(layout: Layout, client: BridgeClient, deps
       inspector = createErInspector({
         onSelectTable: (key) => selectTable(key, { focus: true }),
         loadUsage,
+        onEditTable: (table, column) => editTable(table, column === undefined ? {} : { column }),
+        onCreateIndex: (table) => editTable(table, { newIndex: true }),
+        // a amostra é da conexão deste diagrama, não da que estiver na tela depois
+        loadSample: (schema, table) => client.call("schema.sample", { id: currentId ?? 0, schema, table }),
         openIndexes: (schema, table) => {
           if (currentId !== null) deps.openIndexes?.(currentId, schema, table);
         },
@@ -767,7 +848,9 @@ export function createErDiagramScreen(layout: Layout, client: BridgeClient, deps
       loadingArea = area;
       blank = bindText(el("p", "er-blank"), "erDiagram.start");
       created.root.append(blank);
-      area.content.append(el("div", "er-side-column", picker, side.root), created.root);
+      const sideColumn = el("div", "er-side-column", picker, side.root);
+      attachSideResizer(sideColumn, "er-side-width"); // nomes longos cabem alargando a coluna
+      area.content.append(sideColumn, created.root);
       const toolbar = el("div", "er-toolbar", header, summary, resetButton, refreshButton);
       const screenRoot = el("section", "er-screen", toolbar, status, scopeBar, lineageBar, hint, el("div", "er-body", area.root));
       screenRoot.dataset.connection = String(currentId);

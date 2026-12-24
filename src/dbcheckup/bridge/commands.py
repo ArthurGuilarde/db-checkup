@@ -28,6 +28,28 @@ from dbcheckup.access.grants import AccessGrantsError, GrantsResult, read_grants
 from dbcheckup.access.reconcile import ReconcilePlan, read_reconcile_plan
 from dbcheckup.access.roles import AccessRolesResult, read_access_roles
 from dbcheckup.accesslog import AccessLog, read_access_log
+from dbcheckup.altertable import (
+    CHECK_TIMEOUT_MS,
+    DesignCheck,
+    DesignError,
+    DesignPlan,
+    LeftoverIndex,
+    Msg,
+    Outcome,
+    RunStep,
+    Statement,
+    TableDesign,
+    TableInfo,
+    build_plan,
+    check_design,
+    execute,
+    leftover_index,
+    msg,
+    parse_changes,
+    read_table,
+    table_design,
+)
+from dbcheckup.altertable import Changes as DesignChanges
 from dbcheckup.audit import (
     TABLES_RULE_SUFFIX,
     CriticalTables,
@@ -37,6 +59,7 @@ from dbcheckup.audit import (
 )
 from dbcheckup.audit import rollout as audit_rollout
 from dbcheckup.audit import trail as audit_trail
+from dbcheckup.bridge import cancel as cancelling
 from dbcheckup.bridge.errors import BridgeError, ErrorCode
 from dbcheckup.bridge.registry import CommandRegistry
 from dbcheckup.clients import Clients, read_clients
@@ -100,7 +123,13 @@ from dbcheckup.interventions import (
     render_sql,
     render_statements,
     repeat_values,
+    rest_of_value,
     secret_values,
+)
+from dbcheckup.interventions.access_many import (
+    AccountImpact,
+    read_account_impact,
+    refuse_own_account,
 )
 from dbcheckup.interventions.access_users import OpenSession, read_user_sessions
 from dbcheckup.interventions.actions import (
@@ -156,6 +185,13 @@ from dbcheckup.listen import (
     probe_sources,
 )
 from dbcheckup.live import SessionOpener, live_connections
+from dbcheckup.live.background import (
+    BackgroundJob,
+    BackgroundNotice,
+    Job,
+    background_runs,
+    run_with_limit,
+)
 from dbcheckup.privileges import (
     Catalog,
     PrivilegeReport,
@@ -219,6 +255,7 @@ from dbcheckup.schema import (
     read_schema,
     read_schema_names,
 )
+from dbcheckup.schema.sample import SAMPLE_TIMEOUT_MS, SampleError, TableSample, read_sample
 from dbcheckup.server import (
     ErrorLogResult,
     GroupCheck,
@@ -3000,6 +3037,9 @@ class InterventionPreview(TypedDict):
     # Inativar usuário: sessões abertas da conta, que a inativação não derruba; a tela
     # oferece encerrá-las (intervenção de sessão). None nas outras ou se não deu para ler
     open_sessions: list[OpenSession] | None
+    # remover ou inativar contas em lote: sessões, objetos e permissões de cada
+    # conta, para a confirmação avisar. None nas outras ou se não deu para ler
+    account_impact: list[AccountImpact] | None
 
 
 class InterventionStep(TypedDict):
@@ -3111,7 +3151,33 @@ def interventions_preview(
         "blocked": record["safe_mode"] or bool(check and check["blocked"]),
         "group_check": check,
         "open_sessions": _open_sessions(record, id, declared, params or {}),
+        "account_impact": _account_impact(record, id, declared, params or {}),
     }
+
+
+def _account_impact(
+    record: ConnectionRecord, id: int, declared: Intervention, params: dict[str, Any]
+) -> list[AccountImpact] | None:
+    """O que existe em volta das contas que vão ser removidas ou inativadas; já recusa a da
+    própria conexão."""
+    if declared.account_guard is None:
+        return None
+    accounts = repeat_values(declared, params)
+    try:
+        _, item, password = _saved_connection(connection_store(), id, None)
+        reader = open_session(connection_params(item, password, read_only=True))
+    except (BridgeError, DbAccessError):
+        return None
+    try:
+        with _intervention_errors():
+            refuse_own_account(reader, record["engine"], accounts)
+        return read_account_impact(
+            reader, declared, accounts, own_session_pids(record["host"], record["port"])
+        )
+    except DbAccessError:
+        return None
+    finally:
+        reader.close()
 
 
 def _open_sessions(
@@ -3448,6 +3514,18 @@ def interventions_run(  # noqa: PLR0912, PLR0915
     except DbAccessError as exc:
         raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
 
+    if declared.account_guard is not None:
+        # a trava vale aqui, na sessão que vai rodar, e não só na tela
+        try:
+            with _intervention_errors():
+                refuse_own_account(session, record["engine"], repeat_values(declared, params or {}))
+        except DbAccessError as exc:
+            session.close()
+            raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+        except BridgeError:
+            session.close()
+            raise
+
     steps: list[InterventionStep] = []
     started = time.monotonic()
     # o comando de verdade (com a senha, ou o hash SCRAM no PostgreSQL) só existe aqui, na memória
@@ -3467,6 +3545,7 @@ def interventions_run(  # noqa: PLR0912, PLR0915
     tracked = progress.current()
     stack = contextlib.ExitStack()
     stack.enter_context(_watch_database(record, item, password, session))
+    stack.enter_context(_cancellable_write(record, password, session))
     compare = _observe_changes(
         record,
         item,
@@ -3481,17 +3560,26 @@ def interventions_run(  # noqa: PLR0912, PLR0915
     try:
         rows: list[tuple[Any, ...]] = []
         failed = 0
+        number = 0
+        skip_to = 0
         for number, statement in enumerate(statements, start=1):
+            if number <= skip_to:
+                continue
             t0 = time.monotonic()
             if tracked is not None:
+                if tracked.cancelled:
+                    raise DbAccessError(ErrorKind.CANCELLED)
                 tracked.begin_command(statement, number, len(statements))
+            _wait_for_end(session, real_statements[number - 1])
             try:
                 answer = session.fetch_all(real_statements[number - 1])
             except DbAccessError as exc:
-                if not declared.keep_going:
+                stopped = tracked is not None and tracked.cancelled
+                if not declared.keep_going or stopped:
                     raise
                 # Lote: o erro fica no passo e os outros comandos seguem
                 failed += 1
+                skip_to = number + rest_of_value(declared, number)
                 steps.append(
                     {
                         "sql": statement,
@@ -3520,7 +3608,7 @@ def interventions_run(  # noqa: PLR0912, PLR0915
                 "log_id": entry["id"],
                 # o que já tinha rodado antes do erro (os comandos rodam em autocommit)
                 "steps": steps,
-                "failed_sql": statements[len(steps)],
+                "failed_sql": statements[max(number, 1) - 1],
             },
         ) from None
     except Exception as exc:
@@ -3642,6 +3730,41 @@ def actions_export(connection_id: int | None = None, kind: str | None = None) ->
     }
 
 
+# --- Parar uma execução -----------------------------------------------------------------
+
+
+class CancelResult(TypedDict):
+    #: pedidos de parar enviados ao banco
+    sent: int
+
+
+def _cancellable_write(
+    record: ConnectionRecord, password: str, session: Any, write: bool = True
+) -> contextlib.AbstractContextManager[None]:
+    """No MySQL, uma escrita não tem tempo limite do cliente: registra o Parar."""
+    if record["engine"] != "mysql" or not write:
+        return contextlib.nullcontext()
+    return cancelling.cancellable(None, record, password, session)
+
+
+def _wait_for_end(session: Any, sql: str) -> None:
+    """Escrita no MySQL: o cliente espera o fim real, para não dar erro com o comando rodando."""
+    setter = getattr(session, "wait_for_server", None)
+    if callable(setter):
+        setter(classify(sql).kind == "write")
+
+
+@registry.command("commands.cancel")
+def commands_cancel(run_id: str) -> CancelResult:
+    """Para a execução `run_id`: o comando atual no banco e os seguintes."""
+    if not isinstance(run_id, str) or not run_id:
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "run_id precisa ser um texto.")
+    try:
+        return {"sent": cancelling.cancel(run_id, open_session)}
+    except DbAccessError as exc:
+        raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+
+
 # --- Executar o comando sugerido de um achado ------------------------------------------
 
 MAX_FINDING_STATEMENTS = 10
@@ -3744,9 +3867,14 @@ def findings_run(
     except DbAccessError as exc:
         raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
     watcher = _watch_database(record, item, password, session)
+
+    def before(_index: int, sql: str) -> bool:
+        _wait_for_end(session, sql)
+        return True
+
     try:
-        with watcher:
-            run = run_statements(cast(CommandSession, session), items, rows)
+        with watcher, _cancellable_write(record, password, session, kind == "write"):
+            run = run_statements(cast(CommandSession, session), items, rows, before=before)
     except DbAccessError as exc:
         raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
     finally:
@@ -3820,6 +3948,8 @@ class EditorRunResult(TypedDict):
     cancelled: bool
     read_only: bool
     max_rows: int
+    #: o comando que passou do tempo limite e segue em segundo plano (MySQL)
+    background: BackgroundNotice | None
 
 
 def _statements(statements: object) -> list[str]:
@@ -3877,36 +4007,81 @@ def editor_run(
         )
     slot = EDITOR_SLOT if safe else EDITOR_WRITE_SLOT
     timeout_ms = editor_timeout_ms(id)
+    notice: BackgroundNotice | None = None
     try:
-        with live.using(slot, read_only=safe, timeout_ms=timeout_ms) as session:
-            run = run_statements(
-                cast(CommandSession, session),
+        # no MySQL o servidor não corta escrita; passado o limite, segue em segundo plano
+        if record["engine"] == "mysql" and writes and timeout_ms > 0:
+            run, notice = run_with_limit(
+                live,
+                slot,
+                timeout_ms,
                 items,
                 max_rows,
-                refuse=_safe_mode_refusal if safe else None,
+                connection_name=record["name"],
+                context=record,
+                on_finish=functools.partial(_log_background, record, items, writes),
             )
+        else:
+            with live.using(slot, read_only=safe, timeout_ms=timeout_ms) as session:
+                run = run_statements(
+                    cast(CommandSession, session),
+                    items,
+                    max_rows,
+                    refuse=_safe_mode_refusal if safe else None,
+                )
     except DbAccessError as exc:
         if exc.kind == ErrorKind.CONNECTION_LOST:
             raise _drop_connection(id, exc.detail) from None
         raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    # o que foi para segundo plano entra no histórico quando terminar, numa entrada só
+    if notice is None:
+        _log_editor_writes(record, items, writes, run["results"], run["duration_ms"])
+    return {**run, "read_only": safe, "max_rows": max_rows, "background": notice}
+
+
+def _log_editor_writes(
+    record: ConnectionRecord,
+    items: list[str],
+    writes: list[int],
+    results: list[StatementResult],
+    duration_ms: int,
+) -> None:
+    """escrita do editor entra no histórico de ações (só os comandos que alteram)."""
     write_sql = {items[i] for i in writes}
-    executed = [r for r in run["results"] if r["sql"] in write_sql]
-    if executed:
-        # escrita do editor entra no histórico de ações (só os comandos que alteram o banco)
-        failed = next((r["error"] for r in executed if r["error"] is not None), None)
-        _log_action(
-            "editor:sql",
-            ";\n".join(items[i] for i in writes),
-            connection=record,
-            status="error" if failed is not None else "ok",
-            result=(
-                f"{failed['code']}: {failed['detail'] or failed['message']}"
-                if failed is not None
-                else "; ".join(f"{r['row_count']} linhas" for r in executed)
-            ),
-            duration_ms=run["duration_ms"],
-        )
-    return {**run, "read_only": safe, "max_rows": max_rows}
+    executed = [r for r in results if r["sql"] in write_sql]
+    if not executed:
+        return
+    failed = next((r["error"] for r in executed if r["error"] is not None), None)
+    _log_action(
+        "editor:sql",
+        ";\n".join(items[i] for i in writes),
+        connection=record,
+        status="error" if failed is not None else "ok",
+        result=(
+            f"{failed['code']}: {failed['detail'] or failed['message']}"
+            if failed is not None
+            else "; ".join(f"{r['row_count']} linhas" for r in executed)
+        ),
+        duration_ms=duration_ms,
+    )
+
+
+def _log_background(  # noqa: PLR0913, PLR0917
+    record: ConnectionRecord,
+    items: list[str],
+    writes: list[int],
+    job: Job,
+    results: list[StatementResult],
+    duration_ms: int,
+) -> None:
+    """Histórico do lote que foi para segundo plano: só o que rodou, com o resultado real."""
+    ran = [i for i in writes if i <= job.index]
+    # a conexão pode ter sido apagada enquanto o comando rodava: o registro fica com o nome
+    try:
+        connection_store().get(job.connection_id)
+    except ConnectionStoreError:
+        record = cast(ConnectionRecord, {**record, "id": None})
+    _log_editor_writes(record, items, ran, results, duration_ms)
 
 
 def editor_timeout_ms(id: int) -> int:
@@ -3925,6 +4100,59 @@ def _cancel_sql(engine: str, pid: int) -> str:
     if engine == "postgresql":
         return f"SELECT pg_cancel_backend({int(pid)})"
     return f"KILL QUERY {int(pid)}"
+
+
+# --- Comandos em segundo plano ----------------------------------------------------------
+
+
+def _job(job_id: str) -> Job:
+    job = background_runs().get(job_id)
+    if job is None:
+        raise BridgeError(
+            "unknown_job", "Este comando não está mais na lista do app.", {"job_id": job_id}
+        )
+    return job
+
+
+@registry.command("editor.background_list")
+def editor_background_list(id: int | None = None) -> list[BackgroundJob]:
+    """Comandos que foram para segundo plano (de uma conexão ou de todas)."""
+    return [job.info() for job in background_runs().list(id)]
+
+
+@registry.command("editor.background_get")
+def editor_background_get(job_id: str) -> BackgroundJob:
+    return _job(job_id).info()
+
+
+@registry.command("editor.background_cancel")
+def editor_background_cancel(job_id: str) -> EditorCancelResult:
+    """Parar: `KILL QUERY` na sessão do comando em segundo plano, por uma sessão curta.
+
+    Usa a senha da conexão ligada ou a do cofre; sem nenhuma, `password_required`.
+    """
+    job = _job(job_id)
+    if job.state != "running":
+        return {"sent": 0}
+    record = cast(ConnectionRecord, job.context)
+    password = live_connections().password(job.connection_id)
+    if password is None:
+        _, _, password = _saved_connection(connection_store(), job.connection_id, None)
+    # marca antes: a resposta do comando parado pode chegar antes de o KILL voltar
+    before = job.stop_requested
+    job.stop_requested = True
+    try:
+        cancelling.kill_query(cancelling.target_for(record, password, job.pid), open_session)
+    except DbAccessError as exc:
+        job.stop_requested = before
+        raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    return {"sent": 1}
+
+
+@registry.command("editor.background_dismiss")
+def editor_background_dismiss(job_id: str) -> bool:
+    """Tira da lista um comando que já terminou; False se ele ainda roda ou não existe."""
+    return background_runs().dismiss(job_id)
 
 
 @registry.command("editor.cancel")
@@ -4221,3 +4449,217 @@ def editor_save_text(id: int, text: str) -> EditorText:
     except ValueError as exc:
         raise BridgeError(ErrorCode.INVALID_PARAMS, str(exc), {"max": MAX_TEXT_CHARS}) from None
     return {"id": id, "text": text}
+
+
+# --- Alterar tabela pelo Diagrama ER e amostra dos dados ---------------
+
+#: sessão somente leitura própria: ler a estrutura não espera as abas nem o editor
+DESIGN_SLOT = "design"
+SAMPLE_SLOT = "sample"
+DESIGN_LOG_ID = "table:design"
+
+
+class DesignRun(TypedDict):
+    status: str
+    steps: list[RunStep]
+    failed_index: int | None
+    leftover_index: LeftoverIndex | None
+    msg: Msg | None
+    duration_ms: int
+    entry: LogEntry
+
+
+@contextmanager
+def _table_session(
+    id: int, slot: str, timeout_ms: int
+) -> Iterator[tuple[ConnectionRecord, Session]]:
+    """Sessão somente leitura da conexão ligada, com os erros do motor virando erros da ponte."""
+    with _connection_errors():
+        record = connection_store().get(id)
+    live = live_connections().get(id)
+    if live is None:
+        raise BridgeError("not_connected", "Conecte a conexão primeiro.", {"id": id})
+    try:
+        with live.using(slot, read_only=True, timeout_ms=timeout_ms) as session:
+            yield record, session
+    except DbAccessError as exc:
+        if exc.kind == ErrorKind.CONNECTION_LOST:
+            raise _drop_connection(id, exc.detail) from None
+        raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    except (DesignError, SampleError) as exc:
+        raise BridgeError(exc.code, exc.message) from None
+
+
+def _table_names(schema: object, table: object) -> None:
+    if not isinstance(schema, str) or not isinstance(table, str) or not schema or not table:
+        raise BridgeError(ErrorCode.INVALID_PARAMS, "schema e table precisam ser textos.")
+
+
+def _design_changes(data: object) -> DesignChanges:
+    try:
+        return parse_changes(data)
+    except DesignError as exc:
+        raise BridgeError(exc.code, exc.message) from None
+
+
+def _read_design(
+    session: Session,
+    record: ConnectionRecord,
+    schema: str,
+    table: str,
+    changes: DesignChanges | None,
+) -> TableInfo:
+    return read_table(session, cast(Engine, record["engine"]), schema, table, changes)
+
+
+@registry.command("table.design_read")
+def table_design_read(id: int, schema: str, table: str) -> TableDesign:
+    """A tabela como está: colunas, índices e o que não pode mudar."""
+    _table_names(schema, table)
+    with _table_session(id, DESIGN_SLOT, CHECK_TIMEOUT_MS) as (record, session):
+        info = _read_design(session, record, schema, table, None)
+    return table_design(info, record["safe_mode"])
+
+
+@registry.command("table.design_plan")
+def table_design_plan(id: int, schema: str, table: str, changes: dict[str, Any]) -> DesignPlan:
+    """Os comandos e o risco de cada um; não altera nada."""
+    _table_names(schema, table)
+    wanted = _design_changes(changes)
+    with _table_session(id, DESIGN_SLOT, CHECK_TIMEOUT_MS) as (record, session):
+        info = _read_design(session, record, schema, table, wanted)
+    return build_plan(info, wanted)
+
+
+@registry.command("table.design_check")
+def table_design_check(id: int, schema: str, table: str, changes: dict[str, Any]) -> DesignCheck:
+    """Os dados cabem? Há transações abertas na tabela? Só lê."""
+    _table_names(schema, table)
+    wanted = _design_changes(changes)
+    with _table_session(id, DESIGN_SLOT, CHECK_TIMEOUT_MS) as (record, session):
+        info = _read_design(session, record, schema, table, wanted)
+        own = own_session_pids(record["host"], record["port"])
+        return check_design(session, info, wanted, own)
+
+
+def _leftover(
+    item: ConnectionInput, password: str, info: TableInfo, statement: Statement
+) -> LeftoverIndex | None:
+    """Procura o índice inválido por outra sessão: a que rodou pode ter caído."""
+    try:
+        reader = open_session(connection_params(item, password, read_only=True))
+    except DbAccessError:
+        return None
+    try:
+        return leftover_index(reader, info.schema, info.table, statement)
+    except DbAccessError:
+        return None
+    finally:
+        reader.close()
+
+
+@registry.command("table.design_run")
+def table_design_run(  # noqa: PLR0913, PLR0917 - parâmetros nomeados da ponte
+    id: int,
+    schema: str,
+    table: str,
+    changes: dict[str, Any],
+    statements: list[str],
+    confirmed: bool = False,
+    typed_name: str | None = None,
+) -> DesignRun:
+    """Roda o plano que a tela mostrou.
+
+    O plano é montado de novo e tem de ser idêntico; o modo seguro precisa estar desligado e, quando
+    trava a tabela ou perde dados, o nome dela digitado. Roda numa sessão de escrita própria, sem
+    tempo limite do app, para no primeiro erro e registra no Histórico de ações.
+    """
+    _table_names(schema, table)
+    wanted = _design_changes(changes)
+    with _table_session(id, DESIGN_SLOT, CHECK_TIMEOUT_MS) as (record, session):
+        if record["safe_mode"]:
+            raise BridgeError(
+                "safe_mode_on",
+                "O modo seguro está ligado: desligue-o na conexão para alterar a tabela.",
+                {"connection": record["name"]},
+            )
+        if confirmed is not True:
+            raise BridgeError("confirmation_required", "Confirme depois de ver os comandos.")
+        info = _read_design(session, record, schema, table, wanted)
+    plan = build_plan(info, wanted)
+    if plan["problems"] or not plan["statements"]:
+        raise BridgeError(
+            "plan_blocked", "O plano não pode ser executado.", {"problems": plan["problems"]}
+        )
+    if statements != [s["sql"] for s in plan["statements"]]:
+        raise BridgeError(
+            "plan_changed", "A tabela ou as mudanças mudaram: confira os comandos de novo."
+        )
+    if plan["needs_name"] and typed_name != table:
+        raise BridgeError("name_mismatch", "Digite o nome da tabela para confirmar.")
+    _, item, password = _saved_connection(connection_store(), id, None)
+    params = replace(connection_params(item, password, read_only=False), statement_timeout_ms=0)
+    try:
+        writer = open_session(params)
+    except DbAccessError as exc:
+        raise BridgeError(exc.kind, exc.message, {"detail": exc.detail}) from None
+    tracked = progress.current()
+    started = time.monotonic()
+    try:
+        with (
+            _watch_database(record, item, password, writer),
+            cancelling.cancellable(None, record, password, writer),
+        ):
+            outcome: Outcome = execute(
+                writer,
+                plan["statements"],
+                wanted.lock_wait_s,
+                lambda: tracked is not None and tracked.cancelled,
+                tracked.begin_command if tracked is not None else lambda sql, number, total: None,
+            )
+    finally:
+        writer.close()
+    leftover: LeftoverIndex | None = None
+    if outcome.failed_index is not None and outcome.steps:
+        leftover = _leftover(item, password, info, plan["statements"][outcome.failed_index])
+        if leftover is not None and outcome.msg is None:
+            outcome.msg = msg("invalid_index_left", index=leftover["name"])
+    duration = int((time.monotonic() - started) * 1000)
+    done = sum(1 for step in outcome.steps if step["error"] is None)
+    result = f"{done}/{len(plan['statements'])} ok"
+    failure = next((s["error"] for s in outcome.steps if s["error"]), None)
+    if failure or outcome.status != "ok":
+        result += f"; {outcome.status}: {failure or 'parado'}"
+    entry = InterventionLog(get_database()).record(
+        {
+            "connection_id": id,
+            "connection_name": record["name"],
+            "intervention_id": DESIGN_LOG_ID,
+            "kind": "intervention",
+            "sql": "\n".join(f"{s['sql']};" for s in plan["statements"]),
+            "status": "ok" if outcome.status == "ok" else "error",
+            "result": result,
+            "duration_ms": duration,
+        }
+    )
+    live = live_connections().get(id)
+    if live is not None:
+        for slot in ("read", DESIGN_SLOT, SAMPLE_SLOT):
+            live.reopen(slot)
+    return {
+        "status": outcome.status,
+        "steps": outcome.steps,
+        "failed_index": outcome.failed_index,
+        "leftover_index": leftover,
+        "msg": outcome.msg,
+        "duration_ms": duration,
+        "entry": entry,
+    }
+
+
+@registry.command("schema.sample")
+def schema_sample(id: int, schema: str, table: str) -> TableSample:
+    """Até 20 linhas da tabela: só leitura, 5 s, nada vai para log nem para o SQLite."""
+    _table_names(schema, table)
+    with _table_session(id, SAMPLE_SLOT, SAMPLE_TIMEOUT_MS) as (record, session):
+        return read_sample(session, cast(Engine, record["engine"]), schema, table)

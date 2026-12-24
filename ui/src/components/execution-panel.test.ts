@@ -218,3 +218,36 @@ describe("janela de executando minimizável", () => {
     handle.stop();
   });
 });
+
+describe("Parar na janela de execução", () => {
+  it("só aparece quando pedido", () => {
+    const { client } = fakeClient({});
+    const handle = showExecution(client, "t", "x");
+    expect(document.querySelector<HTMLElement>('[data-action="stop-execution"]')?.hidden).toBe(true);
+    handle.stop();
+  });
+
+  it("chama commands.cancel com o run_id, também pela bandeja", async () => {
+    const asked: unknown[] = [];
+    const { client, calls } = fakeClient({
+      "commands.cancel": (p) => {
+        asked.push(p);
+        return { ok: true, result: { sent: 1 } };
+      },
+    });
+    const handle = showExecution(client, "t", "x", document.body, { stoppable: true });
+    const button = document.querySelector<HTMLButtonElement>('[data-action="stop-execution"]');
+    expect(button?.textContent).toContain("Parar");
+    button?.click();
+    await wait(10);
+    expect(asked).toEqual([{ run_id: "x" }]);
+    expect(button?.disabled).toBe(true);
+    handle.stop();
+
+    const minimized = showExecution(client, "t", "y", document.body, { stoppable: true, startMinimized: true });
+    document.querySelector<HTMLButtonElement>('[data-action="task-dock-stop"]')?.click();
+    await wait(10);
+    expect(calls.filter(([name]) => name === "commands.cancel")).toHaveLength(2);
+    minimized.stop();
+  });
+});

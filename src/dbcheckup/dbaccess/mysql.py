@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 import pymysql
@@ -54,6 +55,12 @@ def _classify(exc: pymysql.err.MySQLError) -> DbAccessError:
 
 
 def _classify_query(exc: pymysql.err.MySQLError, lost: bool = False) -> DbAccessError:
+    error = _query_error(exc, lost)
+    error.code = str(exc.args[0]) if exc.args and isinstance(exc.args[0], int) else ""
+    return error
+
+
+def _query_error(exc: pymysql.err.MySQLError, lost: bool) -> DbAccessError:
     code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
     detail = " ".join(str(a) for a in exc.args).strip() or type(exc).__name__
     # KILL na sessão, servidor reiniciado ou sessão já fechada (InterfaceError 0); um tempo
@@ -90,10 +97,15 @@ def _client_timeout(timeout_ms: int) -> int | None:
     return max(1, timeout_ms // 1000) + 5
 
 
+#: primeira versão do MySQL com roles
+ROLES_MAJOR = 8
+
+
 class MySqlSession:
     def __init__(self, params: ConnectionParams) -> None:
         self._read_only = params.read_only
         client_timeout = _client_timeout(params.statement_timeout_ms)
+        self._client_timeout = client_timeout
         try:
             self._conn = pymysql.connect(
                 host=params.host,
@@ -122,10 +134,27 @@ class MySqlSession:
             # tempo limite das leituras no servidor (MySQL 5.7.8+; não existe no MariaDB);
             # 0 = o app não impõe limite e vale o do servidor (editor SQL)
             self._execute(f"SET SESSION MAX_EXECUTION_TIME = {int(params.statement_timeout_ms)}")
+        self._activate_roles(params.database)
         if params.read_only:
             # toda transação da sessão (inclusive cada comando em autocommit) é só leitura
             self._execute("SET SESSION TRANSACTION READ ONLY")
         remember_own_session(self, params.host, params.port, self.backend_pid)
+
+    def _activate_roles(self, database: str) -> None:
+        """Liga as roles que a conta já recebeu.
+
+        No MySQL 8.0+ uma role dada à conta não vale até ser ativada; sem isto, um administrador
+        cujo poder vem de uma role (ex.: `rds_superuser_role` do Amazon RDS) aparece sem permissão.
+        Não dá nada de novo: só ativa o que já foi concedido. Se o servidor recusar, segue sem.
+        """
+        if self._version.product != "mysql" or self._version.major < ROLES_MAJOR:
+            return
+        with contextlib.suppress(pymysql.err.MySQLError):
+            self._execute("SET ROLE ALL")
+            if database:
+                # SET ROLE zera as permissões do banco já escolhido até o próximo USE: sem isto,
+                # quem só tem permissão naquele banco levaria 1142 nas tabelas dele
+                self._conn.select_db(database)
 
     def _fetch_row(self, sql: str) -> tuple[Any, ...]:
         with self._conn.cursor() as cursor:
@@ -150,7 +179,18 @@ class MySqlSession:
         """
         if self._version.product == "mysql":
             self._execute(f"SET SESSION MAX_EXECUTION_TIME = {int(timeout_ms)}")
-        seconds = _client_timeout(int(timeout_ms))
+        self._client_timeout = _client_timeout(int(timeout_ms))
+        self._set_socket_timeout(self._client_timeout)
+
+    def wait_for_server(self, unbounded: bool) -> None:
+        """Com `unbounded`, o cliente espera a resposta até o fim, sem tempo limite.
+
+        Vale para comandos de escrita: o `MAX_EXECUTION_TIME` só corta SELECT, então fechar o
+        socket não para o comando no servidor. Sem `unbounded`, volta o limite da sessão.
+        """
+        self._set_socket_timeout(None if unbounded else self._client_timeout)
+
+    def _set_socket_timeout(self, seconds: int | None) -> None:
         conn: Any = self._conn
         conn._read_timeout = seconds
         conn._write_timeout = seconds

@@ -1,6 +1,7 @@
-import { Check, Copy, ExternalLink } from "lucide";
-import type { Finding, IndexInfo, SchemaRelation, SchemaTable, TablesIndexesResult } from "../bridge/commands";
-import { bind, bindAttr, bindText, t, type MessageKey } from "../i18n";
+import { Check, Copy, ExternalLink, Pencil, RefreshCw } from "lucide";
+import type { BridgeResult } from "../bridge/client";
+import type { Finding, IndexInfo, SampleCell, SchemaRelation, SchemaTable, TableSample, TablesIndexesResult } from "../bridge/commands";
+import { bind, bindAttr, bindText, getLanguage, t, type MessageKey } from "../i18n";
 import { findingsByObject, formatBytes, formatNumber, indexKey, quality, tableKey } from "../screens/tables-indexes";
 import { el } from "./dom";
 import { setupTabs } from "./tabs";
@@ -10,14 +11,15 @@ import { icon } from "./icons";
 import { showToast } from "./toast";
 import { techName } from "./tech";
 
-export type InspectorTab = "columns" | "relations" | "indexes" | "ddl";
-export const INSPECTOR_TABS: InspectorTab[] = ["columns", "relations", "indexes", "ddl"];
+export type InspectorTab = "columns" | "relations" | "indexes" | "ddl" | "data";
+export const INSPECTOR_TABS: InspectorTab[] = ["columns", "relations", "indexes", "ddl", "data"];
 
 const TAB_LABELS: Record<InspectorTab, MessageKey> = {
   columns: "erDiagram.inspector.tabs.columns",
   relations: "erDiagram.inspector.tabs.relations",
   indexes: "erDiagram.inspector.tabs.indexes",
   ddl: "erDiagram.inspector.tabs.ddl",
+  data: "erDiagram.inspector.tabs.data",
 };
 
 export interface ErInspectorOptions {
@@ -28,6 +30,12 @@ export interface ErInspectorOptions {
   loadUsage?: () => Promise<TablesIndexesResult | null>;
   /** Abre a tela de índices filtrada nesta tabela. */
   openIndexes?: (schema: string, table: string) => void;
+  /** Abre o editor da tabela, já numa coluna quando vem do lápis. */
+  onEditTable?: (table: SchemaTable, column?: string) => void;
+  /** Abre o editor da tabela já com um índice novo. */
+  onCreateIndex?: (table: SchemaTable) => void;
+  /** Lê a amostra de linhas, só quando a aba Dados é aberta. */
+  loadSample?: (schema: string, table: string) => Promise<BridgeResult<TableSample>>;
 }
 
 export interface ErInspector {
@@ -73,9 +81,28 @@ export function createErInspector(options: ErInspectorOptions = {}): ErInspector
   const tabs = el("div", "er-insp-tabs", ...tabButtons);
   bindAttr(tabs, "aria-label", "erDiagram.inspector.tabsLabel");
   const tabsKeys = setupTabs(tabs);
+  // a amostra fica só na memória, presa ao objeto da tabela que a pediu
+  let sample: { table: SchemaTable; state: BridgeResult<TableSample> | "loading" } | null = null;
+
+  const actions = el("div", "er-insp-actions");
+  if (options.onEditTable) {
+    const edit = bindText(el("button", "btn btn-primary btn-small"), "erDiagram.inspector.editTable");
+    edit.type = "button";
+    edit.dataset.action = "edit-table";
+    edit.addEventListener("click", () => table && options.onEditTable?.(table));
+    actions.append(edit);
+  }
+  if (options.onCreateIndex) {
+    const create = bindText(el("button", "btn btn-small"), "erDiagram.inspector.createIndex");
+    create.type = "button";
+    create.dataset.action = "create-index";
+    create.addEventListener("click", () => table && options.onCreateIndex?.(table));
+    actions.append(create);
+  }
+  actions.hidden = !actions.childElementCount;
   const body = el("div", "er-insp-body");
   body.setAttribute("role", "tabpanel");
-  const root = el("div", "er-inspector", title, tabs, body);
+  const root = el("div", "er-inspector", title, actions, tabs, body);
   root.hidden = true;
 
   function columnsTab(current: SchemaTable): HTMLElement {
@@ -96,6 +123,19 @@ export function createErInspector(options: ErInspectorOptions = {}): ErInspector
         node.textContent = parts.join(" · ");
       });
       row.append(extra);
+      if (options.onEditTable) {
+        const pen = el("button", "btn btn-small btn-quiet er-insp-pen", icon(Pencil));
+        pen.type = "button";
+        pen.dataset.action = "edit-column";
+        pen.dataset.column = column.name;
+        bind(pen, (node) => {
+          const label = t("erDiagram.inspector.editColumn", { column: column.name });
+          node.setAttribute("aria-label", label);
+          node.title = label;
+        });
+        pen.addEventListener("click", () => options.onEditTable?.(current, column.name));
+        row.append(pen);
+      }
       return row;
     });
     return el("ul", "er-insp-list", ...rows);
@@ -204,6 +244,95 @@ export function createErInspector(options: ErInspectorOptions = {}): ErInspector
     return el("div", undefined, button, el("pre", "er-insp-ddl", current.ddl));
   }
 
+  function cellNode(cell: SampleCell): HTMLElement {
+    const td = el("td");
+    if (cell === null) {
+      td.append(el("span", "er-cell-mark", "NULL"));
+      td.dataset.cell = "null";
+    } else if (cell.binary) {
+      td.dataset.cell = "binary";
+      td.append(bind(el("span", "er-cell-mark"), (node) => (node.textContent = t("erDiagram.sample.binary", { size: formatBytes(Number(cell.text)) }))));
+    } else if (cell.text === "") {
+      td.dataset.cell = "empty";
+      td.append(bindText(el("span", "er-cell-mark"), "erDiagram.sample.empty"));
+    } else {
+      td.dataset.cell = cell.cut ? "cut" : "text";
+      td.append(el("span", "er-cell-text", cell.cut ? `${cell.text}…` : cell.text));
+      if (cell.cut) td.append(" ", bindText(el("span", "er-cell-mark"), "erDiagram.sample.cut"));
+    }
+    return td;
+  }
+
+  function dataTab(current: SchemaTable): HTMLElement {
+    const reload = el("button", "btn btn-small", icon(RefreshCw), bindText(el("span"), "erDiagram.sample.refresh"));
+    reload.type = "button";
+    reload.dataset.action = "refresh-sample";
+    reload.addEventListener("click", () => {
+      readSample(current);
+      body.replaceChildren(dataTab(current));
+    });
+    const state = sample?.table === current ? sample.state : "loading";
+    reload.disabled = state === "loading";
+    const host = el("div", "er-insp-data", el("div", "er-insp-data-bar", reload));
+    if (state === "loading") {
+      host.append(createInlineLoading("erDiagram.sample.loading"));
+    } else if (!state.ok) {
+      const code = state.error.code;
+      const known: Record<string, MessageKey> = {
+        permission_denied: "erDiagram.sample.denied",
+        timeout: "erDiagram.sample.timeout",
+        not_connected: "erDiagram.sample.notConnected",
+      };
+      const key = known[code];
+      host.append(
+        bind(el("p", "rules-warning er-insp-sample-error"), (node) => {
+          node.textContent = key ? t(key) : t("erDiagram.sample.failed", { message: state.error.message });
+        }),
+      );
+    } else {
+      const data = state.result;
+      host.firstElementChild?.append(
+        bind(el("span", "muted er-insp-data-note"), (node) => {
+          const time = new Date(data.read_at).toLocaleTimeString(getLanguage());
+          node.textContent = t("erDiagram.sample.note", { count: formatNumber(data.rows.length), time });
+        }),
+      );
+      if (!data.rows.length) {
+        host.append(bindText(el("p", "muted"), "erDiagram.sample.noRows"));
+      } else {
+        const head = el(
+          "tr",
+          undefined,
+          ...data.columns.map((c) => {
+            const th = el("th", undefined, techName(c.name), el("span", "er-insp-col-type", c.type));
+            th.scope = "col";
+            return th;
+          }),
+        );
+        const rows = data.rows.map((row) => el("tr", undefined, ...row.map(cellNode)));
+        const wrap = el("div", "er-insp-data-wrap", el("table", "er-insp-data-table", el("thead", undefined, head), el("tbody", undefined, ...rows)));
+        wrap.tabIndex = 0;
+        wrap.setAttribute("role", "region");
+        bindAttr(wrap, "aria-label", "erDiagram.sample.tableLabel");
+        host.append(wrap);
+      }
+    }
+    return host;
+  }
+
+  function readSample(current: SchemaTable): void {
+    const load = options.loadSample;
+    if (!load) return;
+    const entry: NonNullable<typeof sample> = { table: current, state: "loading" };
+    sample = entry;
+    void load(current.schema, current.name).then((state) => {
+      // trocou de tabela, de aba ou pediu de novo: esta resposta não vale mais
+      if (sample !== entry) return;
+      entry.state = state;
+      if (table === current && tab === "data") body.replaceChildren(dataTab(current));
+    });
+  }
+
   function render(): void {
     const current = table;
     root.hidden = current === null;
@@ -217,7 +346,10 @@ export function createErInspector(options: ErInspectorOptions = {}): ErInspector
     if (tab === "columns") body.replaceChildren(columnsTab(current));
     else if (tab === "relations") body.replaceChildren(relationsTab(current));
     else if (tab === "ddl") body.replaceChildren(ddlTab(current));
-    else {
+    else if (tab === "data") {
+      if (sample?.table !== current) readSample(current);
+      body.replaceChildren(dataTab(current));
+    } else {
       body.replaceChildren(indexesTab(current, options.loadUsage ? "loading" : null));
       if (!options.loadUsage) return;
       const mine = ++version;
@@ -231,12 +363,14 @@ export function createErInspector(options: ErInspectorOptions = {}): ErInspector
   function selectTab(next: InspectorTab): void {
     tab = next;
     version++;
+    sample = null;
     render();
   }
 
   return {
     root,
     show(next, nextRelations) {
+      if (sample && sample.table !== next) sample = null;
       table = next;
       relations = nextRelations;
       version++;
@@ -244,6 +378,7 @@ export function createErInspector(options: ErInspectorOptions = {}): ErInspector
     },
     clear() {
       table = null;
+      sample = null;
       version++;
       render();
     },

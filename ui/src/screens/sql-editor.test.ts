@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ConnectionRecord, EditorRunResult, StatementResult } from "../bridge/commands";
+import type { BackgroundJob, ConnectionRecord, EditorRunResult, StatementResult } from "../bridge/commands";
 import { createLayout } from "../components/layout";
 import { setLanguage } from "../i18n";
 import { expectOnlyLanguageTexts, fakeClient, type Handler } from "../test/helpers";
@@ -502,5 +502,119 @@ describe("consulta longa no editor", () => {
     await screen.run();
     expect(layout.main.querySelector(".conn-status")?.textContent).toContain("já conectou de novo");
     expect(must(layout.main.querySelector<HTMLElement>(".sql-notice")).hidden).toBe(true);
+  });
+});
+
+describe("comando em segundo plano", () => {
+  const ALTER = "ALTER TABLE products ADD COLUMN extra int";
+  const background = { job_id: "j1", sql: ALTER, index: 0, started_at: "2026-12-22T10:00:00+00:00", skipped: 2, limit_s: 60 };
+
+  function job(over: Partial<BackgroundJob> = {}): BackgroundJob {
+    return {
+      ...background,
+      connection_id: 1,
+      connection_name: "Conn 1",
+      state: "running",
+      elapsed_ms: 61_000,
+      duration_ms: null,
+      result: null,
+      stop_requested: false,
+      ...over,
+    };
+  }
+
+  const finished = (state: "done" | "failed" | "stopped", over: Partial<StatementResult> = {}): BackgroundJob =>
+    job({ state, duration_ms: 90_000, result: statement({ sql: ALTER, columns: [], rows: [], row_count: 7, duration_ms: 90_000, ...over }) });
+
+  async function start(current: () => BackgroundJob, extra: Partial<Record<string, Handler>> = {}) {
+    const env = setup({
+      handlers: {
+        "editor.run": () => ({ ok: true, result: { ...run([]), background } }),
+        "editor.background_get": () => ({ ok: true, result: current() }),
+        "editor.background_dismiss": () => ({ ok: true, result: true }),
+        ...extra,
+      },
+    });
+    env.screen.show(1);
+    await tick();
+    vi.useFakeTimers();
+    await env.screen.run();
+    return env;
+  }
+
+  const dockItem = () => must(document.querySelector<HTMLElement>(".task-dock-item"));
+
+  afterEach(() => vi.useRealTimers());
+
+  it("avisa, sem erro, com o comando, o que não rodou e como parar", async () => {
+    const { layout } = await start(() => job());
+    const notice = must(layout.main.querySelector<HTMLElement>(".sql-background"));
+    expect(notice.textContent).toContain("Passou de 60 s e continua rodando no servidor, em segundo plano");
+    expect(notice.textContent).toContain(ALTER);
+    expect(notice.textContent).toContain("Os 2 comando(s) seguinte(s) deste lote não vão rodar");
+    expect(notice.textContent).toContain("botão Parar");
+    expect(notice.textContent).toContain("Se fechar o app, o comando continua no servidor");
+    expect(layout.main.querySelector<HTMLButtonElement>('[data-action="run-sql"]')?.disabled).toBe(false);
+    expect(dockItem().textContent).toContain("Editor SQL · Conn 1");
+    expect(dockItem().textContent).toContain("Em segundo plano");
+    expectOnlyLanguageTexts(notice);
+  });
+
+  it("a bandeja mostra o tempo e vira Concluído com o resultado real", async () => {
+    let current = job();
+    const { layout, calls } = await start(() => current);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(dockItem().textContent).toContain("64 s");
+    current = finished("done");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(dockItem().textContent).toContain("Concluído");
+    expect(layout.main.querySelector(".sql-background")?.textContent).toContain("7 linha(s) afetada(s)");
+    const polls = calls.filter(([name]) => name === "editor.background_get").length;
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(calls.filter(([name]) => name === "editor.background_get")).toHaveLength(polls);
+    must(dockItem().querySelector<HTMLButtonElement>('[data-action="task-dock-open"]')).click();
+    expect(document.querySelector("dialog")?.textContent).toContain("90.000 ms");
+    expect(calls.map(([name]) => name)).toContain("editor.background_dismiss");
+  });
+
+  it("Parar pela bandeja e o item termina como parado", async () => {
+    let current = job();
+    const { calls, layout } = await start(() => current, {
+      "editor.background_cancel": () => ({ ok: true, result: { sent: 1 } }),
+    });
+    const stop = must(dockItem().querySelector<HTMLButtonElement>('[data-action="task-dock-stop"]'));
+    stop.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toContainEqual(["editor.background_cancel", { job_id: "j1" }]);
+    expect(stop.disabled).toBe(true);
+    current = finished("stopped", { error: { code: "cancelled", message: "x", detail: "" } });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(dockItem().textContent).toContain("Parado");
+    expect(stop.hidden).toBe(true);
+    expect(layout.main.querySelector(".sql-background")?.textContent).toContain("Parado por você");
+  });
+
+  it("erro do banco no fim vira Terminou com erro, com a mensagem", async () => {
+    const { layout } = await start(() => finished("failed", { error: { code: "query_failed", message: "erro", detail: "1205 Lock wait timeout" } }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(dockItem().textContent).toContain("Terminou com erro");
+    expect(layout.main.querySelector(".sql-background")?.textContent).toContain("1205 Lock wait timeout");
+  });
+});
+
+describe("SQL vindo do Diagrama ER", () => {
+  it("acrescenta ao fim do texto guardado, sem apagar, e grava", async () => {
+    const { screen, texts } = setup();
+    expect(await screen.append(1, "ALTER TABLE t;")).toBe(true);
+    expect(screen.code()?.getText()).toBe("SELECT 1;\nSELECT 2;\n\nALTER TABLE t;\n");
+    await screen.flush();
+    expect(texts.get(1)).toBe("SELECT 1;\nSELECT 2;\n\nALTER TABLE t;\n");
+  });
+
+  it("se o texto guardado não pôde ser lido, não grava por cima", async () => {
+    const { screen, calls } = setup({ handlers: { "editor.get_text": () => ({ ok: false, error: { code: "x", message: "x" } }) } });
+    expect(await screen.append(1, "ALTER TABLE t;")).toBe(false);
+    await screen.flush();
+    expect(calls.some(([c]) => c === "editor.save_text")).toBe(false);
   });
 });

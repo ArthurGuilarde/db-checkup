@@ -60,6 +60,7 @@ class DbAccessError(Exception):
         self.kind = kind
         self.message = str(self)
         self.detail = detail  # mensagem original do driver, para quem quiser o termo técnico
+        self.code = ""  # erro da consulta no banco: número (MySQL) ou SQLSTATE (PostgreSQL)
 
 
 @dataclass(frozen=True)

@@ -137,12 +137,14 @@ export async function executeFinding(finding: Finding, deps: FindingExecutor): P
   if (answer === null) return "cancelled";
   const args = { id, statements: preview.statements, rule_id: finding.rule_id, confirmed: true };
   const execTitle = t("findingRun.executing", { name });
-  let exec = await runExecution(client, execTitle, (run_id) => client.call("findings.run", { ...args, run_id }), deps.host);
+  // no MySQL o comando que escreve não tem tempo limite; a janela oferece Parar
+  const options = { stoppable: write && preview.connection.engine === "mysql" };
+  let exec = await runExecution(client, execTitle, (run_id) => client.call("findings.run", { ...args, run_id }), deps.host, options);
   if (!exec.value.ok && exec.value.error.code === "password_required") {
     exec.dismiss();
     const password = await deps.askPassword(record);
     if (password === null) return "cancelled";
-    exec = await runExecution(client, execTitle, (run_id) => client.call("findings.run", { ...args, password, run_id }), deps.host);
+    exec = await runExecution(client, execTitle, (run_id) => client.call("findings.run", { ...args, password, run_id }), deps.host, options);
   }
   const res = exec.value;
   if (!res.ok) {

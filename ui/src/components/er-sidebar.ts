@@ -82,6 +82,7 @@ export function createErSidebar(options: ErSidebarOptions = {}): ErSidebar {
         button.dataset.key = key;
         if (key === selected) button.setAttribute("aria-current", "true");
         const name = el("span", "er-side-name", ...highlighted(table.name, search));
+        name.title = table.name; // nome inteiro ao passar o mouse
         const meta = el("span", "er-side-meta", `${table.columns.length}`);
         button.append(name, meta);
         if (columns.length) {

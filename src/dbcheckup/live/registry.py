@@ -54,6 +54,22 @@ class _Slot:
     last_used: float = field(default_factory=time.monotonic)
     #: um comando está rodando nesta sessão agora
     busy: bool = False
+    #: ligado quando o comando foi para segundo plano. A sessão deixa de ser do slot (o
+    #: próximo uso abre outra) e é fechada por quem está rodando o comando, quando ele termina
+    detach: threading.Event | None = None
+
+    @property
+    def detached(self) -> bool:
+        return self.detach is not None and self.detach.is_set()
+
+    def acquire(self) -> bool:
+        """Espera a vez na sessão. False se ela saiu do slot (segundo plano): não esperar."""
+        while not self.detached:
+            if self.lock.acquire(timeout=0.1):
+                if not self.detached:
+                    return True
+                self.lock.release()
+        return False
 
 
 @dataclass
@@ -78,24 +94,40 @@ class LiveConnection:
 
     @contextmanager
     def using(
-        self, name: str, *, read_only: bool, timeout_ms: int | None = None
+        self,
+        name: str,
+        *,
+        read_only: bool,
+        timeout_ms: int | None = None,
+        detach: threading.Event | None = None,
     ) -> Iterator[Session]:
         """Uma sessão nomeada da conexão (ex.: a do editor SQL), aberta na primeira vez.
 
         Cada nome tem a própria sessão e o próprio lock: o editor não espera as abas. Pedir o
         mesmo nome com outro `read_only` ou tempo limite troca a sessão.
+
+        `detach`: quando quem chamou liga o evento, a sessão sai do slot com o comando
+        rodando; o nome passa a ter outra sessão, e esta é fechada ao sair daqui.
         """
-        with self._lock:
-            slot = self._slots.get(name)
-            if slot is None or (slot.read_only, slot.timeout_ms) != (read_only, timeout_ms):
-                if slot is not None:
-                    _close_quietly(slot, self.id)
-                slot = _Slot(read_only, timeout_ms)
-                self._slots[name] = slot
-        with slot.lock:
+        while True:
+            with self._lock:
+                slot = self._slots.get(name)
+                if (
+                    slot is None
+                    or slot.detached
+                    or (slot.read_only, slot.timeout_ms) != (read_only, timeout_ms)
+                ):
+                    if slot is not None and not slot.detached:
+                        _close_quietly(slot, self.id)
+                    slot = _Slot(read_only, timeout_ms)
+                    self._slots[name] = slot
+            if slot.acquire():
+                break
+        try:
             self._ready(slot)
             assert slot.session is not None
             slot.busy = True
+            slot.detach = detach
             try:
                 yield slot.session
             except DbAccessError as exc:
@@ -106,6 +138,12 @@ class LiveConnection:
             finally:
                 slot.busy = False
                 slot.last_used = time.monotonic()
+                if slot.detached:
+                    _close_quietly(slot, self.id)
+                else:
+                    slot.detach = None
+        finally:
+            slot.lock.release()
 
     def _ready(self, slot: _Slot) -> None:
         """Deixa uma sessão viva no slot: abre, ou confere com um ping a que ficou parada.
@@ -188,7 +226,7 @@ class LiveConnection:
         """As sessões desses slots que estão rodando um comando agora (para o Parar)."""
         with self._lock:
             slots = [self._slots[n] for n in names if n in self._slots]
-        return [s.session for s in slots if s.busy and s.session is not None]
+        return [s.session for s in slots if s.busy and not s.detached and s.session is not None]
 
     def reopen(self, name: str = READ_SLOT) -> None:
         """Fecha a sessão nomeada; o próximo uso abre outra.
@@ -198,9 +236,11 @@ class LiveConnection:
         """
         with self._lock:
             slot = self._slots.get(name)
-        if slot is not None:
-            with slot.lock:
+        if slot is not None and slot.acquire():
+            try:
                 _close_quietly(slot, self.id)
+            finally:
+                slot.lock.release()
 
     @property
     def backend_pid(self) -> int | None:
@@ -216,8 +256,12 @@ class LiveConnection:
             self._slots.clear()
             self.password = ""
         for slot in slots:
-            with slot.lock:
-                _close_quietly(slot, self.id)
+            # a sessão com comando em segundo plano não é derrubada ao desligar
+            if slot.acquire():
+                try:
+                    _close_quietly(slot, self.id)
+                finally:
+                    slot.lock.release()
 
 
 def _close_quietly(slot: _Slot, connection_id: int) -> None:

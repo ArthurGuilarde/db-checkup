@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inspectInLayout } from "./inspection";
 import { withoutReveal } from "./reveal";
-import { clampPanelWidth, createLayout, PANEL_MAX_PX, PANEL_MIN_PX } from "./layout";
+import { clampPanelWidth, createLayout, GRID_MIN_PX, PANEL_MIN_PX } from "./layout";
 
 function click(root: HTMLElement, selector: string): void {
   const target = root.querySelector<HTMLElement>(selector);
@@ -194,10 +194,12 @@ describe("Largura da Inspeção", () => {
     document.dispatchEvent(new MouseEvent("mouseup"));
   };
 
-  it("clampPanelWidth respeita mínimo, máximo e a grade", () => {
+  it("clampPanelWidth respeita mínimo e a grade, e deixa alargar até quase a tela", () => {
     expect(clampPanelWidth(100, 1600)).toBe(PANEL_MIN_PX);
-    expect(clampPanelWidth(5000, 1600)).toBe(PANEL_MAX_PX);
-    expect(clampPanelWidth(700, 900)).toBe(420);
+    expect(clampPanelWidth(5000, 1600)).toBe(1600 - GRID_MIN_PX); // quase a tela toda
+    expect(clampPanelWidth(1200, 1600)).toBe(1200);
+    expect(clampPanelWidth(700, 900)).toBe(700);
+    expect(clampPanelWidth(5000, 900)).toBe(900 - GRID_MIN_PX);
     expect(clampPanelWidth(10, 100)).toBe(PANEL_MIN_PX);
   });
 

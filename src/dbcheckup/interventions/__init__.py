@@ -26,6 +26,7 @@ from __future__ import annotations
 # Intervenções do MVP: registradas ao importar o pacote
 from dbcheckup.interventions import access_grants as _access_grants  # noqa: F401
 from dbcheckup.interventions import access_groups as _access_groups  # noqa: F401
+from dbcheckup.interventions import access_many as _access_many  # noqa: F401
 from dbcheckup.interventions import access_users as _access_users  # noqa: F401
 from dbcheckup.interventions import builtin as _builtin  # noqa: F401
 from dbcheckup.interventions import server_limits as _server_limits  # noqa: F401
@@ -42,6 +43,7 @@ from dbcheckup.interventions.catalog import (
     render_sql,
     render_statements,
     repeat_values,
+    rest_of_value,
     secret_values,
     unregister,
 )
@@ -62,6 +64,7 @@ __all__ = [
     "render_sql",
     "render_statements",
     "repeat_values",
+    "rest_of_value",
     "secret_values",
     "unregister",
 ]

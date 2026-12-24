@@ -94,16 +94,20 @@ def _failed(sql: str, error: StatementError, duration_ms: int) -> StatementResul
     }
 
 
-def run_statements(
+def run_statements(  # noqa: PLR0913, PLR0917
     session: CommandSession,
     statements: list[str],
     max_rows: int = DEFAULT_MAX_ROWS,
     refuse: Refuse | None = None,
+    before: Callable[[int, str], bool] | None = None,
+    after: Callable[[int, StatementResult], None] | None = None,
 ) -> EditorRun:
     """Roda cada comando em ordem e para no primeiro erro.
 
     `refuse(sql)` devolve um erro para o comando que nem deve ir ao banco (escrita com o modo
     seguro ligado); ele entra no resultado como erro e para a execução.
+    `before(posição, sql)` é chamado antes de cada comando; False faz ele e os seguintes não
+    rodarem. `after(posição, resultado)` recebe o resultado de cada comando que rodou.
 
     A queda da conexão (`CONNECTION_LOST`) não vira resultado: sobe, para a ponte desligar a
     conexão. Com o Parar, o comando em curso volta como erro `cancelled` e os seguintes
@@ -117,6 +121,8 @@ def run_statements(
     for index, sql in enumerate(statements):
         if tracked is not None and tracked.cancelled:
             stopped = True
+            break
+        if before is not None and not before(index, sql):
             break
         t0 = time.monotonic()
         if tracked is not None:
@@ -138,6 +144,8 @@ def run_statements(
                 "detail": exc.detail,
             }
             results.append(_failed(sql, error, int((time.monotonic() - t0) * 1000)))
+            if after is not None:
+                after(index, results[-1])
             stopped = index < len(statements) - 1
             break
         rows = result.rows
@@ -153,6 +161,8 @@ def run_statements(
                 "error": None,
             }
         )
+        if after is not None:
+            after(index, results[-1])
     cancelled = (tracked is not None and tracked.cancelled) or any(
         r["error"] is not None and r["error"]["code"] == ErrorKind.CANCELLED for r in results
     )

@@ -207,24 +207,30 @@ def test_default_privileges_are_one_action_per_owner_schema_and_type() -> None:
     assert _warning(plan, "global_defaults")["count"] == 1
 
 
-def test_never_clones_grant_option_and_warns_with_counts() -> None:
-    """GRANT OPTION nunca é clonado; o aviso conta de cada lado."""
+def test_clones_grant_option_of_postgres_objects() -> None:
+    """GRANT OPTION é clonado (B fica igual a A): conceder com a opção, tirar só a
+    opção, e revogar a permissão inteira quando a origem não a tem."""
     session = PgFake(
         acls=[
             _acl("table", "s", "t", "a", "SELECT", option=True),
             _acl("table", "s", "t", "b", "SELECT"),
             _acl("table", "s", "u", "b", "SELECT", option=True),
+            _acl("table", "s", "v", "a", "SELECT"),
+            _acl("table", "s", "v", "b", "SELECT", option=True),
         ],
     )
     plan = _plan(session)
-    assert [i["object"] for i in plan["items"]] == ["s.u"]
-    warning = _warning(plan, "grant_option")
-    assert (warning["count"], warning["details"]["source"], warning["details"]["target"]) == (
-        2,
-        1,
-        1,
-    )
-    assert all("GRANT OPTION" not in a["summary"] for a in plan["actions"])
+    assert [(i["kind"], i["object"], i["option"]) for i in plan["items"]] == [
+        ("grant", "s.t", True),
+        ("revoke", "s.u", False),
+        ("revoke", "s.v", True),
+    ]
+    assert [a["summary"] for a in plan["actions"]] == [
+        'GRANT SELECT ON TABLE "s"."t" TO "b" WITH GRANT OPTION',
+        'REVOKE SELECT ON TABLE "s"."u" FROM "b"',
+        'REVOKE GRANT OPTION FOR SELECT ON TABLE "s"."v" FROM "b"',
+    ]
+    assert not [c for c in _codes(plan) if c == "grant_option"]
 
 
 def test_warnings_for_columns_routines_superuser_other_database_and_attributes() -> None:
@@ -391,7 +397,8 @@ def test_mysql_global_database_and_table_levels() -> None:
         ("revoke", "REVOKE EVENT ON `d`.* FROM 'b'@'%'"),
         ("revoke", "REVOKE DELETE ON `d`.`t` FROM 'b'@'%'"),
     ]
-    assert _warning(plan, "grant_option")["details"]["target"] == 1  # Grant em tables_priv
+    # B tinha Grant em d.t, mas A não tem a tabela com a opção: revoga tudo o que sobra
+    assert not [w for w in plan["warnings"] if w["code"] == "grant_option"]
     assert plan["source"] == "a@%"
     assert plan["target"] == "b@%"
 
@@ -612,3 +619,43 @@ def test_mysql_protected_targets() -> None:
     assert src.value.details == {"name": "b@%", "reason": "source_admin"}
     both = MyFake(tables={"user": [_user_row("a", super_priv="Y"), _user_row("b", super_priv="Y")]})
     assert _my_plan(both)["engine"] == "mysql"
+
+
+def test_mysql_clones_grant_option_by_level() -> None:
+    """no MySQL o direito de repassar vale para o nível inteiro (global, banco, tabela):
+    a origem com ele e o destino sem -> conceder com a opção; o contrário -> tirar só a opção."""
+    session = MyFake(
+        tables={
+            "user": [
+                {**_user_row("a", select_priv="Y", super_priv="Y"), "grant_priv": "Y"},
+                _user_row("b", select_priv="Y", super_priv="Y"),
+            ],
+            "db": [
+                {"user": "a", "host": "%", "db": "d", "select_priv": "Y", "grant_priv": "N"},
+                {"user": "b", "host": "%", "db": "d", "select_priv": "Y", "grant_priv": "Y"},
+            ],
+            "tables": [
+                {
+                    "user": "a",
+                    "host": "%",
+                    "db": "d",
+                    "table_name": "t",
+                    "table_priv": "Select,Grant",
+                },
+                {
+                    "user": "b",
+                    "host": "%",
+                    "db": "d",
+                    "table_name": "t",
+                    "table_priv": "Select",
+                },
+            ],
+        }
+    )
+    plan = _my_plan(session)
+    assert [a["summary"] for a in plan["actions"]] == [
+        "GRANT SELECT, SUPER ON *.* TO 'b'@'%' WITH GRANT OPTION",
+        "GRANT SELECT ON `d`.`t` TO 'b'@'%' WITH GRANT OPTION",
+        "REVOKE GRANT OPTION ON `d`.* FROM 'b'@'%'",
+    ]
+    assert [i["option"] for i in plan["items"]] == [True, True, True]

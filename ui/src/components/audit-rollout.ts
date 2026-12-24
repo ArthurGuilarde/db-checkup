@@ -215,7 +215,7 @@ export function createAuditRollout(client: BridgeClient, deps: AuditRolloutDeps)
         title,
         (run_id) => client.call("findings.run", { ...args, ...(password === undefined ? {} : { password }), run_id }),
         deps.host,
-        { startMinimized: minimizedRun },
+        { startMinimized: minimizedRun, stoppable: record.engine === "mysql" },
       );
       minimizedRun = run.minimized;
       run.dismiss();

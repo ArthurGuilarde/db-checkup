@@ -15,7 +15,7 @@ describe("Cartões aninhados em telas de Diagnóstico", () => {
     expect(rule?.[1]).toMatch(/margin:\s*0 0 /);
   });
 
-  it("A barra da aba Usuários quebra linha e a hora da leitura não é espremida", () => {
+  it("a barra da aba Usuários e Acessos quebra linha e a hora da leitura não é espremida", () => {
     expect(css).toMatch(/\.users-view \.ti-header\s*\{[^}]*flex-wrap: wrap/);
     expect(css).toMatch(/\.users-view \.ti-read-at\s*\{[^}]*white-space: nowrap/);
   });

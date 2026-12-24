@@ -79,3 +79,13 @@
 .audit-cards > .card {
   margin: 0;
 }
+
+/* Usuários e Acessos tem mais linhas acima da grade que as outras abas: filtros, resumo e
+   subabas ficam mais juntos, para as 15 contas seguirem cabendo em 1600x900 sem rolar */
+.diag-panel > .users-view {
+  gap: calc(var(--space-block) * 0.75);
+}
+
+.diag-panel .access-body {
+  gap: var(--space-tight);
+}

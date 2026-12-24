@@ -126,6 +126,14 @@ export function blockReason(id: number | null, featureId: string): string | null
   });
 }
 
+/**
+ * Colocar e tirar conta de grupo: além de Acessos, o MySQL pede ROLE_ADMIN, SUPER ou WITH
+ * ADMIN OPTION no grupo. Desconhecido não bloqueia.
+ */
+export function memberBlockReason(id: number | null): string | null {
+  return blockReason(id, "access.write") ?? (privilegeState(id)?.report.checks.role_admin === false ? t("privileges.needsRoleAdmin") : null);
+}
+
 export interface PartialInfo {
   /** O que fica de fora (a nota do catálogo). */
   note: string;

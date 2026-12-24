@@ -2,10 +2,11 @@ import type { BridgeClient } from "../bridge/client";
 import type { ProgressInfo } from "../bridge/commands";
 import { bind, getLanguage, t } from "../i18n";
 import { el } from "./dom";
-import { Minimize2 } from "lucide";
+import { Minimize2, Square } from "lucide";
 import { icon } from "./icons";
 import { openModal, type Modal } from "./modal";
 import { addToDock, type DockItem } from "./task-dock";
+import { showToast } from "./toast";
 import { createSqlBlock } from "./sql-block";
 import { newRunId, PROGRESS_POLL_MS } from "./progress";
 
@@ -42,6 +43,8 @@ interface Step {
 export interface ExecutionOptions {
   /** Começa já na bandeja (ex.: o próximo passo de uma sequência que o usuário minimizou). */
   startMinimized?: boolean;
+  /** Mostra o botão Parar, que chama `commands.cancel` com o `run_id`. */
+  stoppable?: boolean;
 }
 
 export function showExecution(
@@ -69,6 +72,27 @@ export function showExecution(
   hide.type = "button";
   hide.dataset.action = "hide-execution";
   const note = el("p", "muted execution-note");
+  const stoppable = options.stoppable === true && runId !== null;
+  const stopButton = el("button", "btn btn-danger");
+  stopButton.type = "button";
+  stopButton.dataset.action = "stop-execution";
+  stopButton.hidden = !stoppable;
+  let stopping = false;
+
+  /** Parar: manda o banco interromper; false quando nada foi enviado. */
+  async function requestStop(): Promise<boolean> {
+    if (runId === null) return false;
+    stopping = true;
+    paint();
+    const res = await client.call("commands.cancel", { run_id: runId });
+    const accepted = res.ok && res.result.sent > 0;
+    if (!res.ok) showToast(t("execution.stopFailed", { message: res.error.message }), { kind: "error" });
+    if (!accepted) {
+      stopping = false;
+      if (!stopped) paint();
+    }
+    return accepted;
+  }
   let last: ProgressInfo | null = null;
   let step: Step | null = null;
 
@@ -115,6 +139,8 @@ export function showExecution(
       dbLine.textContent = t("execution.noProgress");
     }
     hide.replaceChildren(icon(Minimize2), t("execution.minimize"));
+    stopButton.replaceChildren(icon(Square), t(stopping ? "execution.stopping" : "execution.stop"));
+    stopButton.disabled = stopping;
     note.textContent = t("execution.closeNote");
     dockItem?.update({ title, detail: stepText(), percent: known });
   }
@@ -130,7 +156,7 @@ export function showExecution(
     bar,
     dbLine,
     note,
-    el("div", "dialog-actions", hide),
+    el("div", "dialog-actions", stopButton, hide),
   );
 
   let stopped = false;
@@ -154,13 +180,18 @@ export function showExecution(
 
   function minimize(): void {
     if (stopped || dockItem) return;
-    dockItem = addToDock({ title, detail: stepText(), percent: percent(), startedAt }, () => {
-      dockItem = null;
-      if (!stopped) open();
-    });
+    dockItem = addToDock(
+      { title, detail: stepText(), percent: percent(), startedAt },
+      () => {
+        dockItem = null;
+        if (!stopped) open();
+      },
+      stoppable ? { stop: requestStop } : {},
+    );
   }
 
   hide.addEventListener("click", () => modal?.close());
+  stopButton.addEventListener("click", () => void requestStop());
   bind(form, paint);
   if (options.startMinimized) minimize();
   else open();

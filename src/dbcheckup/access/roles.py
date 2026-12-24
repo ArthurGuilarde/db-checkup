@@ -53,6 +53,8 @@ class AccessRole(TypedDict):
     superuser: bool
     #: papel de sistema (PostgreSQL `pg_*`), que não se administra
     system: bool
+    #: a conta com que o app está conectado: não pode ser removida por aqui
+    own: bool
     password: PasswordInfo
     #: grupos de que participa (MySQL: `nome@host`, ou só `nome` quando o host é `%`)
     groups: list[str]
@@ -101,6 +103,26 @@ def _text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
+def is_system_account(engine: str, name: str) -> bool:
+    """Conta que o próprio servidor usa e que não se administra por aqui."""
+    return name in _MYSQL_SYSTEM_ACCOUNTS if engine == "mysql" else name.startswith("pg_")
+
+
+_OWN_ACCOUNT = {
+    "postgresql": "SELECT session_user::text, current_user::text",
+    "mysql": "SELECT CURRENT_USER()",
+}
+
+
+def own_accounts(session: Session, engine: str) -> set[tuple[str, str]]:
+    """A conta desta sessão, como (usuário, host); no PostgreSQL, a do login e a em uso."""
+    row = session.fetch_all(_OWN_ACCOUNT[engine])[0]
+    if engine == "postgresql":
+        return {(_text(name), "") for name in row}
+    user, _, host = _text(row[0]).rpartition("@")
+    return {(user, host)}
+
+
 def _iso(moment: dt.datetime) -> str:
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=dt.UTC)
@@ -126,7 +148,8 @@ SELECT r.rolname, r.rolcanlogin, r.rolsuper,
             ELSE to_char(r.rolvaliduntil AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"+00:00"')
        END,
        COALESCE(r.rolvaliduntil < now(), false),
-       COALESCE(pg_catalog.shobj_description(r.oid, 'pg_authid'), '')
+       COALESCE(pg_catalog.shobj_description(r.oid, 'pg_authid'), ''),
+       r.rolname IN (session_user, current_user)
 FROM pg_catalog.pg_roles r
 """
 _PG_MEMBERS = """
@@ -168,7 +191,7 @@ def _read_postgres(session: Session) -> AccessRolesResult:
         members.setdefault(_text(group), []).append(_text(member))
         groups_of.setdefault(_text(member), []).append(_text(group))
     roles: list[AccessRole] = []
-    for name, can_login, superuser, until, expired, comment in rows:
+    for name, can_login, superuser, until, expired, comment, *extra in rows:
         role = _text(name)
         marked = INACTIVE_MARK in _text(comment)
         is_user = bool(can_login) or (marked and role not in members)
@@ -180,7 +203,8 @@ def _read_postgres(session: Session) -> AccessRolesResult:
                 "can_login": bool(can_login),
                 "inactive": is_user and not can_login,
                 "superuser": bool(superuser),
-                "system": role.startswith("pg_"),
+                "system": is_system_account("postgresql", role),
+                "own": bool(extra and extra[0]),
                 "password": _password(None if until is None else _text(until), bool(expired)),
                 "groups": sorted(groups_of.get(role, []), key=str.lower),
                 "members": sorted(members.get(role, []), key=str.lower),
@@ -194,7 +218,8 @@ def _read_postgres(session: Session) -> AccessRolesResult:
 
 _MY_ACCOUNTS = """
 SELECT `User`, `Host`, account_locked, password_expired, password_lifetime,
-       password_last_changed, Super_priv, authentication_string
+       password_last_changed, Super_priv, authentication_string,
+       CONCAT(`User`, '@', `Host`) = CURRENT_USER()
 FROM mysql.user
 """
 _MY_EDGES = "SELECT FROM_USER, FROM_HOST, TO_USER, TO_HOST FROM mysql.role_edges"
@@ -283,7 +308,8 @@ def _read_mysql(session: Session, now: dt.datetime) -> AccessRolesResult:
                 "can_login": not is_locked,
                 "inactive": is_locked and not is_group,
                 "superuser": _text(super_priv) == "Y",
-                "system": key[0] in _MYSQL_SYSTEM_ACCOUNTS,
+                "system": is_system_account("mysql", key[0]),
+                "own": len(extra) > 1 and bool(extra[1]),
                 "password": _mysql_password(
                     _text(expired) == "Y", lifetime, changed, default_days, now
                 ),

@@ -275,7 +275,7 @@ describe("Prévia única, confirmação única e execução passo a passo", () =
     expect(dialog?.querySelector('[data-action="copy-sql"]')).not.toBeNull();
     expect([...document.querySelectorAll(".am-clone-warning")].map((w) => w.textContent)).toEqual([
       "Atributos do papel (LOGIN, SUPERUSER, CREATEDB, CREATEROLE…) e a senha não são clonados.",
-      "GRANT OPTION (repassar a permissão) nunca é clonado: a origem tem em 2 e o destino em 1.",
+      "O ADMIN OPTION de grupos (administrar o grupo) não é clonado: 3 no total. O GRANT OPTION das permissões é clonado.",
       "Permissões que o app não conhece ficaram fora, sem comando: public.t: NOVA.",
       "Só o banco da conexão é lido: permissões em tabelas e schemas de outros bancos não entram. Conecte-se a cada banco para clonar lá.",
     ]);

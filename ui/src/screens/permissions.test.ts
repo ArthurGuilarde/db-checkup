@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionRecord } from "../bridge/commands";
 import { createLayout } from "../components/layout";
 import { createPrivilegeNotice } from "../components/privilege-notice";
-import { findingBlockReason, gateIntervention, setPrivilegeState } from "../components/privileges";
+import { findingBlockReason, gateIntervention, memberBlockReason, setPrivilegeState } from "../components/privileges";
 import { runIntervention } from "../components/intervention";
 import { setLanguage } from "../i18n";
 import { diagnosticsResult, exactRules, finding, tablesIndexesResult } from "../test/fixtures";
@@ -281,5 +281,21 @@ describe("Conexão ativa: relatório, barra lateral e detalhes", () => {
     expect(layout.sidebar.querySelector<HTMLElement>('[data-nav="diagnostics"]')?.dataset.disabledReason).toContain("Escolha uma conexão");
     layout.setDbNavEnabled(true);
     expect(layout.sidebar.querySelector('[data-nav="diagnostics"]')?.getAttribute("aria-disabled")).toBeNull();
+  });
+});
+
+describe("colocar e tirar conta de grupo", () => {
+  it("só bloqueia quando se sabe que falta ROLE_ADMIN", () => {
+    const state = (role_admin: boolean | null) => {
+      const report = readOnlyReport();
+      report.engine = "mysql";
+      report.features["access.write"] = { status: "ok", missing: [], unknown: [] };
+      report.checks = { create_user: true, role_admin };
+      setPrivilegeState(77, { report, catalog: mysqlCatalog() });
+      return memberBlockReason(77);
+    };
+    expect(state(false)).toContain("Falta ROLE_ADMIN");
+    expect(state(true)).toBeNull();
+    expect(state(null)).toBeNull();
   });
 });

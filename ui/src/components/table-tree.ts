@@ -29,6 +29,13 @@ export interface TableTree {
 export const treeKey = (schema: string, table: string): string => `${schema}.${table}`;
 
 /** Árvore leve para marcar tabelas, sem depender do diagrama: serve a qualquer tela que precise escolher tabelas. */
+/** Nome de tabela, banco ou schema na árvore; o nome inteiro aparece ao passar o mouse. */
+function named(text: string): HTMLElement {
+  const node = el("span", "table-tree-name", text);
+  node.title = text;
+  return node;
+}
+
 export function createTableTree(options: TableTreeOptions = {}): TableTree {
   let names: TableTreeNames | null = null;
   let marked = new Set<string>();
@@ -126,7 +133,7 @@ export function createTableTree(options: TableTreeOptions = {}): TableTree {
       else open.add(id);
       render();
     });
-    const row = el("div", "table-tree-row", chevron, checkbox(keys, "tableTree.markGroup", name), el("span", "table-tree-name", name), el("span", "muted table-tree-meta", meta));
+    const row = el("div", "table-tree-row", chevron, checkbox(keys, "tableTree.markGroup", name), named(name), el("span", "muted table-tree-meta", meta));
     const item = el("li", "table-tree-group", row);
     if (isOpen) item.append(el("ul", "table-tree-list", ...children()));
     return item;
@@ -146,7 +153,7 @@ export function createTableTree(options: TableTreeOptions = {}): TableTree {
           const key = treeKey(schema.name, table);
           const box = checkbox([key], "tableTree.markTable", table);
           box.dataset.key = key;
-          return el("li", "table-tree-leaf", el("label", "table-tree-row", box, el("span", "table-tree-name", table)));
+          return el("li", "table-tree-leaf", el("label", "table-tree-row", box, named(table)));
         }),
       `${done}/${keys.length}`,
     );
@@ -182,7 +189,7 @@ export function createTableTree(options: TableTreeOptions = {}): TableTree {
         else open.add("!db");
         render();
       });
-      const row = el("div", "table-tree-row", chevron, checkbox(keys, "tableTree.markGroup", data.database), el("span", "table-tree-name", data.database));
+      const row = el("div", "table-tree-row", chevron, checkbox(keys, "tableTree.markGroup", data.database), named(data.database));
       const item = el("li", "table-tree-group", row);
       if (dbOpen || search.trim()) item.append(el("ul", "table-tree-list", ...schemas));
       items.push(item);

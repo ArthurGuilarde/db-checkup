@@ -234,8 +234,7 @@ def test_catalog_covers_screens_tabs_and_action_groups_but_not_local_screens() -
         "access-log",
         "locks",
         "server",
-        "users",
-        "access",
+        "users",  # Usuários e Acessos numa aba só
         "queries",
         "audit",
         "listen",
@@ -616,3 +615,17 @@ def test_bridge_connections_test_survives_a_failing_check(monkeypatch: pytest.Mo
     res = BridgeApi().call("connections.test", {"connection": FORM, "password": "x"})
     assert res["ok"] is True
     assert res["result"]["privileges"] is None
+
+
+def test_mysql_role_admin_check() -> None:
+    """ROLE_ADMIN, SUPER ou WITH ADMIN OPTION deixam dar grupos; senão, falso."""
+    base = "GRANT CREATE USER ON *.* TO `app`@`%` WITH GRANT OPTION"
+    cases = [
+        ([base], False),
+        ([base, "GRANT `leitura`@`%` TO `app`@`%`"], False),
+        ([base, "GRANT ROLE_ADMIN ON *.* TO `app`@`%`"], True),
+        (["GRANT SUPER ON *.* TO `app`@`%`"], True),
+        ([base, "GRANT `leitura`@`%` TO `app`@`%` WITH ADMIN OPTION"], True),
+    ]
+    for grants, expected in cases:
+        assert my(MyFake(grants))["checks"]["role_admin"] is expected, grants

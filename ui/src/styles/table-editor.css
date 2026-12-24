@@ -1,0 +1,668 @@
+/* Editor de tabela do Diagrama ER e a aba Dados da Inspeção. */
+.dialog.te-editor,
+.dialog:has(> .te-report) {
+  width: min(1240px, 96vw);
+}
+
+.dialog:has(> .te-report) {
+  width: min(640px, 94vw);
+}
+
+.dialog.te-editor {
+  container: te / inline-size;
+  display: flex;
+  flex-direction: column;
+  max-height: 92vh;
+  padding: 0;
+  overflow: hidden;
+}
+
+.te-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 16px 22px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.dialog .te-head h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.te-head-table {
+  overflow-wrap: anywhere;
+}
+
+.te-head-meta {
+  margin-left: auto;
+  font-size: 13px;
+}
+
+.te-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+
+.te-message {
+  padding: 22px;
+}
+
+.te-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-height: min(460px, 60vh);
+}
+
+.te-left,
+.te-right {
+  min-width: 0;
+  padding: 12px 22px 18px;
+  overflow: auto;
+}
+
+.te-left {
+  border-right: 1px solid var(--border-subtle);
+}
+
+.te-right {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.te-right > * {
+  flex: none;
+}
+
+.dialog .te-right p,
+.dialog .te-left p {
+  margin: 0;
+}
+
+.te-tabs {
+  display: flex;
+  gap: 14px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.te-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 2px 8px;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.te-tab[aria-selected="true"] {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent);
+}
+
+.te-badge {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.18);
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.te-badge[hidden],
+.te-panel[hidden],
+.te-before[hidden],
+.te-head-meta[hidden],
+.te-safe-note[hidden],
+.te-sql-note[hidden] {
+  display: none;
+}
+
+.te-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 13px;
+}
+
+.te-table th:nth-child(1) {
+  width: 27%;
+}
+
+.te-table th:nth-child(2) {
+  width: 34%;
+}
+
+.te-table th:nth-child(3) {
+  width: 15%;
+}
+
+.te-table thead th {
+  padding: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.te-table thead th:nth-child(3) {
+  text-align: center;
+}
+
+.te-table tbody th,
+.te-table td {
+  padding: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top;
+  text-align: left;
+  font-weight: 400;
+}
+
+.te-col-name {
+  overflow-wrap: anywhere;
+}
+
+.te-table .te-col-name > .tech {
+  display: inline-block;
+  margin-top: 6px;
+}
+
+.te-table tr[data-changed] {
+  background: rgba(251, 191, 36, 0.08);
+}
+
+.te-table tr[data-changed] > th {
+  box-shadow: inset 3px 0 var(--warning);
+}
+
+.te-table tr:not([data-changed]) .te-changed-word {
+  display: none;
+}
+
+.te-table tr[data-problem] > th {
+  box-shadow: inset 3px 0 var(--danger);
+}
+
+.te-table .te-center {
+  text-align: center;
+}
+
+.te-table .te-center .te-check-box {
+  margin-top: 8px;
+}
+
+.te-check-box {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
+.te-before,
+.te-reason {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--warning);
+  overflow-wrap: anywhere;
+}
+
+.te-reason {
+  color: var(--text-secondary);
+}
+
+.te-mono {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.te-table .field-input:disabled,
+.te-check-box:disabled {
+  opacity: 0.55;
+}
+
+.te-note {
+  font-size: 12.5px;
+}
+
+.dialog .te-left .te-note {
+  margin-top: 10px;
+}
+
+.te-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.te-index {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 14px;
+  padding: 0 0 14px;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.te-index[data-problem] {
+  padding-left: 10px;
+  box-shadow: inset 3px 0 var(--danger);
+}
+
+.te-index-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dialog .te-index-head .field-label {
+  margin: 0;
+}
+
+.te-chips,
+.te-existing {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.te-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-card);
+}
+
+.te-chip > .tech {
+  margin-right: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.te-chip .te-direction {
+  width: auto;
+  min-height: var(--control-h-sm);
+  padding: 2px 8px;
+  font-size: 12.5px;
+}
+
+.btn-small.te-icon {
+  width: var(--control-h-sm);
+  padding: 0;
+  justify-content: center;
+}
+
+.te-add {
+  width: auto;
+  align-self: flex-start;
+}
+
+.te-field {
+  display: grid;
+  gap: 4px;
+}
+
+.te-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.te-option .te-check-box {
+  margin-top: 2px;
+}
+
+.te-option small {
+  display: block;
+  font-size: 12.5px;
+}
+
+.dialog .te-existing-title {
+  margin: 18px 0 6px;
+}
+
+.te-existing li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.te-tag {
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.te-right .sql-block[hidden] {
+  display: none;
+}
+
+.te-right .sql-block[data-stale] .te-sql {
+  opacity: 0.5;
+}
+
+.te-sql {
+  max-height: 320px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.te-sql .tech {
+  padding: 0;
+  background: none;
+  color: var(--text-primary);
+}
+
+/* o SQL do plano aparece sempre inteiro: o botão de resumir não tem serventia aqui */
+.te-right .sql-block-toggle {
+  display: none;
+}
+
+/* `.sql-block` define display e vencia o hidden: sem comando informado sobrava uma caixa vazia */
+.execution-panel .sql-block[hidden] {
+  display: none;
+}
+
+.te-cards {
+  display: grid;
+  gap: 10px;
+}
+
+.te-cards:empty {
+  display: none;
+}
+
+.te-card {
+  padding: 10px 13px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--surface-card);
+  font-size: 13px;
+}
+
+.te-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.te-card h4 {
+  margin: 0;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.dialog .te-card p {
+  margin: 4px 0 0;
+  color: var(--text-primary);
+}
+
+.te-pill {
+  flex: none;
+  padding: 1px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.te-pill[data-tone="red"] {
+  color: var(--danger);
+  background: rgba(248, 113, 113, 0.14);
+}
+
+.te-pill[data-tone="green"] {
+  color: var(--success);
+  background: rgba(52, 211, 153, 0.13);
+}
+
+.te-pill[data-tone="yellow"] {
+  color: var(--warning);
+  background: rgba(251, 191, 36, 0.13);
+}
+
+.te-wait-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.te-wait-input {
+  width: 84px;
+}
+
+.dialog-actions.te-foot {
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 0;
+  padding: 14px 22px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.te-foot-info {
+  display: flex;
+  flex: 1 1 240px;
+  flex-direction: column;
+  font-size: 13px;
+}
+
+/* Janela estreita: o SQL vai para baixo e o corpo inteiro rola */
+@container te (max-width: 900px) {
+  .te-body {
+    display: block;
+    flex: none;
+  }
+
+  .te-left {
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+    overflow: visible;
+  }
+
+  .te-right {
+    overflow: visible;
+  }
+}
+
+/* Verificação antes de executar */
+.dialog.te-check {
+  width: min(640px, 94vw);
+  padding: 0;
+}
+
+.te-check-body {
+  max-height: 62vh;
+  padding: 2px 22px 16px;
+  overflow: auto;
+}
+
+.te-check-list {
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+}
+
+.te-check-item {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 2px 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.te-check-item:last-child {
+  border-bottom: 0;
+}
+
+.te-check-mark {
+  grid-row: 1 / span 4;
+  color: var(--success);
+}
+
+.te-check-mark .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.te-check-item[data-level="warn"] .te-check-mark {
+  color: var(--warning);
+}
+
+.te-check-item[data-level="danger"] .te-check-mark,
+.te-check-item[data-level="error"] .te-check-mark {
+  color: var(--danger);
+}
+
+.dialog .te-check-item p {
+  grid-column: 2;
+  margin: 0;
+}
+
+.dialog .te-check-item .te-check-title {
+  color: var(--text-primary);
+}
+
+.te-check-detail {
+  font-size: 13px;
+}
+
+.te-report {
+  max-height: 62vh;
+  overflow: auto;
+}
+
+/* Inspeção: botões, lápis e a aba Dados */
+.er-insp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.er-insp-actions[hidden] {
+  display: none;
+}
+
+.er-insp-col {
+  position: relative;
+}
+
+.btn-small.er-insp-pen {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: var(--control-h-sm);
+  padding: 0;
+  justify-content: center;
+  color: var(--accent);
+}
+
+.er-insp-data {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.er-insp-data p {
+  margin: 0;
+}
+
+.er-insp-data-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.er-insp-data-note {
+  font-size: 12px;
+}
+
+.er-insp-data-wrap {
+  max-height: 60vh;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+}
+
+.er-insp-data-table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.er-insp-data-table th,
+.er-insp-data-table td {
+  max-width: 220px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.er-insp-data-table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-card);
+}
+
+.er-insp-data-table th .er-insp-col-type {
+  display: block;
+  font-weight: 400;
+}
+
+.er-insp-data-table td[data-cell="cut"] .er-cell-text {
+  display: inline-block;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+.er-cell-mark {
+  padding: 0 5px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: 4px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-style: italic;
+}

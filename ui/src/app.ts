@@ -11,6 +11,7 @@ import "./styles/tracking.css";
 import "./styles/inspection.css";
 import "./styles/sql-editor.css";
 import "./styles/er-diagram.css";
+import "./styles/table-editor.css";
 import "./styles/compare.css";
 import "./styles/settings.css";
 import "./styles/privileges.css";
@@ -146,8 +147,11 @@ export function startErDiagram(
   client: BridgeClient,
   connections: ConnectionsScreen,
   diagnostics: DiagnosticsScreen,
+  sqlEditor?: SqlEditorScreen,
 ): ErDiagramScreen {
   const screen = createErDiagramScreen(layout, client, {
+    connect: async (id) => (await connections.open(id)) !== null,
+    ...(sqlEditor ? { openSql: (id: number, sql: string) => void sqlEditor.append(id, sql) } : {}),
     connections: () => connections.records(),
     isOpen: (id) => connections.isOpen(id),
     // do painel da tabela para a tela de índices do Diagnóstico, já filtrada nela
@@ -218,8 +222,8 @@ export async function startApp(root: HTMLElement, bridgeClient: BridgeClient): P
       });
     },
   });
-  startSqlEditor(layout, client, connections);
-  startErDiagram(layout, client, connections, diagnostics);
+  const sqlEditor = startSqlEditor(layout, client, connections);
+  startErDiagram(layout, client, connections, diagnostics, sqlEditor);
   startCompare(layout, client);
   startActions(layout, client, connections);
   settings = startSettings(layout, client, connections);

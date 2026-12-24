@@ -64,6 +64,12 @@ _LOST = (pg_errors.AdminShutdown, pg_errors.CrashShutdown, pg_errors.CannotConne
 
 
 def _classify_query(exc: psycopg.Error, broken: bool = False) -> DbAccessError:
+    error = _query_error(exc, broken)
+    error.code = exc.sqlstate or ""
+    return error
+
+
+def _query_error(exc: psycopg.Error, broken: bool) -> DbAccessError:  # noqa: PLR0911
     detail = str(exc).strip()
     if broken or isinstance(exc, _LOST):
         return DbAccessError(ErrorKind.CONNECTION_LOST, detail)
@@ -75,7 +81,7 @@ def _classify_query(exc: psycopg.Error, broken: bool = False) -> DbAccessError:
         return DbAccessError(ErrorKind.READ_ONLY, detail)
     if isinstance(exc, pg_errors.InsufficientPrivilege):
         return DbAccessError(ErrorKind.PERMISSION_DENIED, detail)
-    # 55000 (ex.: pg_stat_statements fora do shared_preload_libraries) é falha da consulta, não da conexão
+    # 55000 (ex.: pg_stat_statements fora do shared_preload_libraries): falha da consulta
     if isinstance(exc, pg_errors.ObjectNotInPrerequisiteState):
         return DbAccessError(ErrorKind.QUERY_FAILED, detail)
     if isinstance(exc, psycopg.OperationalError):

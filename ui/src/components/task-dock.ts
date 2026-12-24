@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, Maximize2, X } from "lucide";
+import { CircleAlert, CircleCheck, Maximize2, Square, X } from "lucide";
 import { bind, bindAttr, getLanguage, t } from "../i18n";
 import { el } from "./dom";
 import { icon } from "./icons";
@@ -13,7 +13,16 @@ import { icon } from "./icons";
  * vazia: as telas não precisam saber dela.
  */
 
-export type DockStatus = "running" | "done" | "failed";
+export type DockStatus = "running" | "done" | "failed" | "stopped";
+
+export interface DockOptions {
+  /** Botão Parar enquanto roda; false = o pedido não foi aceito e o botão volta. */
+  stop?: () => Promise<boolean>;
+  /** Abrir não tira o item da bandeja: a ação não tem uma janela para onde voltar. */
+  keepOnRestore?: boolean;
+  /** O usuário tirou da lista um item terminado (ou pediu o resultado dele). */
+  onDismiss?: () => void;
+}
 
 export interface DockItemState {
   title: string;
@@ -73,7 +82,7 @@ function seconds(ms: number): string {
 /**
  * Põe uma ação na bandeja. `restore` devolve a janela da ação (o item sai da bandeja).
  */
-export function addToDock(initial: DockItemState, restore: () => void): DockItem {
+export function addToDock(initial: DockItemState, restore: () => void, options: DockOptions = {}): DockItem {
   const state: DockItemState = { ...initial };
   let status: DockStatus = "running";
   let openResult: (() => void) | undefined;
@@ -92,6 +101,10 @@ export function addToDock(initial: DockItemState, restore: () => void): DockItem
   const open = el("button", "btn btn-small task-dock-open");
   open.type = "button";
   open.dataset.action = "task-dock-open";
+  const stop = el("button", "btn btn-small btn-danger task-dock-stop");
+  stop.type = "button";
+  stop.dataset.action = "task-dock-stop";
+  let stopping = false;
   const close = el("button", "icon-button task-dock-close", icon(X));
   close.type = "button";
   close.dataset.action = "task-dock-close";
@@ -101,7 +114,7 @@ export function addToDock(initial: DockItemState, restore: () => void): DockItem
     "task-dock-item",
     el("div", "task-dock-head", spinner, mark, el("div", "task-dock-text", title, detail)),
     bar,
-    el("div", "task-dock-actions", open, close),
+    el("div", "task-dock-actions", stop, open, close),
   );
   item.dataset.status = status;
 
@@ -112,7 +125,7 @@ export function addToDock(initial: DockItemState, restore: () => void): DockItem
     if (status === "running") {
       detail.textContent = state.detail ? `${state.detail} · ${time}` : time;
     } else {
-      detail.textContent = t(status === "done" ? "taskDock.done" : "taskDock.failed");
+      detail.textContent = t(status === "done" ? "taskDock.done" : status === "stopped" ? "taskDock.stopped" : "taskDock.failed");
     }
     const known = status === "running" && state.percent !== null;
     bar.hidden = !known;
@@ -122,7 +135,10 @@ export function addToDock(initial: DockItemState, restore: () => void): DockItem
     }
     spinner.hidden = status !== "running";
     mark.hidden = status === "running";
-    mark.replaceChildren(icon(status === "failed" ? CircleAlert : CircleCheck));
+    mark.replaceChildren(icon(status === "failed" ? CircleAlert : status === "stopped" ? Square : CircleCheck));
+    stop.replaceChildren(icon(Square), t(stopping ? "taskDock.stopping" : "taskDock.stop"));
+    stop.disabled = stopping;
+    stop.hidden = status !== "running" || !options.stop;
     open.replaceChildren(icon(Maximize2), status === "running" ? t("taskDock.open") : t("taskDock.result"));
     open.hidden = status !== "running" && !openResult;
     close.hidden = status === "running";
@@ -143,15 +159,28 @@ export function addToDock(initial: DockItemState, restore: () => void): DockItem
   }
   open.addEventListener("click", () => {
     if (status === "running") {
-      remove();
+      if (!options.keepOnRestore) remove();
       restore();
       return;
     }
     const show = openResult;
     remove();
     show?.();
+    options.onDismiss?.();
   });
-  close.addEventListener("click", remove);
+  stop.addEventListener("click", () => {
+    stopping = true;
+    paint();
+    void options.stop?.().then((accepted) => {
+      if (accepted || removed) return;
+      stopping = false;
+      paint();
+    });
+  });
+  close.addEventListener("click", () => {
+    remove();
+    options.onDismiss?.();
+  });
 
   bind(item, paint);
   dock().append(item);

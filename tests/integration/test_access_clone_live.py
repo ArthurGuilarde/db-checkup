@@ -196,7 +196,9 @@ def test_postgres_clone_makes_the_target_equal_to_the_source(pg_env: SampleDatab
     assert "postgresql.access.revoke_sequence" in interventions
     assert "postgresql.access.grant_default_tables" in interventions
     codes = {w["code"] for w in plan["warnings"]}
-    assert {"attributes_not_cloned", "grant_option", "column_privileges", "other_database"} <= codes
+    assert {"attributes_not_cloned", "column_privileges", "other_database"} <= codes
+    # o GRANT OPTION da origem em t2 vai junto, e o clone converge (2º plano vazio)
+    assert any(i["option"] and i["object"] == f"{SCHEMA}.t2" for i in plan["items"])
     # o objeto do outro dono entra pelo ACL (não é de nenhum dos dois)
     assert any(i["object"] == f"{SCHEMA2}.t3" for i in plan["items"])
 
@@ -250,7 +252,9 @@ def test_mysql_clone_makes_the_target_equal_to_the_source(mysql_env: SampleDatab
     assert interventions[0] == "mysql.access.group.add_member_default"
     assert interventions[-1] == "mysql.access.group.remove_member"
     codes = {w["code"] for w in plan["warnings"]}
-    assert {"grant_option", "column_privileges"} <= codes
+    assert "column_privileges" in codes
+    # o GRANT OPTION de clone_db1.t1 na origem vai junto
+    assert any(i["option"] and i["object"] == "clone_db1.t1" for i in plan["items"])
 
     _run_all(api, cid, plan)
 

@@ -1,6 +1,6 @@
 [project]
 name = "dbcheckup"
-version = "1.2.0"
+version = "1.4.0"
 description = "DB-Checkup: diagnósticos de MySQL e PostgreSQL para DBAs, inclusive iniciantes."
 readme = "README.md"
 license = "GPL-3.0-or-later"
